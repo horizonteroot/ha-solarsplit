@@ -1,0 +1,132 @@
+{
+ "data": {
+  "base_load": 400,
+  "contracted_power": 9200,
+  "cycle_interval": 5,
+  "export_sensor": "sensor.export",
+  "global_condition": "input_boolean.home_active",
+  "grid_margin": 1000,
+  "import_sensor": "sensor.import",
+  "import_tolerance": 150,
+  "maintenance_margin": 10,
+  "on_margin": 100,
+  "pv_sensor": "sensor.pv_power",
+  "safety_margin": 100,
+  "season_entity": "input_select.pool_season",
+  "settle_time": 30,
+  "shadow_mode": true,
+  "smoothing_window": 0,
+  "solar_entity": "binary_sensor.solar_production",
+  "solar_forecast_entries": [],
+  "solar_threshold": 100,
+  "stale_timeout": 0,
+  "zero_injection_entity": "input_boolean.zero_injection"
+ },
+ "domain": "solarsplit",
+ "entry_id": "01KCOMPAT040SOLARSPLIT00000",
+ "minor_version": 1,
+ "options": {
+  "safety_margin": 120,
+  "settle_time": 20
+ },
+ "subentries": [
+  {
+   "data": {
+    "circuit_sensor": "sensor.ac_circuit_power",
+    "condition_entity": "input_boolean.cooling_allowed",
+    "condition_state": "on",
+    "entity_id": "climate.ac_living_room",
+    "hvac_mode": "cool",
+    "min_off": 0,
+    "min_on": 0,
+    "name": "Living room",
+    "nominal_power": 1500,
+    "off_delay": 0,
+    "on_delay": 0,
+    "priority": 3,
+    "respect_manual": true,
+    "urgency_priority": 1
+   },
+   "subentry_id": "load_ac",
+   "subentry_type": "load",
+   "title": "Living room",
+   "unique_id": "climate.ac_living_room"
+  },
+  {
+   "data": {
+    "auto_state": "Auto",
+    "entity_id": "switch.water_heater",
+    "limit_entity": "number.diverter_max_power",
+    "limit_interval": 30,
+    "limit_max": 1600,
+    "limit_min": 0,
+    "limit_threshold": 100,
+    "load_type": "regulable",
+    "min_off": 0,
+    "min_on": 0,
+    "mode_entity": "select.diverter_mode",
+    "name": "Water heater",
+    "nominal_power": 1600,
+    "off_delay": 0,
+    "on_delay": 0,
+    "output_entity": "sensor.diverter_duty",
+    "power_sensor": "sensor.heater_power",
+    "priority": 2
+   },
+   "subentry_id": "load_heater",
+   "subentry_type": "load",
+   "title": "Water heater",
+   "unique_id": "switch.water_heater"
+  },
+  {
+   "data": {
+    "day_start": "00:00:00",
+    "deadline": "20:00:00",
+    "entity_id": "switch.pool_pump",
+    "hours_sensor": "sensor.pool_hours_today",
+    "min_hours": 4,
+    "min_off": 5,
+    "min_on": 5,
+    "min_priority": 1,
+    "name": "Pool",
+    "nominal_power": 750,
+    "off_delay": 0,
+    "on_delay": 0,
+    "priority": 1,
+    "seasons": [
+     "summer"
+    ],
+    "target_hours": 8,
+    "window_end": "17:00:00",
+    "window_start": "10:00:00"
+   },
+   "subentry_id": "load_pool",
+   "subentry_type": "load",
+   "title": "Pool",
+   "unique_id": "switch.pool_pump"
+  },
+  {
+   "data": {
+    "auto_manage": true,
+    "entity_id": "input_boolean.towel_rail",
+    "manage_at": "06:00:00",
+    "min_off": 0,
+    "min_on": 0,
+    "name": "Towel rail",
+    "nominal_power": 300,
+    "off_delay": 0,
+    "on_delay": 0,
+    "on_demand": true,
+    "priority": 4,
+    "respect_global_condition": true
+   },
+   "subentry_id": "load_towels",
+   "subentry_type": "load",
+   "title": "Towel rail",
+   "unique_id": "input_boolean.towel_rail"
+  }
+ ],
+ "title": "SolarSplit",
+ "unique_id": "solarsplit",
+ "version": 1
+}

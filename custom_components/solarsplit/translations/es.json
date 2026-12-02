@@ -1,0 +1,679 @@
+{
+  "config": {
+    "abort": {
+      "already_configured": "SolarSplit ya está configurado."
+    },
+    "step": {
+      "user": {
+        "title": "SolarSplit",
+        "description": "Elige los sensores de red y la configuración global del bucle de reparto de excedentes.",
+        "data": {
+          "export_sensor": "Sensor de exportación a red",
+          "import_sensor": "Sensor de importación de red",
+          "pv_sensor": "Sensor de potencia FV",
+          "zero_injection_entity": "Entidad de modo inyección cero",
+          "global_condition": "Condición global",
+          "cycle_interval": "Intervalo del ciclo",
+          "safety_margin": "Margen de seguridad",
+          "smoothing_window": "Ventana de suavizado",
+          "settle_time": "Tiempo de asentamiento",
+          "on_margin": "Margen de encendido",
+          "import_tolerance": "Tolerancia de importación",
+          "shadow_mode": "Modo sombra",
+          "stale_timeout": "Tiempo de datos congelados",
+          "grid_sensor": "Sensor de potencia de red con signo",
+          "grid_sign": "Signo del sensor de red",
+          "season_entity": "Entidad de temporada",
+          "buy_price_sensor": "Sensor de precio de compra",
+          "sell_price_sensor": "Sensor de precio de venta",
+          "contracted_power": "Potencia contratada",
+          "grid_margin": "Margen del llenado con red",
+          "solar_forecast_entries": "Entradas de previsión solar",
+          "base_load": "Consumo base",
+          "solar_entity": "Entidad de producción solar",
+          "solar_threshold": "Umbral de producción solar",
+          "maintenance_entity": "Entidad de mantenimiento",
+          "maintenance_margin": "Margen tras mantenimiento"
+        },
+        "data_description": {
+          "export_sensor": "Potencia exportada a la red, en W. Junto con el de importación, en lugar de un sensor de red con signo.",
+          "import_sensor": "Potencia importada de la red, en W. Junto con el de exportación, en lugar de un sensor de red con signo.",
+          "pv_sensor": "Producción FV, en W. Necesaria para el modo inyección cero.",
+          "zero_injection_entity": "Cuando está encendida, el inversor limita la exportación y el bucle pasa a sondear cargas.",
+          "global_condition": "Cuando está apagada, el bucle apaga las cargas que encendió y que la respetan, y deja el resto como estén.",
+          "cycle_interval": "Cada cuánto se ejecuta el bucle de control.",
+          "safety_margin": "Potencia que nunca se reparte entre las cargas.",
+          "smoothing_window": "Media móvil aplicada a las lecturas para filtrar nubes y picos.",
+          "settle_time": "Espera tras un cambio antes del siguiente.",
+          "on_margin": "Potencia extra, además de la suya, que necesita una carga para encenderse.",
+          "import_tolerance": "Importación de red tolerada antes de apagar una carga.",
+          "shadow_mode": "Calcula y publica las decisiones sin conmutar ninguna carga. Desactívalo solo cuando las decisiones sean correctas.",
+          "stale_timeout": "Una lectura de red distinta de cero que no se informa durante más de este tiempo, o ambos sensores de red sin informar, cuenta como desconocida y el bucle no decide. 0 desactiva la comprobación.",
+          "grid_sensor": "Un solo sensor con la potencia de red, exportación e importación con signos opuestos. Usa este o los dos sensores de exportación e importación. Con un solo sensor, una lectura que no se informa en el tiempo de datos congelados es desconocida.",
+          "grid_sign": "Solo para el sensor de red con signo: si la exportación es negativa o positiva.",
+          "season_entity": "Opcional. input_select o select con la temporada actual. Las cargas pueden limitarse a algunas de sus opciones.",
+          "buy_price_sensor": "Precio de la energía comprada, en €/kWh, con los atributos price_00h…price_23h (por ejemplo el sensor PVPC de la integración ESIOS). Los precios de mañana se leen de price_next_day_00h… cuando se publican; hasta entonces se estima con la misma hora de hoy. Vacío: sin precios, y el llenado con red usa las últimas horas antes de cada hora límite.",
+          "sell_price_sensor": "Precio de la energía exportada, en €/kWh, con los mismos atributos. Una hora con excedente esperado cuesta este precio; vacío: no cuesta nada.",
+          "contracted_power": "Potencia que se puede tomar de la red. Las cargas que completan su mínimo con red nunca llevan la importación por encima de esta potencia menos el margen, ni en el plan ni en vivo. 0: desconocida, solo una carga a la vez completa con red.",
+          "grid_margin": "Potencia que se reserva por debajo de la contratada para el resto de la casa mientras hay cargas completando con red.",
+          "solar_forecast_entries": "Entradas de Forecast.Solar (u otras integraciones con previsión solar para el panel de Energía), sumadas: por ejemplo una por string. El excedente esperado de una hora es la previsión menos el consumo base de la casa en esa hora. Vacío, o sin datos para una hora: el excedente observado a esa hora en los últimos días.",
+          "base_load": "Consumo de la casa sin las cargas de SolarSplit que se usa en una hora con previsión antes de haberla aprendido. Se aprende por hora (mediana de los últimos 7 días) con el sensor de potencia FV y las lecturas de red, menos la potencia de todas las cargas.",
+          "solar_entity": "Sensor binario encendido mientras hay producción solar, por ejemplo un ayudante de umbral sobre la potencia FV. Sin producción la gestión de excedentes no aplica: SolarSplit no enciende nada por excedente, deja en paz las cargas que no encendió él (peticiones bajo demanda, cargas encendidas a mano o por automatizaciones) y devuelve su máximo a las regulables; solo apaga las cargas que encendió él por excedente cuando este se acaba, y el llenado con red sigue su plan. Desconocida o no disponible: sin producción.",
+          "solar_threshold": "Sin entidad de producción solar decide el sensor de potencia FV: hay producción por encima de esta potencia, y no la hay por debajo de ella menos 50 W. Sin ninguno de los dos, la regla no se aplica.",
+          "maintenance_entity": "Script, input boolean, sensor binario o interruptor encendido mientras se actualizan dispositivos (por ejemplo el script que actualiza todos los dispositivos ESPHome). Mientras está encendida, y durante el margen posterior, SolarSplit no aprende de las lecturas (consumo base y excedente por hora, potencia por circuito, saturación de las regulables). Sin ella, un dispositivo de una carga que pasa a no disponible y vuelve en menos de 15 minutos, o se reinicia, abre la misma ventana. Las decisiones de seguridad no cambian.",
+          "maintenance_margin": "Minutos que dura la ventana de mantenimiento después de que la entidad se apague, un dispositivo vuelva o se reinicie: los dispositivos se reinician tras actualizarse."
+        }
+      }
+    },
+    "error": {
+      "grid_sensors": "Elige el sensor de red con signo, o bien los sensores de exportación e importación."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Configuración de SolarSplit",
+        "data": {
+          "export_sensor": "Sensor de exportación a red",
+          "import_sensor": "Sensor de importación de red",
+          "pv_sensor": "Sensor de potencia FV",
+          "zero_injection_entity": "Entidad de modo inyección cero",
+          "global_condition": "Condición global",
+          "cycle_interval": "Intervalo del ciclo",
+          "safety_margin": "Margen de seguridad",
+          "smoothing_window": "Ventana de suavizado",
+          "settle_time": "Tiempo de asentamiento",
+          "on_margin": "Margen de encendido",
+          "import_tolerance": "Tolerancia de importación",
+          "shadow_mode": "Modo sombra",
+          "stale_timeout": "Tiempo de datos congelados",
+          "grid_sensor": "Sensor de potencia de red con signo",
+          "grid_sign": "Signo del sensor de red",
+          "season_entity": "Entidad de temporada",
+          "buy_price_sensor": "Sensor de precio de compra",
+          "sell_price_sensor": "Sensor de precio de venta",
+          "contracted_power": "Potencia contratada",
+          "grid_margin": "Margen del llenado con red",
+          "solar_forecast_entries": "Entradas de previsión solar",
+          "base_load": "Consumo base",
+          "solar_entity": "Entidad de producción solar",
+          "solar_threshold": "Umbral de producción solar",
+          "maintenance_entity": "Entidad de mantenimiento",
+          "maintenance_margin": "Margen tras mantenimiento"
+        },
+        "data_description": {
+          "export_sensor": "Potencia exportada a la red, en W. Junto con el de importación, en lugar de un sensor de red con signo.",
+          "import_sensor": "Potencia importada de la red, en W. Junto con el de exportación, en lugar de un sensor de red con signo.",
+          "pv_sensor": "Producción FV, en W. Necesaria para el modo inyección cero.",
+          "zero_injection_entity": "Cuando está encendida, el inversor limita la exportación y el bucle pasa a sondear cargas.",
+          "global_condition": "Cuando está apagada, el bucle apaga las cargas que encendió y que la respetan, y deja el resto como estén.",
+          "cycle_interval": "Cada cuánto se ejecuta el bucle de control.",
+          "safety_margin": "Potencia que nunca se reparte entre las cargas.",
+          "smoothing_window": "Media móvil aplicada a las lecturas para filtrar nubes y picos.",
+          "settle_time": "Espera tras un cambio antes del siguiente.",
+          "on_margin": "Potencia extra, además de la suya, que necesita una carga para encenderse.",
+          "import_tolerance": "Importación de red tolerada antes de apagar una carga.",
+          "shadow_mode": "Calcula y publica las decisiones sin conmutar ninguna carga. Desactívalo solo cuando las decisiones sean correctas.",
+          "stale_timeout": "Una lectura de red distinta de cero que no se informa durante más de este tiempo, o ambos sensores de red sin informar, cuenta como desconocida y el bucle no decide. 0 desactiva la comprobación.",
+          "grid_sensor": "Un solo sensor con la potencia de red, exportación e importación con signos opuestos. Usa este o los dos sensores de exportación e importación. Con un solo sensor, una lectura que no se informa en el tiempo de datos congelados es desconocida.",
+          "grid_sign": "Solo para el sensor de red con signo: si la exportación es negativa o positiva.",
+          "season_entity": "Opcional. input_select o select con la temporada actual. Las cargas pueden limitarse a algunas de sus opciones.",
+          "buy_price_sensor": "Precio de la energía comprada, en €/kWh, con los atributos price_00h…price_23h (por ejemplo el sensor PVPC de la integración ESIOS). Los precios de mañana se leen de price_next_day_00h… cuando se publican; hasta entonces se estima con la misma hora de hoy. Vacío: sin precios, y el llenado con red usa las últimas horas antes de cada hora límite.",
+          "sell_price_sensor": "Precio de la energía exportada, en €/kWh, con los mismos atributos. Una hora con excedente esperado cuesta este precio; vacío: no cuesta nada.",
+          "contracted_power": "Potencia que se puede tomar de la red. Las cargas que completan su mínimo con red nunca llevan la importación por encima de esta potencia menos el margen, ni en el plan ni en vivo. 0: desconocida, solo una carga a la vez completa con red.",
+          "grid_margin": "Potencia que se reserva por debajo de la contratada para el resto de la casa mientras hay cargas completando con red.",
+          "solar_forecast_entries": "Entradas de Forecast.Solar (u otras integraciones con previsión solar para el panel de Energía), sumadas: por ejemplo una por string. El excedente esperado de una hora es la previsión menos el consumo base de la casa en esa hora. Vacío, o sin datos para una hora: el excedente observado a esa hora en los últimos días.",
+          "base_load": "Consumo de la casa sin las cargas de SolarSplit que se usa en una hora con previsión antes de haberla aprendido. Se aprende por hora (mediana de los últimos 7 días) con el sensor de potencia FV y las lecturas de red, menos la potencia de todas las cargas.",
+          "solar_entity": "Sensor binario encendido mientras hay producción solar, por ejemplo un ayudante de umbral sobre la potencia FV. Sin producción la gestión de excedentes no aplica: SolarSplit no enciende nada por excedente, deja en paz las cargas que no encendió él (peticiones bajo demanda, cargas encendidas a mano o por automatizaciones) y devuelve su máximo a las regulables; solo apaga las cargas que encendió él por excedente cuando este se acaba, y el llenado con red sigue su plan. Desconocida o no disponible: sin producción.",
+          "solar_threshold": "Sin entidad de producción solar decide el sensor de potencia FV: hay producción por encima de esta potencia, y no la hay por debajo de ella menos 50 W. Sin ninguno de los dos, la regla no se aplica.",
+          "maintenance_entity": "Script, input boolean, sensor binario o interruptor encendido mientras se actualizan dispositivos (por ejemplo el script que actualiza todos los dispositivos ESPHome). Mientras está encendida, y durante el margen posterior, SolarSplit no aprende de las lecturas (consumo base y excedente por hora, potencia por circuito, saturación de las regulables). Sin ella, un dispositivo de una carga que pasa a no disponible y vuelve en menos de 15 minutos, o se reinicia, abre la misma ventana. Las decisiones de seguridad no cambian.",
+          "maintenance_margin": "Minutos que dura la ventana de mantenimiento después de que la entidad se apague, un dispositivo vuelva o se reinicie: los dispositivos se reinician tras actualizarse."
+        }
+      }
+    },
+    "error": {
+      "grid_sensors": "Elige el sensor de red con signo, o bien los sensores de exportación e importación."
+    }
+  },
+  "config_subentries": {
+    "load": {
+      "entry_type": "Carga",
+      "initiate_flow": {
+        "user": "Añadir carga"
+      },
+      "step": {
+        "user": {
+          "title": "Añadir carga",
+          "data": {
+            "name": "Nombre",
+            "entity_id": "Entidad",
+            "nominal_power": "Potencia nominal",
+            "power_sensor": "Sensor de potencia",
+            "circuit_sensor": "Sensor del circuito",
+            "priority": "Prioridad",
+            "no_skip": "No saltar",
+            "on_delay": "Retardo de encendido",
+            "off_delay": "Retardo de apagado",
+            "min_on": "Tiempo mínimo encendida",
+            "min_off": "Tiempo mínimo apagada",
+            "respect_global_condition": "Respetar la condición global",
+            "condition_entity": "Entidad de condición de uso",
+            "condition_state": "Estado de la condición de uso",
+            "respect_manual": "Respetar cambios manuales",
+            "hvac_mode": "Modo de climatización al encender",
+            "variable_entity": "Regulada externamente cuando",
+            "load_type": "Tipo de carga"
+          },
+          "data_description": {
+            "name": "Se muestra en el dispositivo de la carga.",
+            "entity_id": "Interruptor, input boolean o climatización que enciende y apaga la carga. En una carga regulable, el interruptor que tiene delante: SolarSplit nunca lo conmuta y, mientras está apagado, la carga queda bloqueada.",
+            "nominal_power": "Potencia que consume la carga encendida.",
+            "power_sensor": "Potencia medida de la carga. Si se indica, se usa en lugar de la nominal. Obligatorio en una carga regulable.",
+            "circuit_sensor": "Potencia del circuito en el que está la carga, compartido con otras (por ejemplo un canal del IoTaWatt). Si la carga no tiene sensor de potencia propio, su potencia se aprende de los saltos del circuito al encenderse y apagarse y, tras 3 medidas, se usa en lugar de la nominal.",
+            "priority": "La 1 se atiende primero.",
+            "no_skip": "Solo se enciende si todas las cargas elegibles anteriores están encendidas.",
+            "on_delay": "El excedente debe cubrir la carga durante este tiempo antes de encenderla.",
+            "off_delay": "El déficit debe durar este tiempo antes de apagar la carga.",
+            "min_on": "Nunca se apaga antes de este tiempo tras encenderla. Protege compresores y bombas.",
+            "min_off": "Nunca se enciende antes de este tiempo tras apagarla.",
+            "respect_global_condition": "Si la condición global está apagada, apaga la carga si la encendió SolarSplit; si no, la deja como esté. Desmárcalo en cargas que deben seguir funcionando, como la depuradora.",
+            "condition_entity": "La carga solo se usa mientras esta entidad tenga el estado indicado abajo.",
+            "condition_state": "Estado que debe tener la entidad de condición de uso, por ejemplo on.",
+            "respect_manual": "Si otro cambia la carga, deja de controlarla hasta que vuelva al estado que puso SolarSplit. No se aplica a las cargas bajo demanda.",
+            "hvac_mode": "Solo para entidades de climatización.",
+            "variable_entity": "Solo cargas de relé. Mientras esta entidad esté encendida, la carga se regula fuera: SolarSplit no la conmuta, pero su consumo cuenta. Para un derivador, usa el tipo Regulable.",
+            "load_type": "Relé: SolarSplit la enciende y la apaga. Regulable: el dispositivo se regula solo (un derivador) y SolarSplit solo escribe su límite de potencia; rellena la sección Carga regulable."
+          },
+          "sections": {
+            "control": {
+              "name": "Control manual, temporada y urgencia",
+              "description": "Bajo demanda, vuelta automática a la gestión, temporadas en que se usa la carga y urgencia.",
+              "data": {
+                "on_demand": "Solo bajo demanda",
+                "auto_manage": "Volver a gestionar automáticamente",
+                "manage_at": "Volver a gestionar a las",
+                "seasons": "Temporadas",
+                "urgency_entity": "Entidad de urgencia",
+                "urgency_priority": "Prioridad de urgencia"
+              },
+              "data_description": {
+                "on_demand": "La carga solo se usa mientras alguien la pide: encenderla desde fuera (una persona, una automatización, un mando) abre una petición, y apagarla desde fuera la cierra. Durante la petición SolarSplit la apaga si falta excedente y la vuelve a encender cuando vuelve; un climatizador recupera el modo, la temperatura y el ventilador que se pusieron. SolarSplit nunca la enciende sin petición. Sustituye a Respetar cambios manuales.",
+                "auto_manage": "Cuando se apaga Gestionar, se vuelve a encender solo cuando la carga se apaga, o a la hora de abajo.",
+                "manage_at": "Hora local a la que Gestionar se vuelve a encender.",
+                "seasons": "La carga solo se usa en estas temporadas de la entidad de temporada (ajustes globales). Vacío: todo el año. Fuera de temporada no se usa, y SolarSplit la apaga si la encendió él.",
+                "urgency_entity": "Sensor binario, input boolean o interruptor. Mientras está encendida, la carga usa la prioridad de urgencia en lugar de la normal o la de hasta el mínimo: por ejemplo un termo que pasa primero cuando su plan está en riesgo. Desconocida: sin urgencia.",
+                "urgency_priority": "Prioridad mientras la entidad de urgencia está encendida (1 = primero). Con empate, va primero la carga urgente."
+              }
+            },
+            "regulable": {
+              "name": "Carga regulable",
+              "description": "Solo para el tipo Regulable. Mientras la entidad de modo tiene el valor automático, el consumo de la carga es excedente: SolarSplit lo cuenta y escribe en la entidad de límite lo que dejan las cargas que van antes (su máximo si no hay ninguna). Mientras no esté saturada se reserva lo que podría absorber hasta su límite, así que una carga de detrás no arranca con eso. En cualquier otro modo su consumo es de red y la carga se muestra como externa.",
+              "data": {
+                "limit_entity": "Entidad de límite",
+                "mode_entity": "Entidad de modo",
+                "auto_state": "Valor del modo automático",
+                "limit_min": "Límite mínimo",
+                "limit_max": "Límite máximo",
+                "limit_threshold": "Cambio mínimo que se escribe",
+                "limit_interval": "Tiempo mínimo entre escrituras",
+                "output_entity": "Entidad de salida"
+              },
+              "data_description": {
+                "limit_entity": "Entidad numérica con la potencia máxima del dispositivo, por ejemplo la potencia máxima del derivador.",
+                "mode_entity": "Entidad con el modo del dispositivo.",
+                "auto_state": "Estado de la entidad de modo que significa automático, por ejemplo Auto.",
+                "limit_min": "SolarSplit nunca escribe menos.",
+                "limit_max": "SolarSplit nunca escribe más, y lo vuelve a escribir cuando deja de limitar la carga.",
+                "limit_threshold": "Un límite nuevo solo se escribe si cambia al menos esto, o si llega al mínimo o al máximo.",
+                "limit_interval": "Para no saturar el dispositivo con escrituras.",
+                "output_entity": "Sensor o número opcional con la salida del dispositivo en % (por ejemplo la consigna del derivador). Con 99 % o más durante un minuto la carga está saturada: no puede absorber más, y el excedente que deja pasa a las cargas de detrás. Sin ella, está saturada la carga que consume muy por debajo de su límite mientras se sigue exportando excedente durante un minuto (un corte del termostato)."
+              }
+            },
+            "daily_target": {
+              "name": "Objetivo diario",
+              "description": "Horas que debe funcionar la carga cada día: un mínimo garantizado antes de una hora límite (solo cargas de relé) y un máximo opcional que solo se usa con excedente. El día empieza a la hora de inicio. SolarSplit planifica para el mínimo las horas más baratas antes de la hora límite, haya sol o no: una hora con sol cuesta lo que ese sol ganaría vendido, las demás el precio de compra. En una hora planificada sin sol suficiente enciende la carga con red (llenado con red). Al llegar al máximo la carga no se usa hasta el día siguiente.",
+              "data": {
+                "min_hours": "Horas mínimas",
+                "min_entity": "Entidad de horas mínimas",
+                "target_hours": "Horas máximas",
+                "target_entity": "Entidad de horas máximas",
+                "day_start": "Inicio del día",
+                "deadline": "Hora límite",
+                "deadline_entity": "Entidad de hora límite",
+                "min_priority": "Prioridad hasta el mínimo",
+                "window_start": "Ventana preferente desde",
+                "window_end": "Ventana preferente hasta",
+                "hours_sensor": "Sensor de horas hechas"
+              },
+              "data_description": {
+                "min_hours": "Horas garantizadas antes de la hora límite, con red si el excedente no basta. 0: sin mínimo. Solo cargas de relé.",
+                "min_entity": "Input number, number o sensor con las horas mínimas. Tiene prioridad sobre el valor fijo.",
+                "target_hours": "Horas al día, solo con excedente, si no hay entidad de máximo. Al llegar, la carga no se usa hasta el día siguiente. 0: sin máximo.",
+                "target_entity": "Input number, number o sensor con las horas máximas. Tiene prioridad sobre el valor fijo.",
+                "day_start": "Hora local a la que empieza el día del objetivo y sus horas vuelven a cero. Por ejemplo 17:00 con hora límite 09:00 aprovecha la madrugada.",
+                "deadline": "Hora local a la que el mínimo debe estar cumplido. Vacío: el final del día del objetivo.",
+                "deadline_entity": "Input datetime, time o sensor de fecha y hora con la hora límite, para que la publique otra integración. Tiene prioridad sobre el valor fijo.",
+                "min_priority": "Prioridad mientras el mínimo no está cumplido antes de la hora límite, solo en las horas elegidas por el plan; en las demás horas y después, la normal. 0: siempre la normal.",
+                "window_start": "El llenado con red usa primero las horas de esta ventana (por ejemplo desde las 10:00 para aprovechar el sol parcial y los precios bajos de mediodía), y otras solo si no bastan.",
+                "window_end": "Final de la ventana preferente. Las dos o ninguna.",
+                "hours_sensor": "Sensor con las horas encendida en el día del objetivo, por ejemplo uno de estadísticas del historial. Vacío: la cuenta propia de SolarSplit desde el inicio del día."
+              }
+            }
+          }
+        },
+        "reconfigure": {
+          "title": "Editar carga",
+          "data": {
+            "name": "Nombre",
+            "entity_id": "Entidad",
+            "nominal_power": "Potencia nominal",
+            "power_sensor": "Sensor de potencia",
+            "circuit_sensor": "Sensor del circuito",
+            "priority": "Prioridad",
+            "no_skip": "No saltar",
+            "on_delay": "Retardo de encendido",
+            "off_delay": "Retardo de apagado",
+            "min_on": "Tiempo mínimo encendida",
+            "min_off": "Tiempo mínimo apagada",
+            "respect_global_condition": "Respetar la condición global",
+            "condition_entity": "Entidad de condición de uso",
+            "condition_state": "Estado de la condición de uso",
+            "respect_manual": "Respetar cambios manuales",
+            "hvac_mode": "Modo de climatización al encender",
+            "variable_entity": "Regulada externamente cuando",
+            "load_type": "Tipo de carga"
+          },
+          "data_description": {
+            "name": "Se muestra en el dispositivo de la carga.",
+            "entity_id": "Interruptor, input boolean o climatización que enciende y apaga la carga. En una carga regulable, el interruptor que tiene delante: SolarSplit nunca lo conmuta y, mientras está apagado, la carga queda bloqueada.",
+            "nominal_power": "Potencia que consume la carga encendida.",
+            "power_sensor": "Potencia medida de la carga. Si se indica, se usa en lugar de la nominal. Obligatorio en una carga regulable.",
+            "circuit_sensor": "Potencia del circuito en el que está la carga, compartido con otras (por ejemplo un canal del IoTaWatt). Si la carga no tiene sensor de potencia propio, su potencia se aprende de los saltos del circuito al encenderse y apagarse y, tras 3 medidas, se usa en lugar de la nominal.",
+            "priority": "La 1 se atiende primero.",
+            "no_skip": "Solo se enciende si todas las cargas elegibles anteriores están encendidas.",
+            "on_delay": "El excedente debe cubrir la carga durante este tiempo antes de encenderla.",
+            "off_delay": "El déficit debe durar este tiempo antes de apagar la carga.",
+            "min_on": "Nunca se apaga antes de este tiempo tras encenderla. Protege compresores y bombas.",
+            "min_off": "Nunca se enciende antes de este tiempo tras apagarla.",
+            "respect_global_condition": "Si la condición global está apagada, apaga la carga si la encendió SolarSplit; si no, la deja como esté. Desmárcalo en cargas que deben seguir funcionando, como la depuradora.",
+            "condition_entity": "La carga solo se usa mientras esta entidad tenga el estado indicado abajo.",
+            "condition_state": "Estado que debe tener la entidad de condición de uso, por ejemplo on.",
+            "respect_manual": "Si otro cambia la carga, deja de controlarla hasta que vuelva al estado que puso SolarSplit. No se aplica a las cargas bajo demanda.",
+            "hvac_mode": "Solo para entidades de climatización.",
+            "variable_entity": "Solo cargas de relé. Mientras esta entidad esté encendida, la carga se regula fuera: SolarSplit no la conmuta, pero su consumo cuenta. Para un derivador, usa el tipo Regulable.",
+            "load_type": "Relé: SolarSplit la enciende y la apaga. Regulable: el dispositivo se regula solo (un derivador) y SolarSplit solo escribe su límite de potencia; rellena la sección Carga regulable."
+          },
+          "sections": {
+            "control": {
+              "name": "Control manual, temporada y urgencia",
+              "description": "Bajo demanda, vuelta automática a la gestión, temporadas en que se usa la carga y urgencia.",
+              "data": {
+                "on_demand": "Solo bajo demanda",
+                "auto_manage": "Volver a gestionar automáticamente",
+                "manage_at": "Volver a gestionar a las",
+                "seasons": "Temporadas",
+                "urgency_entity": "Entidad de urgencia",
+                "urgency_priority": "Prioridad de urgencia"
+              },
+              "data_description": {
+                "on_demand": "La carga solo se usa mientras alguien la pide: encenderla desde fuera (una persona, una automatización, un mando) abre una petición, y apagarla desde fuera la cierra. Durante la petición SolarSplit la apaga si falta excedente y la vuelve a encender cuando vuelve; un climatizador recupera el modo, la temperatura y el ventilador que se pusieron. SolarSplit nunca la enciende sin petición. Sustituye a Respetar cambios manuales.",
+                "auto_manage": "Cuando se apaga Gestionar, se vuelve a encender solo cuando la carga se apaga, o a la hora de abajo.",
+                "manage_at": "Hora local a la que Gestionar se vuelve a encender.",
+                "seasons": "La carga solo se usa en estas temporadas de la entidad de temporada (ajustes globales). Vacío: todo el año. Fuera de temporada no se usa, y SolarSplit la apaga si la encendió él.",
+                "urgency_entity": "Sensor binario, input boolean o interruptor. Mientras está encendida, la carga usa la prioridad de urgencia en lugar de la normal o la de hasta el mínimo: por ejemplo un termo que pasa primero cuando su plan está en riesgo. Desconocida: sin urgencia.",
+                "urgency_priority": "Prioridad mientras la entidad de urgencia está encendida (1 = primero). Con empate, va primero la carga urgente."
+              }
+            },
+            "regulable": {
+              "name": "Carga regulable",
+              "description": "Solo para el tipo Regulable. Mientras la entidad de modo tiene el valor automático, el consumo de la carga es excedente: SolarSplit lo cuenta y escribe en la entidad de límite lo que dejan las cargas que van antes (su máximo si no hay ninguna). Mientras no esté saturada se reserva lo que podría absorber hasta su límite, así que una carga de detrás no arranca con eso. En cualquier otro modo su consumo es de red y la carga se muestra como externa.",
+              "data": {
+                "limit_entity": "Entidad de límite",
+                "mode_entity": "Entidad de modo",
+                "auto_state": "Valor del modo automático",
+                "limit_min": "Límite mínimo",
+                "limit_max": "Límite máximo",
+                "limit_threshold": "Cambio mínimo que se escribe",
+                "limit_interval": "Tiempo mínimo entre escrituras",
+                "output_entity": "Entidad de salida"
+              },
+              "data_description": {
+                "limit_entity": "Entidad numérica con la potencia máxima del dispositivo, por ejemplo la potencia máxima del derivador.",
+                "mode_entity": "Entidad con el modo del dispositivo.",
+                "auto_state": "Estado de la entidad de modo que significa automático, por ejemplo Auto.",
+                "limit_min": "SolarSplit nunca escribe menos.",
+                "limit_max": "SolarSplit nunca escribe más, y lo vuelve a escribir cuando deja de limitar la carga.",
+                "limit_threshold": "Un límite nuevo solo se escribe si cambia al menos esto, o si llega al mínimo o al máximo.",
+                "limit_interval": "Para no saturar el dispositivo con escrituras.",
+                "output_entity": "Sensor o número opcional con la salida del dispositivo en % (por ejemplo la consigna del derivador). Con 99 % o más durante un minuto la carga está saturada: no puede absorber más, y el excedente que deja pasa a las cargas de detrás. Sin ella, está saturada la carga que consume muy por debajo de su límite mientras se sigue exportando excedente durante un minuto (un corte del termostato)."
+              }
+            },
+            "daily_target": {
+              "name": "Objetivo diario",
+              "description": "Horas que debe funcionar la carga cada día: un mínimo garantizado antes de una hora límite (solo cargas de relé) y un máximo opcional que solo se usa con excedente. El día empieza a la hora de inicio. SolarSplit planifica para el mínimo las horas más baratas antes de la hora límite, haya sol o no: una hora con sol cuesta lo que ese sol ganaría vendido, las demás el precio de compra. En una hora planificada sin sol suficiente enciende la carga con red (llenado con red). Al llegar al máximo la carga no se usa hasta el día siguiente.",
+              "data": {
+                "min_hours": "Horas mínimas",
+                "min_entity": "Entidad de horas mínimas",
+                "target_hours": "Horas máximas",
+                "target_entity": "Entidad de horas máximas",
+                "day_start": "Inicio del día",
+                "deadline": "Hora límite",
+                "deadline_entity": "Entidad de hora límite",
+                "min_priority": "Prioridad hasta el mínimo",
+                "window_start": "Ventana preferente desde",
+                "window_end": "Ventana preferente hasta",
+                "hours_sensor": "Sensor de horas hechas"
+              },
+              "data_description": {
+                "min_hours": "Horas garantizadas antes de la hora límite, con red si el excedente no basta. 0: sin mínimo. Solo cargas de relé.",
+                "min_entity": "Input number, number o sensor con las horas mínimas. Tiene prioridad sobre el valor fijo.",
+                "target_hours": "Horas al día, solo con excedente, si no hay entidad de máximo. Al llegar, la carga no se usa hasta el día siguiente. 0: sin máximo.",
+                "target_entity": "Input number, number o sensor con las horas máximas. Tiene prioridad sobre el valor fijo.",
+                "day_start": "Hora local a la que empieza el día del objetivo y sus horas vuelven a cero. Por ejemplo 17:00 con hora límite 09:00 aprovecha la madrugada.",
+                "deadline": "Hora local a la que el mínimo debe estar cumplido. Vacío: el final del día del objetivo.",
+                "deadline_entity": "Input datetime, time o sensor de fecha y hora con la hora límite, para que la publique otra integración. Tiene prioridad sobre el valor fijo.",
+                "min_priority": "Prioridad mientras el mínimo no está cumplido antes de la hora límite, solo en las horas elegidas por el plan; en las demás horas y después, la normal. 0: siempre la normal.",
+                "window_start": "El llenado con red usa primero las horas de esta ventana (por ejemplo desde las 10:00 para aprovechar el sol parcial y los precios bajos de mediodía), y otras solo si no bastan.",
+                "window_end": "Final de la ventana preferente. Las dos o ninguna.",
+                "hours_sensor": "Sensor con las horas encendida en el día del objetivo, por ejemplo uno de estadísticas del historial. Vacío: la cuenta propia de SolarSplit desde el inicio del día."
+              }
+            }
+          }
+        }
+      },
+      "error": {
+        "entity_in_use": "Esta entidad ya pertenece a otra carga.",
+        "regulable_incomplete": "Una carga regulable necesita un sensor de potencia, una entidad de límite y una entidad de modo.",
+        "limit_range": "El límite mínimo debe ser menor que el máximo.",
+        "minimum_relay_only": "Un mínimo con hora límite es solo para cargas de relé: una carga regulable nunca se conmuta.",
+        "window_incomplete": "La ventana preferente necesita inicio y final."
+      }
+    }
+  },
+  "selector": {
+    "hvac_mode": {
+      "options": {
+        "cool": "Frío",
+        "heat": "Calor",
+        "dry": "Deshumidificar",
+        "fan_only": "Solo ventilador",
+        "heat_cool": "Frío/calor",
+        "auto": "Automático"
+      }
+    },
+    "load_type": {
+      "options": {
+        "relay": "Relé",
+        "regulable": "Regulable"
+      }
+    },
+    "grid_sign": {
+      "options": {
+        "export_negative": "Exportación negativa",
+        "export_positive": "Exportación positiva"
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "budget": {
+        "name": "Presupuesto disponible"
+      },
+      "assigned_power": {
+        "name": "Potencia asignada"
+      },
+      "mode": {
+        "name": "Modo",
+        "state": {
+          "normal": "Normal",
+          "zero_injection": "Inyección cero",
+          "paused": "En pausa",
+          "no_solar": "Sin sol"
+        }
+      },
+      "last_decision": {
+        "name": "Última decisión",
+        "state": {
+          "none": "Ninguna",
+          "turn_on": "Encender",
+          "turn_off": "Apagar"
+        },
+        "state_attributes": {
+          "load": {
+            "name": "Carga"
+          },
+          "reason": {
+            "name": "Motivo",
+            "state": {
+              "paused": "En pausa",
+              "settling": "Esperando a que se asiente el último cambio",
+              "steady": "Sin cambios",
+              "fits": "Cabe en el excedente",
+              "no_budget": "Excedente insuficiente",
+              "waiting_higher": "Esperando a cargas de más prioridad",
+              "not_eligible": "Condición de uso no cumplida",
+              "min_on_time": "Tiempo mínimo encendida",
+              "min_off_time": "Tiempo mínimo apagada",
+              "on_delay": "Retardo de encendido",
+              "off_delay": "Retardo de apagado",
+              "manual": "Cambiada a mano",
+              "unmanaged": "No gestionada",
+              "unavailable": "No disponible",
+              "global_condition": "Condición global apagada",
+              "variable": "Regulada externamente",
+              "global_shutdown": "Condición global apagada: se apaga",
+              "grid_unknown": "Lectura de red ausente o congelada",
+              "mode_unknown": "Entidad de inyección cero desconocida",
+              "global_unknown": "Condición global desconocida",
+              "condition_unknown": "Condición de uso desconocida",
+              "switched_off": "Apagada desde fuera",
+              "external": "Regulada por el dispositivo fuera de su modo automático",
+              "full_power": "Potencia máxima: nada por delante",
+              "limited": "Limitada a lo que dejan las cargas anteriores",
+              "target_reached": "Objetivo diario cumplido",
+              "waiting_request": "Esperando una petición",
+              "out_of_season": "Fuera de temporada",
+              "season_unknown": "Temporada desconocida",
+              "grid_fill": "Completando el mínimo con red (horas más baratas)",
+              "grid_fill_no_price": "Completando el mínimo con red (sin precios: últimas horas)",
+              "grid_limit": "El llenado con red superaría la potencia contratada",
+              "no_solar": "Sin producción solar: se deja como está"
+            }
+          },
+          "budget": {
+            "name": "Presupuesto"
+          },
+          "shadow": {
+            "name": "Modo sombra"
+          },
+          "maintenance": {
+            "name": "Mantenimiento",
+            "state": {
+              "entity": "Entidad de mantenimiento",
+              "unavailable": "Dispositivo no disponible",
+              "restart": "Dispositivo reiniciado"
+            }
+          }
+        }
+      },
+      "load_state": {
+        "name": "Estado",
+        "state": {
+          "on": "Encendida",
+          "off": "Apagada",
+          "waiting": "Esperando",
+          "blocked": "Bloqueada",
+          "manual": "Manual",
+          "unmanaged": "No gestionada",
+          "unavailable": "No disponible",
+          "external": "Externa"
+        },
+        "state_attributes": {
+          "power": {
+            "name": "Potencia"
+          },
+          "limit": {
+            "name": "Límite de potencia"
+          },
+          "effective_priority": {
+            "name": "Prioridad efectiva"
+          },
+          "saturated": {
+            "name": "Saturada"
+          }
+        }
+      },
+      "load_reason": {
+        "name": "Motivo",
+        "state": {
+          "paused": "En pausa",
+          "settling": "Esperando a que se asiente el último cambio",
+          "steady": "Sin cambios",
+          "fits": "Cabe en el excedente",
+          "no_budget": "Excedente insuficiente",
+          "waiting_higher": "Esperando a cargas de más prioridad",
+          "not_eligible": "Condición de uso no cumplida",
+          "min_on_time": "Tiempo mínimo encendida",
+          "min_off_time": "Tiempo mínimo apagada",
+          "on_delay": "Retardo de encendido",
+          "off_delay": "Retardo de apagado",
+          "manual": "Cambiada a mano",
+          "unmanaged": "No gestionada",
+          "unavailable": "No disponible",
+          "global_condition": "Condición global apagada",
+          "variable": "Regulada externamente",
+          "global_shutdown": "Condición global apagada: se apaga",
+          "grid_unknown": "Lectura de red ausente o congelada",
+          "mode_unknown": "Entidad de inyección cero desconocida",
+          "global_unknown": "Condición global desconocida",
+          "condition_unknown": "Condición de uso desconocida",
+          "switched_off": "Apagada desde fuera",
+          "external": "Regulada por el dispositivo fuera de su modo automático",
+          "full_power": "Potencia máxima: nada por delante",
+          "limited": "Limitada a lo que dejan las cargas anteriores",
+          "target_reached": "Objetivo diario cumplido",
+          "waiting_request": "Esperando una petición",
+          "out_of_season": "Fuera de temporada",
+          "season_unknown": "Temporada desconocida",
+          "grid_fill": "Completando el mínimo con red (horas más baratas)",
+          "grid_fill_no_price": "Completando el mínimo con red (sin precios: últimas horas)",
+          "grid_limit": "El llenado con red superaría la potencia contratada",
+          "no_solar": "Sin producción solar: se deja como está"
+        }
+      },
+      "on_today": {
+        "name": "Tiempo encendida hoy"
+      },
+      "learned_power": {
+        "name": "Potencia aprendida",
+        "state_attributes": {
+          "measurements": {
+            "name": "Medidas"
+          },
+          "last_measurement": {
+            "name": "Última medida"
+          },
+          "in_use": {
+            "name": "En uso"
+          }
+        }
+      },
+      "objective_pending": {
+        "name": "Horas pendientes",
+        "state_attributes": {
+          "done": {
+            "name": "Horas hechas"
+          },
+          "minimum": {
+            "name": "Mínimo"
+          },
+          "maximum": {
+            "name": "Máximo"
+          },
+          "day_start": {
+            "name": "Inicio del día"
+          }
+        }
+      },
+      "objective_deadline": {
+        "name": "Hora límite"
+      },
+      "objective_cost": {
+        "name": "Coste estimado",
+        "state_attributes": {
+          "plan": {
+            "name": "Plan"
+          },
+          "grid_hours": {
+            "name": "Horas con red"
+          },
+          "grid_kwh": {
+            "name": "Energía con red"
+          },
+          "short_hours": {
+            "name": "Horas que no caben"
+          },
+          "priced": {
+            "name": "Con precios"
+          },
+          "surplus_source": {
+            "name": "Fuente del excedente",
+            "state": {
+              "forecast": "Previsión solar",
+              "learned": "Excedente aprendido",
+              "none": "Ninguna"
+            }
+          },
+          "provisional": {
+            "name": "Provisional"
+          },
+          "maintenance": {
+            "name": "Mantenimiento",
+            "state": {
+              "entity": "Entidad de mantenimiento",
+              "unavailable": "Dispositivo no disponible",
+              "restart": "Dispositivo reiniciado"
+            }
+          }
+        }
+      }
+    },
+    "switch": {
+      "active": {
+        "name": "Gestión de excedentes"
+      },
+      "managed": {
+        "name": "Gestionar"
+      }
+    },
+    "number": {
+      "priority": {
+        "name": "Prioridad"
+      }
+    },
+    "binary_sensor": {
+      "request": {
+        "name": "Petición activa"
+      },
+      "maintenance": {
+        "name": "Mantenimiento en curso",
+        "state_attributes": {
+          "source": {
+            "name": "Causa",
+            "state": {
+              "entity": "Entidad de mantenimiento",
+              "unavailable": "Dispositivo no disponible",
+              "restart": "Dispositivo reiniciado"
+            }
+          },
+          "until": {
+            "name": "Hasta"
+          },
+          "devices": {
+            "name": "Dispositivos"
+          }
+        }
+      }
+    }
+  }
+}

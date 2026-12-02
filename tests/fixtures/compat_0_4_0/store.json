@@ -1,0 +1,319 @@
+{
+ "data": {
+  "active": true,
+  "base": {
+   "2026-12-01": [
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     14600.0,
+     60
+    ],
+    [
+     15000.0,
+     46
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     1600.0,
+     2
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ]
+   ]
+  },
+  "last_action": null,
+  "loads": {
+   "load_ac": {
+    "commanded": null,
+    "day_on": 240.0,
+    "day_start": 1796079600.0,
+    "gap_since": null,
+    "last_change": 1796126260.0,
+    "last_seen": false,
+    "learned": [
+     900.0,
+     900.0,
+     900.0,
+     900.0,
+     900.0,
+     900.0
+    ],
+    "learned_at": 1796126260.0,
+    "limit_written": null,
+    "lowered": false,
+    "managed": true,
+    "night_on": false,
+    "off_since": null,
+    "on_since": null,
+    "on_today": 240.0,
+    "on_with_sun": true,
+    "rearm_at": null,
+    "request": false,
+    "request_settings": null,
+    "saturated_since": null,
+    "switched_off": false,
+    "target_done": null,
+    "today": "2026-12-01"
+   },
+   "load_heater": {
+    "commanded": null,
+    "day_on": 0.0,
+    "day_start": 1796079600.0,
+    "gap_since": null,
+    "last_change": 1796119200.0,
+    "last_seen": true,
+    "learned": [],
+    "learned_at": null,
+    "limit_written": null,
+    "lowered": false,
+    "managed": true,
+    "night_on": false,
+    "off_since": null,
+    "on_since": null,
+    "on_today": 0.0,
+    "on_with_sun": true,
+    "rearm_at": null,
+    "request": false,
+    "request_settings": null,
+    "saturated_since": 1796119200.0,
+    "switched_off": false,
+    "target_done": null,
+    "today": "2026-12-01"
+   },
+   "load_pool": {
+    "commanded": null,
+    "day_on": 0.0,
+    "day_start": 1796079600.0,
+    "gap_since": null,
+    "last_change": 1796119200.0,
+    "last_seen": false,
+    "learned": [],
+    "learned_at": null,
+    "limit_written": null,
+    "lowered": false,
+    "managed": true,
+    "night_on": false,
+    "off_since": null,
+    "on_since": 1796119200.0,
+    "on_today": 0.0,
+    "on_with_sun": true,
+    "rearm_at": null,
+    "request": false,
+    "request_settings": null,
+    "saturated_since": null,
+    "switched_off": false,
+    "target_done": null,
+    "today": "2026-12-01"
+   },
+   "load_towels": {
+    "commanded": null,
+    "day_on": 0.0,
+    "day_start": 1796079600.0,
+    "gap_since": null,
+    "last_change": 1796119200.0,
+    "last_seen": false,
+    "learned": [],
+    "learned_at": null,
+    "limit_written": null,
+    "lowered": false,
+    "managed": true,
+    "night_on": false,
+    "off_since": null,
+    "on_since": null,
+    "on_today": 0.0,
+    "on_with_sun": true,
+    "rearm_at": null,
+    "request": false,
+    "request_settings": null,
+    "saturated_since": null,
+    "switched_off": false,
+    "target_done": null,
+    "today": "2026-12-01"
+   }
+  },
+  "saved_at": 1796130010.0,
+  "surplus": {
+   "2026-12-01": [
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     218700.0,
+     60
+    ],
+    [
+     149700.0,
+     46
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     4800.0,
+     2
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ],
+    [
+     0.0,
+     0
+    ]
+   ]
+  }
+ },
+ "key": "solarsplit.01KCOMPAT040SOLARSPLIT00000",
+ "minor_version": 1,
+ "version": 1
+}

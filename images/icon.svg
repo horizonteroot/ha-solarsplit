@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#EDF1F6"/>
+    </linearGradient>
+    <linearGradient id="fill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3D8BFF"/>
+      <stop offset="1" stop-color="#006FFF"/>
+    </linearGradient>
+    <clipPath id="b1"><rect x="136" y="300" width="60" height="124" rx="20"/></clipPath>
+    <clipPath id="b2"><rect x="226" y="300" width="60" height="124" rx="20"/></clipPath>
+    <clipPath id="b3"><rect x="316" y="300" width="60" height="124" rx="20"/></clipPath>
+  </defs>
+  <rect x="8" y="8" width="496" height="496" rx="112" fill="url(#bg)"/>
+  <rect x="8.5" y="8.5" width="495" height="495" rx="111.5" fill="none" stroke="#DCE2EA" stroke-width="1"/>
+  <!-- sun: the source -->
+  <g transform="translate(256 132)">
+    <circle r="62" fill="#F3F6FA"/>
+    <circle r="26" fill="#006FFF"/>
+    <g stroke="#006FFF" stroke-width="12" stroke-linecap="round">
+      <path d="M0 -42 v-10"/><path d="M-42 0 h-10"/><path d="M42 0 h10"/>
+      <path d="M-30 -30 l-7 -7"/><path d="M30 -30 l7 -7"/><path d="M-30 30 l-7 7"/><path d="M30 30 l7 7"/>
+    </g>
+  </g>
+  <!-- the split: one trunk, three branches -->
+  <g fill="none" stroke="#006FFF" stroke-width="14" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M256 180 V 284"/>
+    <path d="M166 284 V 256 Q 166 238 184 238 H 328 Q 346 238 346 256 V 284"/>
+  </g>
+  <!-- three loads, filled by priority -->
+  <g clip-path="url(#b1)"><rect x="130" y="300" width="72" height="130" fill="url(#fill)"/></g>
+  <g clip-path="url(#b2)"><rect x="220" y="350" width="72" height="80" fill="url(#fill)"/></g>
+  <g clip-path="url(#b3)"><rect x="310" y="392" width="72" height="40" fill="url(#fill)"/></g>
+  <g fill="none" stroke="#006FFF" stroke-width="14">
+    <rect x="136" y="300" width="60" height="124" rx="20"/>
+    <rect x="226" y="300" width="60" height="124" rx="20"/>
+    <rect x="316" y="300" width="60" height="124" rx="20"/>
+  </g></svg>
