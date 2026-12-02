@@ -126,9 +126,9 @@ The UI follows Home Assistant's language; Spanish labels are given in brackets.
 
 ### 1. Add the repository to HACS
 
-1. Open **HACS**, click **⋮** (top right) → **Custom repositories** (*Repositorios personalizados*).
-2. **Repository**: `https://github.com/horizonteroot/ha-solarsplit` · **Type**: **Integration** (*Integración*) → **Add**. Close the dialog.
-3. Search HACS for **SolarSplit**, open it and click **Download** (*Descargar*). Keep the version it offers (the latest release) and confirm.
+1. Open **HACS**, click **⋮** (top right) → **Custom repositories**.
+2. **Repository**: `https://github.com/horizonteroot/ha-solarsplit` · **Type**: **Integration** → **Add**. Close the dialog.
+3. Search HACS for **SolarSplit**, open it and click **Download**. Keep the version it offers (the latest release) and confirm.
 4. Restart Home Assistant: **Settings → System → ⏻ → Restart Home Assistant** (or the repair HACS raises).
 
 To update later, download the update HACS shows and restart again. The loop's memory survives restarts.
@@ -140,15 +140,15 @@ To update later, download the update HACS shows and restart again. The loop's me
    - **Grid export sensor**: power exported to the grid, in W (for example `sensor.grid_export_power`).
    - **Grid import sensor**: power imported from the grid, in W, from the same meter.
    - Or, instead of those two, a **Signed grid power sensor** with its **Sign** (export negative or positive). Use one mode or the other, not both.
-   - **Global condition** (*Condición global*): `input_boolean.house_occupied`.
+   - **Global condition**: `input_boolean.house_occupied`.
    - **PV power sensor** and **Zero-injection mode entity**: optional. Zero-injection probing is not implemented yet; while that entity is on, the loop pauses and leaves every load alone.
    - Keep the loop defaults (5 s cycle, 100 W safety margin, 30 s smoothing and settle time, 100 W switch-on margin, 150 W import tolerance, 20 s stale data timeout).
-   - **Shadow mode** (*Modo sombra*): **leave it ticked**.
+   - **Shadow mode**: **leave it ticked**.
 3. Submit. A **SolarSplit** service device appears with the master switch and the loop sensors.
 
 ### 3. Add each load
 
-On **Settings → Devices & services → SolarSplit**, click **Add load** (*Añadir carga*) once per device. An entity can belong to one load only, so a group of devices switched together needs one entity (a group or a template switch) or one load each.
+On **Settings → Devices & services → SolarSplit**, click **Add load** once per device. An entity can belong to one load only, so a group of devices switched together needs one entity (a group or a template switch) or one load each.
 
 | Field | What to enter |
 | --- | --- |
@@ -158,7 +158,7 @@ On **Settings → Devices & services → SolarSplit**, click **Add load** (*Aña
 | **Nominal power** | What it really draws when on, in W. |
 | **Power sensor** | Its power meter, if it has one: used instead of the nominal power. |
 | **Priority** | 1 is served first. |
-| **Do not skip** (*No saltar*) | Tick on loads that may only start when every eligible load before them is on (today's rule for the air conditioners). |
+| **Do not skip** | Tick on loads that may only start when every eligible load before them is on (today's rule for the air conditioners). |
 | **Switch-on / switch-off delay** | The delays your automations use today (`for:` of their triggers). |
 | **Minimum on / off time** | Protection for compressors and pumps; keep at least 5 min for air conditioners and the pool pump. |
 | **Respect the global condition** | Untick for loads that must keep running with the house empty, such as the pool pump. |
