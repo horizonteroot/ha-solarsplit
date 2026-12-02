@@ -43,7 +43,7 @@
           "global_condition": "When this entity is off, the loop switches off the loads it switched on that respect it, and leaves the rest as they are.",
           "cycle_interval": "How often the control loop runs.",
           "safety_margin": "Power never handed out to loads.",
-          "smoothing_window": "Moving average applied to the readings to filter clouds and spikes.",
+          "smoothing_window": "Moving average applied to the grid readings and to the loads' consumption, sampled together, to filter clouds and spikes.",
           "settle_time": "Wait after a change before the next one.",
           "on_margin": "Extra power a load needs, above its own, to be switched on.",
           "import_tolerance": "Grid import tolerated before a load is switched off.",
@@ -109,7 +109,7 @@
           "global_condition": "When this entity is off, the loop switches off the loads it switched on that respect it, and leaves the rest as they are.",
           "cycle_interval": "How often the control loop runs.",
           "safety_margin": "Power never handed out to loads.",
-          "smoothing_window": "Moving average applied to the readings to filter clouds and spikes.",
+          "smoothing_window": "Moving average applied to the grid readings and to the loads' consumption, sampled together, to filter clouds and spikes.",
           "settle_time": "Wait after a change before the next one.",
           "on_margin": "Extra power a load needs, above its own, to be switched on.",
           "import_tolerance": "Grid import tolerated before a load is switched off.",
@@ -207,7 +207,7 @@
             },
             "regulable": {
               "name": "Regulable load",
-              "description": "Only for the Regulable type. While the mode entity has the automatic value, the load's power is surplus: SolarSplit counts it and writes in the limit entity what the loads ahead of it leave (its maximum if there are none). Until it is saturated it keeps what it could take up to its limit, so a load behind it does not start with that. In any other mode its power is grid power and the load is shown as external.",
+              "description": "Only for the Regulable type. While the mode entity has the automatic value, the load's power is surplus: SolarSplit counts it and writes in the limit entity what the self-regulating loads ahead of it (variable or regulable) leave; its maximum if there are none. Relay loads ahead do not limit it: they switch on with the surplus it draws, and the device gives way. Until it is saturated it keeps what it could take up to its limit, so a load behind it does not start with that. In any other mode its power is grid power and the load is shown as external.",
               "data": {
                 "limit_entity": "Limit entity",
                 "mode_entity": "Mode entity",
@@ -326,7 +326,7 @@
             },
             "regulable": {
               "name": "Regulable load",
-              "description": "Only for the Regulable type. While the mode entity has the automatic value, the load's power is surplus: SolarSplit counts it and writes in the limit entity what the loads ahead of it leave (its maximum if there are none). Until it is saturated it keeps what it could take up to its limit, so a load behind it does not start with that. In any other mode its power is grid power and the load is shown as external.",
+              "description": "Only for the Regulable type. While the mode entity has the automatic value, the load's power is surplus: SolarSplit counts it and writes in the limit entity what the self-regulating loads ahead of it (variable or regulable) leave; its maximum if there are none. Relay loads ahead do not limit it: they switch on with the surplus it draws, and the device gives way. Until it is saturated it keeps what it could take up to its limit, so a load behind it does not start with that. In any other mode its power is grid power and the load is shown as external.",
               "data": {
                 "limit_entity": "Limit entity",
                 "mode_entity": "Mode entity",
@@ -469,7 +469,7 @@
               "switched_off": "Switched off externally",
               "external": "Regulated by the device outside its automatic mode",
               "full_power": "Full power: nothing ahead of it",
-              "limited": "Limited to what the loads ahead leave",
+              "limited": "Limited to what the self-regulating loads ahead leave",
               "target_reached": "Daily target reached",
               "waiting_request": "Waiting for a request",
               "out_of_season": "Out of season",
@@ -550,7 +550,7 @@
           "switched_off": "Switched off externally",
           "external": "Regulated by the device outside its automatic mode",
           "full_power": "Full power: nothing ahead of it",
-          "limited": "Limited to what the loads ahead leave",
+          "limited": "Limited to what the self-regulating loads ahead leave",
           "target_reached": "Daily target reached",
           "waiting_request": "Waiting for a request",
           "out_of_season": "Out of season",

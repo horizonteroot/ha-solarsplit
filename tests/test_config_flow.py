@@ -76,7 +76,7 @@ async def test_user_flow_creates_single_entry(hass: HomeAssistant) -> None:
 async def test_options_flow_updates_and_clears(hass: HomeAssistant) -> None:
     entry = MockConfigEntry(
         domain=DOMAIN, unique_id=DOMAIN,
-        data={**SENSORS, CONF_GLOBAL_CONDITION: "input_boolean.home_occupied"},
+        data={**SENSORS, CONF_GLOBAL_CONDITION: "input_boolean.house_occupied"},
     )
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)

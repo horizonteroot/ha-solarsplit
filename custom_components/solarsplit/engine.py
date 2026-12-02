@@ -149,6 +149,10 @@ class LoadState:
     on_since: float | None = None
     off_since: float | None = None
     regulator: Regulator | None = None  # only for regulable loads
+    # Its consumption averaged over the smoothing window, sampled together with the grid
+    # readings, so the budget smooths the whole surplus (grid plus loads) and not only the
+    # grid. None: the consumption now stands in.
+    average_w: float | None = None
     # Daily target: hours on today and hours wanted (None: no target). Once reached it
     # stays reached for the day: the caller stores it (Decision.target_reached) and
     # passes it back as `target_done`.
@@ -223,6 +227,11 @@ class LoadState:
         if self.kind is not LoadKind.RELAY:
             return 0.0
         return self.nominal_w if self.is_on else 0.0
+
+    @property
+    def assigned_w(self) -> float:
+        """Power it takes from the budget: averaged like the grid readings, if known."""
+        return self.consumption if self.average_w is None else max(self.average_w, 0.0)
 
     @property
     def target_reached(self) -> bool:
@@ -329,7 +338,7 @@ def compute_budget(meas: Measurements | None, loads: list[LoadState], cfg: Engin
     """Power available to hand out, counting what controlled loads already use."""
     if meas is None:
         return None
-    assigned = sum(load.consumption for load in loads if load.controlled)
+    assigned = sum(load.assigned_w for load in loads if load.controlled)
     return meas.export_w - meas.import_w + assigned - cfg.safety_margin
 
 
@@ -360,7 +369,10 @@ def decide(
     limits: dict[str, float] = {}
     remaining = budget
     gap = False  # an eligible relay load before this one was left off
-    claimed = False  # a load before this one uses, or is about to use, part of the budget
+    # A load before this one that regulates itself (variable or regulable) uses part of the
+    # budget. Relay loads ahead do not count: the budget already includes what a regulable
+    # load draws, so they switch on all the same, and the device gives way within seconds.
+    claimed = False
 
     def order(load: LoadState) -> tuple[int, bool, int, str]:
         # On a tie, an urgent load goes first.
@@ -416,7 +428,7 @@ def decide(
             reasons[load.id] = Reason.WAITING_REQUEST
             continue
         if load.kind is LoadKind.VARIABLE:
-            remaining -= load.consumption
+            remaining -= load.assigned_w
             claimed = claimed or load.consumption > 0
             reasons[load.id] = Reason.VARIABLE
             continue
@@ -442,9 +454,9 @@ def decide(
                 saturated_since[load.id] = _since(load.saturated_since, now)
             if load.id in saturated_since and now - saturated_since[load.id] >= cfg.saturation_time:
                 saturated.append(load.id)
-                remaining -= load.consumption
+                remaining -= load.assigned_w
             else:
-                remaining -= max(load.consumption, min(max(remaining, 0.0), limits[load.id]))
+                remaining -= max(load.assigned_w, min(max(remaining, 0.0), limits[load.id]))
             claimed = claimed or load.consumption > 0
             continue
         if not load.eligible:
@@ -469,7 +481,7 @@ def decide(
             reasons[load.id] = Reason.WAITING_HIGHER
             continue
         if load.is_on:
-            power = load.consumption
+            power = load.assigned_w
             fits = remaining + cfg.import_tolerance >= power
         else:
             power = load.nominal_w
@@ -477,7 +489,6 @@ def decide(
         desired[load.id] = fits
         if fits:
             remaining -= power
-            claimed = True
             reasons[load.id] = Reason.FITS
         else:
             reasons[load.id] = Reason.NO_BUDGET

@@ -527,7 +527,8 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         self.shadow: bool = self.settings[CONF_SHADOW_MODE]
         self.active = True  # master switch
         self.last_action: float | None = None
-        self._samples: deque[tuple[float, float, float]] = deque()
+        # Grid readings and each load's consumption, sampled together every cycle
+        self._samples: deque[tuple[float, float, float, dict[str, float]]] = deque()
         self._today = ""  # local date and start of day of the current cycle
         self._midnight = 0.0
         self.learner = CircuitLearner()
@@ -637,14 +638,23 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
     def _state(self, entity_id: str | None) -> State | None:
         return self.hass.states.get(entity_id) if entity_id else None
 
-    def _smoothed(self, now: float, export_w: float, import_w: float) -> tuple[float, float]:
-        """Moving average of the grid readings over the smoothing window."""
+    def _smoothed(
+        self, now: float, export_w: float, import_w: float, loads: dict[str, float]
+    ) -> tuple[float, float, dict[str, float]]:
+        """Moving average of the grid readings and of each load's consumption over the smoothing window.
+
+        Both are sampled in the same cycles, so their sum (the surplus) is smoothed as a whole:
+        a load that changes its draw moves the grid the opposite way, and the two cancel out.
+        """
         window = self.settings[CONF_SMOOTHING_WINDOW]
         while self._samples and self._samples[0][0] <= now - window:
             self._samples.popleft()
-        self._samples.append((now, export_w, import_w))
+        self._samples.append((now, export_w, import_w, loads))
         n = len(self._samples)
-        return sum(s[1] for s in self._samples) / n, sum(s[2] for s in self._samples) / n
+        averages = {
+            load_id: sum(s[3].get(load_id, value) for s in self._samples) / n for load_id, value in loads.items()
+        }
+        return sum(s[1] for s in self._samples) / n, sum(s[2] for s in self._samples) / n, averages
 
     def _grid(self, now: float) -> tuple[float, float] | None:
         """Raw export and import in W, or None if a reading is missing or frozen.
@@ -1005,9 +1015,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         now = dt_util.utcnow().timestamp()
         self._today = dt_util.now().date().isoformat()
         self._midnight = dt_util.start_of_local_day().timestamp()
-        meas = None
-        if (grid := self._grid(now)) is not None:
-            meas = Measurements(*self._smoothed(now, *grid), *grid)
+        grid = self._grid(now)
 
         global_entity = self.settings[CONF_GLOBAL_CONDITION]
         global_on = True if global_entity is None else entity_is_on(self._state(global_entity))
@@ -1030,6 +1038,11 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         self._read_circuits(now)
         season = self._season()
         states = [self._load_state(load, global_on, now, season) for load in self.loads]
+        meas = None
+        if grid is not None:
+            export_w, import_w, averages = self._smoothed(now, *grid, {s.id: s.consumption for s in states})
+            meas = Measurements(export_w, import_w, *grid)
+            states = [replace(s, average_w=averages[s.id]) for s in states]
         await self._async_update_forecast(now)
         # With forecast entries, a plan made without the forecast after a start is provisional:
         # it may book grid hours the sun will cover. No grid fill until the forecast arrives,

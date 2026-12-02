@@ -43,7 +43,7 @@
           "global_condition": "Cuando está apagada, el bucle apaga las cargas que encendió y que la respetan, y deja el resto como estén.",
           "cycle_interval": "Cada cuánto se ejecuta el bucle de control.",
           "safety_margin": "Potencia que nunca se reparte entre las cargas.",
-          "smoothing_window": "Media móvil aplicada a las lecturas para filtrar nubes y picos.",
+          "smoothing_window": "Media móvil aplicada a las lecturas de red y al consumo de las cargas, tomados a la vez, para filtrar nubes y picos.",
           "settle_time": "Espera tras un cambio antes del siguiente.",
           "on_margin": "Potencia extra, además de la suya, que necesita una carga para encenderse.",
           "import_tolerance": "Importación de red tolerada antes de apagar una carga.",
@@ -109,7 +109,7 @@
           "global_condition": "Cuando está apagada, el bucle apaga las cargas que encendió y que la respetan, y deja el resto como estén.",
           "cycle_interval": "Cada cuánto se ejecuta el bucle de control.",
           "safety_margin": "Potencia que nunca se reparte entre las cargas.",
-          "smoothing_window": "Media móvil aplicada a las lecturas para filtrar nubes y picos.",
+          "smoothing_window": "Media móvil aplicada a las lecturas de red y al consumo de las cargas, tomados a la vez, para filtrar nubes y picos.",
           "settle_time": "Espera tras un cambio antes del siguiente.",
           "on_margin": "Potencia extra, además de la suya, que necesita una carga para encenderse.",
           "import_tolerance": "Importación de red tolerada antes de apagar una carga.",
@@ -207,7 +207,7 @@
             },
             "regulable": {
               "name": "Carga regulable",
-              "description": "Solo para el tipo Regulable. Mientras la entidad de modo tiene el valor automático, el consumo de la carga es excedente: SolarSplit lo cuenta y escribe en la entidad de límite lo que dejan las cargas que van antes (su máximo si no hay ninguna). Mientras no esté saturada se reserva lo que podría absorber hasta su límite, así que una carga de detrás no arranca con eso. En cualquier otro modo su consumo es de red y la carga se muestra como externa.",
+              "description": "Solo para el tipo Regulable. Mientras la entidad de modo tiene el valor automático, el consumo de la carga es excedente: SolarSplit lo cuenta y escribe en la entidad de límite lo que dejan las cargas que van antes y se regulan solas (variables o regulables); su máximo si no hay ninguna. Las cargas de relé que van antes no la limitan: se encienden con el excedente que absorbe, y el dispositivo les cede la potencia. Mientras no esté saturada se reserva lo que podría absorber hasta su límite, así que una carga de detrás no arranca con eso. En cualquier otro modo su consumo es de red y la carga se muestra como externa.",
               "data": {
                 "limit_entity": "Entidad de límite",
                 "mode_entity": "Entidad de modo",
@@ -326,7 +326,7 @@
             },
             "regulable": {
               "name": "Carga regulable",
-              "description": "Solo para el tipo Regulable. Mientras la entidad de modo tiene el valor automático, el consumo de la carga es excedente: SolarSplit lo cuenta y escribe en la entidad de límite lo que dejan las cargas que van antes (su máximo si no hay ninguna). Mientras no esté saturada se reserva lo que podría absorber hasta su límite, así que una carga de detrás no arranca con eso. En cualquier otro modo su consumo es de red y la carga se muestra como externa.",
+              "description": "Solo para el tipo Regulable. Mientras la entidad de modo tiene el valor automático, el consumo de la carga es excedente: SolarSplit lo cuenta y escribe en la entidad de límite lo que dejan las cargas que van antes y se regulan solas (variables o regulables); su máximo si no hay ninguna. Las cargas de relé que van antes no la limitan: se encienden con el excedente que absorbe, y el dispositivo les cede la potencia. Mientras no esté saturada se reserva lo que podría absorber hasta su límite, así que una carga de detrás no arranca con eso. En cualquier otro modo su consumo es de red y la carga se muestra como externa.",
               "data": {
                 "limit_entity": "Entidad de límite",
                 "mode_entity": "Entidad de modo",
@@ -469,7 +469,7 @@
               "switched_off": "Apagada desde fuera",
               "external": "Regulada por el dispositivo fuera de su modo automático",
               "full_power": "Potencia máxima: nada por delante",
-              "limited": "Limitada a lo que dejan las cargas anteriores",
+              "limited": "Limitada a lo que dejan las cargas anteriores que se regulan solas",
               "target_reached": "Objetivo diario cumplido",
               "waiting_request": "Esperando una petición",
               "out_of_season": "Fuera de temporada",
@@ -550,7 +550,7 @@
           "switched_off": "Apagada desde fuera",
           "external": "Regulada por el dispositivo fuera de su modo automático",
           "full_power": "Potencia máxima: nada por delante",
-          "limited": "Limitada a lo que dejan las cargas anteriores",
+          "limited": "Limitada a lo que dejan las cargas anteriores que se regulan solas",
           "target_reached": "Objetivo diario cumplido",
           "waiting_request": "Esperando una petición",
           "out_of_season": "Fuera de temporada",

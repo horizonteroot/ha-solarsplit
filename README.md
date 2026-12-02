@@ -13,13 +13,13 @@ SolarSplit is a Home Assistant integration that shares your PV surplus among loa
 
 ## How it works
 
-Each cycle computes the available budget from smoothed grid readings:
+Each cycle computes the available budget from smoothed readings:
 
 ```
 budget = export − import + power of the managed loads that are on − safety margin
 ```
 
-Power already used by managed loads is added back, because it can be reassigned. Loads are then walked in priority order: each one enters if it fits in what is left of the budget. The engine compares the desired and the real states and makes a single change: switch-offs first (lowest priority first), then switch-ons (highest priority first), always respecting the settle time and each load's minimum on and off times.
+Power already used by managed loads is added back, because it can be reassigned. The grid readings and each load's consumption are sampled together every cycle and averaged over the same smoothing window, so the budget is the whole surplus smoothed: when a load changes its draw the grid moves the other way, and the two cancel out instead of making the budget jump. Loads are then walked in priority order: each one enters if it fits in what is left of the budget. The engine compares the desired and the real states and makes a single change: switch-offs first (lowest priority first), then switch-ons (highest priority first), always respecting the settle time and each load's minimum on and off times.
 
 A load only switches on after the surplus has covered it for its switch-on delay, and only switches off after the deficit has lasted its switch-off delay. Loads regulated elsewhere are never switched but their power counts; [regulable loads](#regulable-loads), such as a water heater behind a diverter, get a power limit instead. If someone else switches a load, SolarSplit stops controlling it until it returns to the state SolarSplit set. A load that something else switches **off** (a safety cut, a person, an automation) is `blocked` with reason `switched_off`: SolarSplit never switches it back on, whatever *Respect manual changes* says, until it is on again or its **Manage** switch is turned off and on. This is not detected in shadow mode, where every switch-off comes from your automations.
 
@@ -170,7 +170,7 @@ On **Settings → Devices & services → SolarSplit**, click **Add load** (*Aña
 
 #### A water heater behind a diverter
 
-A diverter (for example a PWM diverter running ESPHome) regulates the heater itself, aiming at a grid target (for example `number.diverter_grid_target` at −50 W: it keeps about 50 W of export). SolarSplit does not switch it; it lets the diverter take the surplus that the loads ahead of it leave, by writing the diverter's maximum power. Add it as a regulable load:
+A diverter (for example a PWM diverter running ESPHome) regulates the heater itself, aiming at a grid target (for example `number.diverter_grid_target` at −50 W: it keeps about 50 W of export). SolarSplit does not switch it; it writes the diverter's maximum power only when a load ahead of it that also regulates itself (a variable load such as an EV charger, or another regulable load) must keep its share. A relay load ahead, such as a pool pump, does not limit it: the pump switches on with the surplus the heater draws, and the diverter gives way within seconds. Add it as a regulable load:
 
 | Field | Value |
 | --- | --- |
@@ -234,7 +234,7 @@ All settings live in the UI; there is no YAML. They can be changed later from th
 | Base load | 400 W | House consumption without SolarSplit's loads, used with the forecast at an hour not learned yet. Learning it needs the PV power sensor. |
 | Cycle interval | 5 s | How often the control loop runs. |
 | Safety margin | 100 W | Power never handed out to loads. |
-| Smoothing window | 30 s | Moving average applied to the readings. |
+| Smoothing window | 30 s | Moving average applied to the grid readings and to the loads' consumption, sampled together. |
 | Settle time | 30 s | Wait after a change before the next one. |
 | Switch-on margin | 100 W | Extra power a load needs, above its own, to be switched on. |
 | Import tolerance | 150 W | Grid import tolerated before a load is switched off. |
@@ -324,7 +324,7 @@ The **Regulable load** section of the form (collapsed unless the type is Regulab
 A regulable load regulates its own power, like a diverter that sends the surplus to a water heater. SolarSplit never switches it; it reads its power and writes its power limit.
 
 - **Automatic mode** (the mode entity has the automatic value): the load's measured power is surplus. It counts in the budget like any managed load, and the load takes its turn in the priority walk:
-  - If nothing ahead of it uses or is about to use the budget (it has the highest priority, or the loads ahead are off and stay off), its limit is its **maximum** (reason `full_power`).
+  - If no self-regulating load ahead of it (variable, or regulable) draws power, its limit is its **maximum** (reason `full_power`). Relay loads ahead do not count: their switch-on already counts what the regulable load draws as surplus, and the device gives way when they start, so a limit would only hold it back meanwhile.
   - Otherwise its limit is what the loads ahead leave, within the minimum and maximum (reason `limited`). The limit is rounded down to the entity's step.
   - With its usage condition off, its limit is the minimum (`not_eligible`).
   - Until it is **saturated** it keeps, for the priority walk, what it could take up to its limit: a relay load behind it does not start with surplus the regulable load could still absorb. It is saturated when it cannot take more for a minute: its output entity is at 99 % or more, or surplus is still exported (more than 150 W) while it draws well below its limit (a thermostat cut). Then the loads behind it get what it does not use. The State sensor shows `saturated`.

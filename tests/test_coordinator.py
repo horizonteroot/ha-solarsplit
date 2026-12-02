@@ -52,6 +52,7 @@ from custom_components.solarsplit.const import (
     CONF_STALE_TIMEOUT,
     CONF_TARGET_ENTITY,
     CONF_TARGET_HOURS,
+    CONF_VARIABLE_ENTITY,
     CONF_ZERO_INJECTION_ENTITY,
     DOMAIN,
     GRID_SIGN_EXPORT_NEGATIVE,
@@ -66,7 +67,7 @@ from .conftest import EXPORT, IMPORT
 POOL = "switch.pool_pump"
 AC = "climate.living_room_ac"
 ENTRY_ID = "solarsplit_test"
-HOUSE = "input_boolean.home_occupied"
+HOUSE = "input_boolean.house_occupied"
 
 
 def _load(name: str, entity: str, power: int, priority: int, **extra: Any) -> dict[str, Any]:
@@ -194,10 +195,10 @@ async def test_master_and_managed_switches(hass: HomeAssistant) -> None:
 
 
 async def test_global_condition_holds_loads_that_respect_it(hass: HomeAssistant) -> None:
-    hass.states.async_set("input_boolean.home_occupied", "off")
+    hass.states.async_set("input_boolean.house_occupied", "off")
     entry = await _setup(
         hass, loads=[_load("Pool", POOL, 750, 1, **{CONF_RESPECT_GLOBAL: False}), _load("Living room", AC, 900, 2)],
-        **{CONF_GLOBAL_CONDITION: "input_boolean.home_occupied"},
+        **{CONF_GLOBAL_CONDITION: "input_boolean.house_occupied"},
     )
     await _cycle(hass, entry, export=3000)
     assert _state(hass, entry, "load_reason", POOL) == "fits"
@@ -532,6 +533,22 @@ async def _setup_heater(
     return entry, async_mock_service(hass, "number", "set_value")
 
 
+CHARGER = "switch.ev_charger"
+CHARGER_POWER = "sensor.ev_charger_power"
+CHARGER_SOLAR = "switch.ev_charger_solar_mode"  # on: the charger follows the surplus by itself
+
+
+def _charger() -> dict[str, Any]:
+    """An EV charger that regulates itself (a variable load), ahead of the heater."""
+    return _load("Charger", CHARGER, 3700, 1, **{CONF_POWER_SENSOR: CHARGER_POWER, CONF_VARIABLE_ENTITY: CHARGER_SOLAR})
+
+
+def _charger_draws(hass: HomeAssistant, power: float) -> None:
+    hass.states.async_set(CHARGER, "on")
+    hass.states.async_set(CHARGER_SOLAR, "on")
+    hass.states.async_set(CHARGER_POWER, str(power), {"unit_of_measurement": "W"})
+
+
 def _limits(calls: list) -> list[tuple[str, float]]:
     return [(c.data["entity_id"], c.data["value"]) for c in calls]
 
@@ -540,27 +557,39 @@ def _attr(hass: HomeAssistant, entry: MockConfigEntry, entity: str, attribute: s
     return hass.states.get(_entity(hass, f"{_sub_id(entry, entity)}_load_state")).attributes[attribute]
 
 
-async def test_regulable_gets_what_the_loads_ahead_leave(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+async def test_regulable_behind_a_relay_keeps_its_maximum(hass: HomeAssistant) -> None:
+    # The pool switches on with the surplus the heater draws; the diverter gives way by itself
     entry, calls = await _setup_heater(hass)
     async_mock_service(hass, "switch", "turn_on")
-    # Budget 80 + 1200 - 100 = 1180: the pool (750) comes first, the heater keeps 430 (written as 400)
     await _cycle(hass, entry, export=80)
-    assert _limits(calls) == [(LIMIT, 400)]
+    assert _state(hass, entry, "load_reason", POOL) == "fits"
+    assert _state(hass, entry, "load_reason", HEATER) == "full_power"
+    assert calls == []
+
+
+async def test_regulable_gets_what_a_self_regulating_load_ahead_leaves(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    _charger_draws(hass, 750)
+    entry, calls = await _setup_heater(hass, loads=[_charger(), _heater()])
+    # Budget 80 + 750 + 1200 - 100 = 1930: the charger keeps its 750, the heater gets 1180 (written as 1150)
+    await _cycle(hass, entry, export=80)
+    assert _limits(calls) == [(LIMIT, 1150)]
     assert _state(hass, entry, "load_reason", HEATER) == "limited"
-    assert _state(hass, entry, "load_state", HEATER) == "on"
-    assert _attr(hass, entry, HEATER, "limit") == 430
+    assert _attr(hass, entry, HEATER, "limit") == 1180
     assert entry.runtime_data.memory[_sid(HEATER)].lowered is True
 
-    hass.states.async_set(POOL, "on")
-    hass.states.async_set(LIMIT, "400", {"min": 0, "max": 3500, "step": 50})
-    hass.states.async_set(HEATER_POWER, "400", {"unit_of_measurement": "W"})
-    await _cycle(hass, entry, export=0, imp=0)  # 300 left: too soon after the last write
+    # The charger takes more. Grid and loads are averaged together over the smoothing window.
+    hass.states.async_set(LIMIT, "1150", {"min": 0, "max": 3500, "step": 50})
+    hass.states.async_set(HEATER_POWER, "1150", {"unit_of_measurement": "W"})
+    _charger_draws(hass, 1500)
+    await _cycle(hass, entry, export=0, imp=0)  # 1115 left: under the smallest change
     freezer.tick(timedelta(seconds=10))
-    await _cycle(hass, entry, export=0, imp=200)  # 100 left: big enough, but too soon
+    await _cycle(hass, entry, export=0, imp=200)  # 1027 left: big enough, but too soon to lower it
     assert len(calls) == 1
     freezer.tick(timedelta(seconds=20))
-    await _cycle(hass, entry, export=0, imp=200)
-    assert _limits(calls)[1:] == [(LIMIT, 100)]
+    await _cycle(hass, entry, export=0, imp=200)  # the first two samples are out of the window
+    assert _limits(calls)[1:] == [(LIMIT, 850)]
 
 
 async def test_regulable_first_in_line_stays_at_its_maximum(hass: HomeAssistant) -> None:
@@ -572,9 +601,10 @@ async def test_regulable_first_in_line_stays_at_its_maximum(hass: HomeAssistant)
 
 
 async def test_regulable_in_shadow_mode_only_publishes(hass: HomeAssistant) -> None:
-    entry, calls = await _setup_heater(hass, shadow=True)
+    _charger_draws(hass, 750)
+    entry, calls = await _setup_heater(hass, shadow=True, loads=[_charger(), _heater()])
     await _cycle(hass, entry, export=80)
-    assert _attr(hass, entry, HEATER, "limit") == 430
+    assert _attr(hass, entry, HEATER, "limit") == 1180
     assert calls == []
 
 
@@ -757,14 +787,15 @@ async def test_shadow_mode_never_writes_the_limit(
     """Not to lower it, not to give it back: at start, in every cycle, with either switch, on unload."""
     _saved_heater(hass_storage, freezer().timestamp())
     calls = async_mock_service(hass, "number", "set_value")  # also catches the start, before the first cycle
-    entry, late_calls = await _setup_heater(hass, shadow=True, limit=400, mode=mode)
+    _charger_draws(hass, 750)
+    entry, late_calls = await _setup_heater(hass, shadow=True, limit=400, mode=mode, loads=[_charger(), _heater()])
     coordinator = entry.runtime_data
     assert coordinator.memory[_sid(HEATER)].lowered is True
 
-    await _cycle(hass, entry, export=80)  # Auto: the pool wants to enter, the heater would get 430 W
+    await _cycle(hass, entry, export=80)  # Auto: the charger ahead keeps its 750 W, the heater would get 1180 W
     if mode == "Auto":
         assert _state(hass, entry, "load_reason", HEATER) == "limited"
-        assert _attr(hass, entry, HEATER, "limit") == 430
+        assert _attr(hass, entry, HEATER, "limit") == 1180
         await _cycle(hass, entry, export=3000)  # would raise it to the maximum
         assert _attr(hass, entry, HEATER, "limit") == 1600
     else:  # would give the maximum back

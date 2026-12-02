@@ -1,15 +1,18 @@
-"""Replay of a real cloudy day: a diverter behind a pool pump, with clouds coming and going.
+"""Replay of a real cloudy spell: a diverter behind a pool pump, with clouds coming and going.
 
-`data/cloudy_day.json` has one row per 5 s cycle from 12:20:09 to 13:16, read from
-the grid meter and the heater's own meter: the surplus the pump and the heater
-could share (grid export plus what both drew), and how far the heater's meter
-reading at the cycle was from its 5 s mean (its sigma-delta output makes it jumpy).
+`data/cloudy_day.json` has one row per 5 s cycle, 56 minutes around midday, read from
+the grid meter and the heater's own meter: the surplus the pump and the heater could
+share (grid export plus what both drew), and how far the heater's meter reading at the
+cycle was from its 5 s mean (its sigma-delta output makes it jumpy).
 
-The plant is simple. The diverter keeps the grid at -50 W within a second, under
-the limit SolarSplit writes, up to the heater's 1440 W. The pump (relay, 530 W, no
-meter) is ahead of the heater: its minimum hours put it first in planned hours.
-That day the limit held the heater back for up to 45 s while surplus was exported,
-in eleven episodes the diverter's own logs flagged.
+The plant is simple. The diverter keeps the grid at -50 W within a second, under the
+limit SolarSplit writes, up to the heater's 1440 W. The pump (relay, 530 W, no meter)
+is ahead of the heater: its minimum hours put it first in planned hours. The grid and
+the loads are sampled and averaged together every cycle, as the coordinator does.
+
+With 0.4.0 the limit held the heater back up to 45 s at a time while surplus was
+exported, in eleven episodes the diverter's own logs flagged; 0.4.1 wrote rises at
+once; since 0.5.0 a relay ahead does not limit it at all.
 """
 
 import json
@@ -28,25 +31,25 @@ from custom_components.solarsplit.engine import (
 )
 
 ROWS = json.loads((Path(__file__).parent / "data" / "cloudy_day.json").read_text())
-START = 12 * 3600 + 20 * 60 + 9  # 12:20:09, the first cycle
 CYCLE = 5
 WINDOW = 30  # smoothing window
 HEATER_W = 1440  # the heater at 100 %
 CFG = EngineConfig(safety_margin=100, on_margin=100, import_tolerance=150, settle_time=30)
 
-# The episodes, and the longest time the limit held the heater back in the minute
-# after each one (more than 150 W exported), with limit rises waiting the interval
-# as before. Measured with this same replay.
+# The episodes (minutes:seconds from the first cycle), and the longest time the limit
+# held the heater back in the minute after each one (more than 150 W exported) with
+# 0.4.0. Measured with this same replay.
 EPISODES = {
-    "12:23:02": 20, "12:29:02": 30, "12:52:03": 40, "13:06:18": 30, "13:07:18": 20, "13:07:53": 45,
-    "13:08:28": 25, "13:09:03": 30, "13:09:43": 25, "13:11:58": 40, "13:12:33": 20,
+    "02:53": 20, "08:53": 30, "31:54": 40, "46:09": 30, "47:09": 20, "47:44": 45,
+    "48:19": 25, "48:54": 30, "49:34": 25, "51:49": 40, "52:24": 20,
 }
-LOST_BEFORE_WH = 51  # surplus exported because of the limit, all through the replay
+LOST_0_4_0_WH = 51  # surplus exported because of the limit, all through the replay
+LOST_0_4_1_WH = 25
 
 
-def cycle_of(clock: str) -> int:
-    h, m, s = map(int, clock.split(":"))
-    return (h * 3600 + m * 60 + s - START) // CYCLE
+def cycle_of(offset: str) -> int:
+    m, s = map(int, offset.split(":"))
+    return (m * 60 + s) // CYCLE
 
 
 @dataclass
@@ -55,12 +58,19 @@ class Replay:
     lost_wh: float = 0.0
     writes: list[tuple[int, float]] = field(default_factory=list)
     switches: list[tuple[int, bool]] = field(default_factory=list)
+    pump_reasons: list[str] = field(default_factory=list)
     missed_rises: int = 0  # cycles a rise was due (surplus exported now, not saturated) and not written
+    import_wh: float = 0.0  # energy imported beyond the import tolerance
+
+    @property
+    def pump_changes(self) -> int:
+        """How many times the pump's reason changed."""
+        return sum(a != b for a, b in zip(self.pump_reasons, self.pump_reasons[1:], strict=False))
 
 
 def replay() -> Replay:
     out = Replay()
-    samples: deque[tuple[float, float, float]] = deque()
+    samples: deque[tuple[float, float, float, float, float]] = deque()
     pump_on, pump_change, marks = False, 0.0, {"on_since": None, "off_since": None}
     limit, written, lowered, saturated_since, last_action = 1600.0, None, False, None, None
     for i, (surplus, noise) in enumerate(ROWS):
@@ -71,27 +81,31 @@ def replay() -> Replay:
         out.held.append(free - heater > 150)
         out.lost_wh += (free - heater) * CYCLE / 3600
         export = surplus - pump_w - heater
-        samples.append((now, max(export, 0), max(-export, 0)))
+        out.import_wh += max(-export - CFG.import_tolerance, 0) * CYCLE / 3600
+        reading = max(heater + noise, 0)
+        samples.append((now, max(export, 0), max(-export, 0), pump_w, reading))
         while samples[0][0] <= now - WINDOW:
             samples.popleft()
         n = len(samples)
         meas = Measurements(
             sum(s[1] for s in samples) / n, sum(s[2] for s in samples) / n, max(export, 0), max(-export, 0)
         )
+        pump_avg, heater_avg = sum(s[3] for s in samples) / n, sum(s[4] for s in samples) / n
         pump = LoadState(
             id="pump", priority=3, nominal_w=530, is_on=pump_on, owned=pump_on, last_change=pump_change,
             min_on=900, min_off=300, on_delay=300, off_delay=120,
-            min_pending=True, min_priority=1, planned=True, **marks,
+            min_pending=True, min_priority=1, planned=True, average_w=pump_avg, **marks,
         )
         regulator = Regulator(
             auto=True, current=limit, minimum=0, maximum=1600, threshold=100, interval=30,
             written=written, lowered=lowered, output=100 * heater / HEATER_W,
         )
         heater_load = LoadState(
-            id="heater", priority=2, nominal_w=1600, is_on=True, actual_w=max(heater + noise, 0),
+            id="heater", priority=2, nominal_w=1600, is_on=True, actual_w=reading, average_w=heater_avg,
             kind=LoadKind.REGULABLE, regulator=regulator, saturated_since=saturated_since,
         )
         d = decide(now, meas, [pump, heater_load], CFG, last_action)
+        out.pump_reasons.append(d.reasons["pump"])
         marks = {"on_since": d.on_since.get("pump"), "off_since": d.off_since.get("pump")}
         saturated_since = d.saturated_since.get("heater")
         target = d.limits.get("heater", 1600)
@@ -117,22 +131,19 @@ def longest_hold(held: list[bool], first: int, last: int) -> int:
     return best
 
 
-def test_replay_follows_the_real_day() -> None:
-    # The pump went on at 12:34:04 and off at 13:04:44 that day
+def test_relay_ahead_never_holds_the_heater_back() -> None:
     r = replay()
-    assert [(i, on) for i, on in r.switches] == [(cycle_of("12:34:04"), True), (cycle_of("13:04:49"), False)]
-
-
-def test_limit_rises_are_written_while_surplus_is_exported() -> None:
-    r = replay()
+    assert r.writes == [] and r.lost_wh == 0 and not any(r.held)
+    assert all(longest_hold(r.held, cycle_of(t) - 2, cycle_of(t) + 12) == 0 for t in EPISODES)
     assert r.missed_rises == 0
-    assert r.lost_wh < LOST_BEFORE_WH * 0.6
 
 
-def test_episodes_hold_the_heater_back_no_longer_than_before() -> None:
+def test_pump_still_runs_on_surplus() -> None:
+    # It went on 13:55 into the spell and off at 44:40, as it did that day, and once more in the
+    # sunny end: the budget, smoothed as a whole, no longer jumps with the heater's meter.
     r = replay()
-    now = {clock: longest_hold(r.held, cycle_of(clock) - 2, cycle_of(clock) + 12) for clock in EPISODES}
-    assert all(now[clock] <= before for clock, before in EPISODES.items()), now
-    assert sum(now.values()) < sum(EPISODES.values()) * 0.7
-    # 12:52: the sun came back after the limit fell to 150 W; the heater waited 40 s before
-    assert now["12:52:03"] <= 20
+    assert [on for _, on in r.switches] == [True, False, True]
+    assert abs(r.switches[0][0] - cycle_of("13:55")) <= 1 and abs(r.switches[1][0] - cycle_of("44:40")) <= 2
+    # Clouds while it runs make the house import (134 Wh beyond the tolerance with 0.4.1);
+    # its extra run in the sunny end adds a little.
+    assert r.import_wh < 160

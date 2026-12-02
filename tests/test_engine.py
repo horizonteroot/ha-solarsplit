@@ -245,6 +245,14 @@ def heater_load(actual_w: float = 0, priority: int = 2, **reg) -> LoadState:
     )
 
 
+def charger(actual_w: float = 750, **kw) -> LoadState:
+    """An EV charger that follows the surplus by itself (a variable load), first in line."""
+    return LoadState(**{
+        "id": "charger", "priority": 1, "nominal_w": 3700, "is_on": True, "actual_w": actual_w,
+        "kind": LoadKind.VARIABLE, **kw,
+    })
+
+
 def test_regulable_first_in_line_keeps_its_maximum() -> None:
     # The diverter takes 1200 W; the pool (after it) only gets what it leaves
     d = decide(NOW, Measurements(50, 0), [heater_load(1200, priority=1, current=1600), pool(priority=2)], CFG)
@@ -258,23 +266,44 @@ def test_regulable_before_loads_that_are_off_keeps_its_maximum() -> None:
     assert d.limits == {"water_heater": 1600} and d.writes == {}
 
 
-def test_regulable_behind_a_load_gets_what_is_left() -> None:
-    # Budget 50 + 1200 - 100 = 1150: the pool (750) enters first, the heater keeps 400
+def test_regulable_behind_a_relay_keeps_its_maximum() -> None:
+    # Budget 50 + 1200 - 100 = 1150: the pool (750) enters with what the heater draws, and the
+    # diverter gives way when it starts. A limit would only hold the heater back meanwhile.
     d = decide(NOW, Measurements(50, 0), [pool(), heater_load(1200)], CFG)
-    assert d.desired["pool"] is True
+    assert (d.action, d.load_id) == (Action.TURN_ON, "pool")
+    assert d.reasons["water_heater"] is Reason.FULL_POWER and d.limits == {"water_heater": 1600} and d.writes == {}
+    d = decide(NOW, Measurements(50, 0), [pool(is_on=True), heater_load(450)], CFG)
+    assert d.reasons["water_heater"] is Reason.FULL_POWER and d.writes == {}
+
+
+def test_regulable_behind_a_self_regulating_load_gets_what_is_left() -> None:
+    # Budget 50 + 750 + 1200 - 100 = 1900: the charger keeps its 750, the heater gets 1150
+    d = decide(NOW, Measurements(50, 0), [charger(), heater_load(1200)], CFG)
     assert d.reasons["water_heater"] is Reason.LIMITED
-    assert d.limits == {"water_heater": 400} and d.writes == {"water_heater": 400}
+    assert d.limits == {"water_heater": 1150} and d.writes == {"water_heater": 1150}
+    # A regulable load ahead counts the same
+    ahead = replace(heater_load(1000, priority=1), id="diverter")
+    d = decide(NOW, Measurements(50, 0), [ahead, heater_load(400)], CFG)
+    # Budget 50 + 1000 + 400 - 100 = 1350: the one ahead claims all of it until it is saturated
+    assert d.reasons["water_heater"] is Reason.LIMITED and d.limits["water_heater"] == 0
+
+
+def test_budget_uses_averages_sampled_with_the_grid() -> None:
+    # A jumpy meter: the heater reads 1100 W now, 500 W on average, as the grid has seen it
+    loads = [replace(heater_load(1100), average_w=500)]
+    assert compute_budget(Measurements(300, 0), loads, CFG) == 300 + 500 - 100
+    assert compute_budget(Measurements(300, 0), [heater_load(1100)], CFG) == 300 + 1100 - 100
 
 
 def test_regulable_limit_is_clamped() -> None:
-    d = decide(NOW, Measurements(0, 0), [pool(is_on=True), heater_load(0, minimum=200)], CFG)
+    d = decide(NOW, Measurements(0, 0), [charger(), heater_load(0, minimum=200)], CFG)
     assert d.limits == {"water_heater": 200}  # remaining is -100
-    d = decide(NOW, Measurements(5000, 0), [pool(is_on=True), heater_load(0, current=500)], CFG)
+    d = decide(NOW, Measurements(5000, 0), [charger(), heater_load(0, current=500)], CFG)
     assert d.limits == {"water_heater": 1600} and d.reasons["water_heater"] is Reason.FULL_POWER
 
 
 def test_regulable_writes_only_big_changes() -> None:
-    loads = [pool(is_on=True), heater_load(400, current=420)]  # remaining 50 + 750 + 400 - 100 - 750 = 350
+    loads = [charger(), heater_load(400, current=420)]  # remaining 50 + 750 + 400 - 100 - 750 = 350
     d = decide(NOW, Measurements(50, 0), loads, CFG)
     assert d.limits == {"water_heater": 350} and d.writes == {}  # 100 W change needed
     d = decide(NOW, Measurements(0, 0), loads, CFG)
@@ -282,23 +311,23 @@ def test_regulable_writes_only_big_changes() -> None:
 
 
 def test_regulable_bounds_are_always_written() -> None:
-    d = decide(NOW, Measurements(5000, 0), [pool(is_on=True), heater_load(0, current=1550)], CFG)
+    d = decide(NOW, Measurements(5000, 0), [charger(), heater_load(0, current=1550)], CFG)
     assert d.writes == {"water_heater": 1600}
-    d = decide(NOW, Measurements(0, 30), [pool(is_on=True), heater_load(0, current=50)], CFG)
+    d = decide(NOW, Measurements(0, 30), [charger(), heater_load(0, current=50)], CFG)
     assert d.writes == {"water_heater": 0}
 
 
 def test_regulable_writes_at_most_every_interval() -> None:
-    loads = [pool(is_on=True), heater_load(0, current=1600, written=NOW - 10, interval=30)]
+    loads = [charger(), heater_load(0, current=1600, written=NOW - 10, interval=30)]
     d = decide(NOW, Measurements(0, 0), loads, CFG)
     assert d.limits == {"water_heater": 0} and d.writes == {}
-    loads = [pool(is_on=True), heater_load(0, current=1600, written=NOW - 30, interval=30)]
+    loads = [charger(), heater_load(0, current=1600, written=NOW - 30, interval=30)]
     assert decide(NOW, Measurements(0, 0), loads, CFG).writes == {"water_heater": 0}
 
 
 def test_regulable_rise_does_not_wait_while_surplus_is_exported() -> None:
     # Held at 300 W five seconds after a write, with 900 W exported now: raised at once
-    loads = [pool(is_on=True), heater_load(300, current=300, written=NOW - 5)]
+    loads = [charger(), heater_load(300, current=300, written=NOW - 5)]
     d = decide(NOW, Measurements(400, 0, export_now_w=900, import_now_w=0), loads, CFG)
     assert d.limits == {"water_heater": 600} and d.writes == {"water_heater": 600}
     # Without the latest readings the smoothed ones stand in
@@ -307,7 +336,7 @@ def test_regulable_rise_does_not_wait_while_surplus_is_exported() -> None:
 
 def test_regulable_rise_waits_without_surplus_exported_now() -> None:
     # The smoothed surplus still remembers a sunny spell, but nothing is exported now
-    loads = [pool(is_on=True), heater_load(300, current=300, written=NOW - 5)]
+    loads = [charger(), heater_load(300, current=300, written=NOW - 5)]
     meas = Measurements(400, 0, export_now_w=100, import_now_w=0)
     d = decide(NOW, meas, loads, CFG)
     assert d.limits == {"water_heater": 600} and d.writes == {}
@@ -316,13 +345,13 @@ def test_regulable_rise_waits_without_surplus_exported_now() -> None:
 
 def test_regulable_rise_waits_when_saturated() -> None:
     # A thermostat cut: surplus exported, but the load cannot take more, so the limit is not why
-    loads = [pool(is_on=True), replace(heater_load(0, current=300, written=NOW - 5), saturated_since=NOW - 60)]
+    loads = [charger(), replace(heater_load(0, current=300, written=NOW - 5), saturated_since=NOW - 60)]
     d = decide(NOW, Measurements(700, 0, export_now_w=700, import_now_w=0), loads, CFG)
     assert d.saturated == ("water_heater",) and d.limits == {"water_heater": 600} and d.writes == {}
 
 
 def test_regulable_drop_still_waits_while_surplus_is_exported() -> None:
-    loads = [pool(is_on=True), heater_load(900, current=1600, written=NOW - 5)]
+    loads = [charger(), heater_load(900, current=1600, written=NOW - 5)]
     d = decide(NOW, Measurements(0, 0, export_now_w=300, import_now_w=0), loads, CFG)
     assert d.limits == {"water_heater": 800} and d.writes == {}
 
@@ -538,7 +567,8 @@ def test_urgency_puts_the_heater_ahead_of_a_minimum_and_then_lets_go() -> None:
     assert d.reasons["pool_pump"] is Reason.NO_BUDGET and d.action is Action.NONE
     d = decide(NOW, meas, [water_heater(), pump], CFG)  # urgency off: the normal order is back
     assert (d.action, d.load_id) == (Action.TURN_ON, "pool_pump")
-    assert d.reasons["water_heater"] is Reason.LIMITED and d.limits["water_heater"] == 1100 - 530
+    # A relay ahead does not limit it: the diverter gives way when the pump starts
+    assert d.reasons["water_heater"] is Reason.FULL_POWER and d.limits["water_heater"] == 1600
 
 
 def test_unsaturated_regulable_keeps_what_it_could_take() -> None:

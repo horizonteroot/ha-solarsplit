@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
+- **Relay loads ahead no longer limit a regulable load.** Only a self-regulating load ahead of it (a variable load, or another regulable one) that draws power does. A relay load ahead, such as a pool pump, already switches on with the surplus the regulable load draws, and the device gives way within seconds when it starts; the limit only held the regulable load back meanwhile, with the surplus exported. In the replay of a cloudy spell the limit is never written: 0 Wh lost to it (25 Wh with 0.4.1, 51 Wh with 0.4.0) and 0 writes (55).
+- **The whole surplus is smoothed.** The grid readings and each load's consumption are sampled together every cycle and averaged over the smoothing window, and the budget uses both averages. Before, the smoothed grid was added to each load's power now: a jumpy meter (a diverter's sigma-delta output) made the budget jump by hundreds of watts, and a relay load ahead kept fitting and not fitting. In the replay the pool pump's reason changes 16 times instead of 27.
 - **A regulable load's limit rises without waiting.** The *minimum time between writes* only applies to lowering the limit now (renamed *Minimum time before lowering the limit again*). A rise is written in the same cycle while surplus is exported now (the latest grid reading, not the smoothed one), because then the limit is what holds the load back; a saturated load (a thermostat cut) still waits. Before, a diverter limited by a load ahead stayed held back up to 45 s after the sun came back, with the surplus exported. A new test replays that cloudy day (`tests/test_replay.py`): the surplus lost to the limit drops from 51 to 25 Wh in under an hour, and the longest hold from 45 to 40 s; the limit still follows the smoothed surplus, so it can take several cycles to reach the top.
 - Docs: for the limit entity, a diverter's external limit that is not saved to flash and expires by itself is better than its maximum power.
 
