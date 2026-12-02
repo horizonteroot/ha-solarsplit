@@ -182,11 +182,11 @@ A diverter (for example a PWM diverter running ESPHome) regulates the heater its
 | **Priority** | After the loads that must get the surplus first (for example 2, after the pool pump). With priority 1 it stays at its maximum and takes the surplus first. |
 | **Respect the global condition** | Ticked: with the house empty SolarSplit stops limiting it and gives it its maximum back; the diverter keeps regulating on its own. |
 | ***Regulable load* section** | |
-| Limit entity | `number.diverter_max_power` |
+| Limit entity | `number.diverter_max_power`. Better, if the diverter has one, a limit that is not saved to flash and expires by itself (for example `number.diverter_external_limit`, dropped a few minutes after the last write or when Home Assistant disconnects): SolarSplit writes it often, and the diverter's own maximum power stays as you set it. |
 | Mode entity | `select.diverter_mode` |
 | Automatic mode value | `Auto` (any other option, such as `Manual` or `Off`, makes the load `external`: its power is grid power) |
 | Minimum / maximum limit | 0 / 1600 W (the heater's element) |
-| Smallest change written / minimum time between writes | 100 W / 30 s |
+| Smallest change written / minimum time before lowering the limit again | 100 W / 30 s |
 | Output entity | `sensor.diverter_setpoint` (the diverter's duty, %) |
 | ***Manual control, season and urgency* section** | |
 | Urgency entity / priority | `binary_sensor.tankwise_plan_at_risk` / 1: the sun goes to hot water first while TankWise will not make it |
@@ -316,7 +316,7 @@ The **Regulable load** section of the form (collapsed unless the type is Regulab
 | Automatic mode value | `Auto` | State of the mode entity that means automatic. |
 | Minimum / maximum limit | 0 / 2000 W | SolarSplit never writes outside this range, and writes the maximum back when it stops limiting the load. |
 | Smallest change written | 100 W | A new limit is written only if it moves by at least this much, or reaches the minimum or maximum. |
-| Minimum time between writes | 30 s | So the device is not flooded with writes. |
+| Minimum time before lowering the limit again | 30 s | So the device is not flooded with writes. A rise is written at once while surplus is exported now (the latest grid reading, not the smoothed one), since the limit is then what holds the load back; only a saturated load (a thermostat cut) waits. |
 | Output entity | none | `sensor` or `number` with the device's output in % (the diverter's duty). At 99 % or more for a minute the load is saturated. |
 
 ### Regulable loads

@@ -215,7 +215,7 @@
                 "limit_min": "Límite mínimo",
                 "limit_max": "Límite máximo",
                 "limit_threshold": "Cambio mínimo que se escribe",
-                "limit_interval": "Tiempo mínimo entre escrituras",
+                "limit_interval": "Tiempo mínimo antes de volver a bajar el límite",
                 "output_entity": "Entidad de salida"
               },
               "data_description": {
@@ -225,7 +225,7 @@
                 "limit_min": "SolarSplit nunca escribe menos.",
                 "limit_max": "SolarSplit nunca escribe más, y lo vuelve a escribir cuando deja de limitar la carga.",
                 "limit_threshold": "Un límite nuevo solo se escribe si cambia al menos esto, o si llega al mínimo o al máximo.",
-                "limit_interval": "Para no saturar el dispositivo con escrituras.",
+                "limit_interval": "Para no saturar el dispositivo con escrituras. Las subidas se escriben en el acto mientras se exporta excedente, salvo si la carga está saturada.",
                 "output_entity": "Sensor o número opcional con la salida del dispositivo en % (por ejemplo la consigna del derivador). Con 99 % o más durante un minuto la carga está saturada: no puede absorber más, y el excedente que deja pasa a las cargas de detrás. Sin ella, está saturada la carga que consume muy por debajo de su límite mientras se sigue exportando excedente durante un minuto (un corte del termostato)."
               }
             },
@@ -334,7 +334,7 @@
                 "limit_min": "Límite mínimo",
                 "limit_max": "Límite máximo",
                 "limit_threshold": "Cambio mínimo que se escribe",
-                "limit_interval": "Tiempo mínimo entre escrituras",
+                "limit_interval": "Tiempo mínimo antes de volver a bajar el límite",
                 "output_entity": "Entidad de salida"
               },
               "data_description": {
@@ -344,7 +344,7 @@
                 "limit_min": "SolarSplit nunca escribe menos.",
                 "limit_max": "SolarSplit nunca escribe más, y lo vuelve a escribir cuando deja de limitar la carga.",
                 "limit_threshold": "Un límite nuevo solo se escribe si cambia al menos esto, o si llega al mínimo o al máximo.",
-                "limit_interval": "Para no saturar el dispositivo con escrituras.",
+                "limit_interval": "Para no saturar el dispositivo con escrituras. Las subidas se escriben en el acto mientras se exporta excedente, salvo si la carga está saturada.",
                 "output_entity": "Sensor o número opcional con la salida del dispositivo en % (por ejemplo la consigna del derivador). Con 99 % o más durante un minuto la carga está saturada: no puede absorber más, y el excedente que deja pasa a las cargas de detrás. Sin ella, está saturada la carga que consume muy por debajo de su límite mientras se sigue exportando excedente durante un minuto (un corte del termostato)."
               }
             },

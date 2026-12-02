@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **A regulable load's limit rises without waiting.** The *minimum time between writes* only applies to lowering the limit now (renamed *Minimum time before lowering the limit again*). A rise is written in the same cycle while surplus is exported now (the latest grid reading, not the smoothed one), because then the limit is what holds the load back; a saturated load (a thermostat cut) still waits. Before, a diverter limited by a load ahead stayed held back up to 45 s after the sun came back, with the surplus exported. A new test replays that cloudy day (`tests/test_replay.py`): the surplus lost to the limit drops from 51 to 25 Wh in under an hour, and the longest hold from 45 to 40 s; the limit still follows the smoothed surplus, so it can take several cycles to reach the top.
+- Docs: for the limit entity, a diverter's external limit that is not saved to flash and expires by itself is better than its maximum power.
+
 ## 0.4.1
 
 - The project moves to a new repository, github.com/horizonteroot/ha-solarsplit, with its history starting here. The integration is the same: the domain (`solarsplit`), the settings, the loads, the stored memory, the entities and their unique IDs do not change, so an installation of 0.4.x carries on as it was.

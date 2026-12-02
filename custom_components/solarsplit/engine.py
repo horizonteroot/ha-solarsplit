@@ -69,10 +69,21 @@ class Reason(StrEnum):
 
 @dataclass(frozen=True)
 class Measurements:
-    """Smoothed grid readings, in W. Both are positive or zero."""
+    """Grid readings, in W. All are positive or zero."""
 
-    export_w: float
+    export_w: float  # smoothed
     import_w: float
+    # The latest readings, unsmoothed, for what cannot wait for the smoothing window
+    # (raising a limit that holds a load back). None: the smoothed ones stand in.
+    export_now_w: float | None = None
+    import_now_w: float | None = None
+
+    @property
+    def net_now(self) -> float:
+        """Net export now (negative: import)."""
+        if self.export_now_w is None or self.import_now_w is None:
+            return self.export_w - self.import_w
+        return self.export_now_w - self.import_now_w
 
 
 @dataclass(frozen=True)
@@ -101,7 +112,7 @@ class Regulator:
     minimum: float  # W
     maximum: float  # W
     threshold: float = 100  # W, smallest change worth writing (bounds are always written)
-    interval: float = 30  # s, minimum time between two writes
+    interval: float = 30  # s, minimum time before lowering it again after a write
     written: float | None = None  # time of the last write
     lowered: bool = False  # SolarSplit set it below its maximum and has not restored it since
     output: float | None = None  # % of its output in use (a diverter's duty); None: not known
@@ -280,14 +291,21 @@ def _since(previous: float | None, now: float) -> float:
     return now if previous is None else previous
 
 
-def _limit_writes(now: float, loads: list[LoadState], limits: dict[str, float]) -> dict[str, float]:
+def _limit_writes(
+    now: float, loads: list[LoadState], limits: dict[str, float],
+    meas: Measurements | None = None, cfg: EngineConfig | None = None, saturated: tuple[str, ...] = (),
+) -> dict[str, float]:
     """Limits worth writing now, so the device is not flooded.
 
-    A target is written when it moves by the threshold or reaches a bound, and no
-    sooner than the interval after the last write. A regulable load SolarSplit no
-    longer limits (paused, not managed, outside its automatic mode…) gets its
-    maximum back at once, but only if SolarSplit lowered it.
+    A target is written when it moves by the threshold or reaches a bound. Lowering
+    it waits the interval after the last write. Raising it does not wait while
+    surplus is exported now: the limit is what holds the load back, unless the load
+    is saturated (it cannot take more, for example a thermostat cut), and then the
+    rise waits the interval too. A regulable load SolarSplit no longer limits
+    (paused, not managed, outside its automatic mode…) gets its maximum back at
+    once, but only if SolarSplit lowered it.
     """
+    exporting = meas is not None and cfg is not None and meas.net_now > cfg.saturation_export
     writes: dict[str, float] = {}
     for load in loads:
         if (reg := load.regulator) is None or not load.available:
@@ -300,7 +318,8 @@ def _limit_writes(now: float, loads: list[LoadState], limits: dict[str, float]) 
         bound = target in (reg.minimum, reg.maximum)
         if change < 1 or (change < reg.threshold and not bound):
             continue
-        if reg.written is not None and now - reg.written < reg.interval:
+        held_back = target > reg.current and exporting and load.id not in saturated
+        if reg.written is not None and now - reg.written < reg.interval and not held_back:
             continue
         writes[load.id] = target
     return writes
@@ -479,7 +498,8 @@ def decide(
                reason: Reason = Reason.STEADY) -> Decision:
         return Decision(
             budget, action, load_id, reason, desired, reasons, on_since, off_since,
-            limits, _limit_writes(now, loads, limits), reached, saturated_since, tuple(sorted(saturated)),
+            limits, _limit_writes(now, loads, limits, meas, cfg, tuple(saturated)), reached, saturated_since,
+            tuple(sorted(saturated)),
         )
 
     if not offs and not ons:

@@ -215,7 +215,7 @@
                 "limit_min": "Minimum limit",
                 "limit_max": "Maximum limit",
                 "limit_threshold": "Smallest change written",
-                "limit_interval": "Minimum time between writes",
+                "limit_interval": "Minimum time before lowering the limit again",
                 "output_entity": "Output entity"
               },
               "data_description": {
@@ -225,7 +225,7 @@
                 "limit_min": "SolarSplit never writes less.",
                 "limit_max": "SolarSplit never writes more, and writes it back when it stops limiting the load.",
                 "limit_threshold": "A new limit is only written when it moves by at least this much, or reaches the minimum or maximum.",
-                "limit_interval": "So the device is not flooded with writes.",
+                "limit_interval": "So the device is not flooded with writes. A rise is written at once while surplus is exported, unless the load is saturated.",
                 "output_entity": "Optional sensor or number with the device's output in % (for example the diverter's duty). At 99 % or more for a minute the load is saturated: it cannot take more, and the surplus it leaves goes to the loads behind it. Without it, a load that draws well below its limit while surplus is still exported for a minute is saturated (a thermostat cut)."
               }
             },
@@ -334,7 +334,7 @@
                 "limit_min": "Minimum limit",
                 "limit_max": "Maximum limit",
                 "limit_threshold": "Smallest change written",
-                "limit_interval": "Minimum time between writes",
+                "limit_interval": "Minimum time before lowering the limit again",
                 "output_entity": "Output entity"
               },
               "data_description": {
@@ -344,7 +344,7 @@
                 "limit_min": "SolarSplit never writes less.",
                 "limit_max": "SolarSplit never writes more, and writes it back when it stops limiting the load.",
                 "limit_threshold": "A new limit is only written when it moves by at least this much, or reaches the minimum or maximum.",
-                "limit_interval": "So the device is not flooded with writes.",
+                "limit_interval": "So the device is not flooded with writes. A rise is written at once while surplus is exported, unless the load is saturated.",
                 "output_entity": "Optional sensor or number with the device's output in % (for example the diverter's duty). At 99 % or more for a minute the load is saturated: it cannot take more, and the surplus it leaves goes to the loads behind it. Without it, a load that draws well below its limit while surplus is still exported for a minute is saturated (a thermostat cut)."
               }
             },

@@ -296,6 +296,37 @@ def test_regulable_writes_at_most_every_interval() -> None:
     assert decide(NOW, Measurements(0, 0), loads, CFG).writes == {"water_heater": 0}
 
 
+def test_regulable_rise_does_not_wait_while_surplus_is_exported() -> None:
+    # Held at 300 W five seconds after a write, with 900 W exported now: raised at once
+    loads = [pool(is_on=True), heater_load(300, current=300, written=NOW - 5)]
+    d = decide(NOW, Measurements(400, 0, export_now_w=900, import_now_w=0), loads, CFG)
+    assert d.limits == {"water_heater": 600} and d.writes == {"water_heater": 600}
+    # Without the latest readings the smoothed ones stand in
+    assert decide(NOW, Measurements(400, 0), loads, CFG).writes == {"water_heater": 600}
+
+
+def test_regulable_rise_waits_without_surplus_exported_now() -> None:
+    # The smoothed surplus still remembers a sunny spell, but nothing is exported now
+    loads = [pool(is_on=True), heater_load(300, current=300, written=NOW - 5)]
+    meas = Measurements(400, 0, export_now_w=100, import_now_w=0)
+    d = decide(NOW, meas, loads, CFG)
+    assert d.limits == {"water_heater": 600} and d.writes == {}
+    assert decide(NOW + 25, meas, loads, CFG).writes == {"water_heater": 600}
+
+
+def test_regulable_rise_waits_when_saturated() -> None:
+    # A thermostat cut: surplus exported, but the load cannot take more, so the limit is not why
+    loads = [pool(is_on=True), replace(heater_load(0, current=300, written=NOW - 5), saturated_since=NOW - 60)]
+    d = decide(NOW, Measurements(700, 0, export_now_w=700, import_now_w=0), loads, CFG)
+    assert d.saturated == ("water_heater",) and d.limits == {"water_heater": 600} and d.writes == {}
+
+
+def test_regulable_drop_still_waits_while_surplus_is_exported() -> None:
+    loads = [pool(is_on=True), heater_load(900, current=1600, written=NOW - 5)]
+    d = decide(NOW, Measurements(0, 0, export_now_w=300, import_now_w=0), loads, CFG)
+    assert d.limits == {"water_heater": 800} and d.writes == {}
+
+
 def test_regulable_outside_auto_is_grid_power() -> None:
     # Manual or off on the diverter: its 1600 W are not surplus to hand out
     loads = [heater_load(1600, priority=1, auto=False), pool(priority=2)]

@@ -1007,7 +1007,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         self._midnight = dt_util.start_of_local_day().timestamp()
         meas = None
         if (grid := self._grid(now)) is not None:
-            meas = Measurements(*self._smoothed(now, *grid))
+            meas = Measurements(*self._smoothed(now, *grid), *grid)
 
         global_entity = self.settings[CONF_GLOBAL_CONDITION]
         global_on = True if global_entity is None else entity_is_on(self._state(global_entity))
