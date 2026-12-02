@@ -8,7 +8,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import label_registry as lr
 
-from .const import LABEL_NAME
+from .const import LABEL_NAME, LEGACY_LABEL_ID
 from .coordinator import SolarSplitCoordinator
 from .settings import (
     DEFAULTS,
@@ -59,9 +59,23 @@ async def _async_reload(hass: HomeAssistant, entry: SolarSplitConfigEntry) -> No
 
 @callback
 def _async_label_entities(hass: HomeAssistant, entry: SolarSplitConfigEntry) -> None:
-    """Give every entity of the entry the surplus management label, creating it if needed."""
+    """Give every entity of the entry the SolarSplit label, creating it if needed.
+
+    The label is found by the label_id saved in the entry's memory, so a renamed label
+    keeps being used. Without a saved one (a new installation, or 0.5.0 and earlier) the
+    label created by earlier versions is adopted, if it exists, before creating a new one.
+    """
+    coordinator = entry.runtime_data
     labels = lr.async_get(hass)
-    label = labels.async_get_label_by_name(LABEL_NAME) or labels.async_create(LABEL_NAME, icon="mdi:solar-power")
+    label = None
+    for label_id in (coordinator.label_id, LEGACY_LABEL_ID):
+        if label_id and (label := labels.async_get_label(label_id)):
+            break
+    if label is None:
+        label = labels.async_get_label_by_name(LABEL_NAME) or labels.async_create(LABEL_NAME, icon="mdi:solar-power")
+    if coordinator.label_id != label.label_id:
+        coordinator.label_id = label.label_id
+        coordinator.save_memory()
     registry = er.async_get(hass)
     for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
         if label.label_id not in entity.labels:

@@ -335,7 +335,9 @@ async def test_entry_and_store_of_0_4_0_load_unchanged(
     again = hass_storage[saved["key"]]
     assert again["version"] == saved["version"]
     assert again.get("minor_version") == saved.get("minor_version")
-    assert set(again["data"]) == set(data)
+    # 0.5.1 adds the label_id of the label it gives the entities; nothing else changes.
+    assert set(again["data"]) == set(data) | {"label_id"}
+    assert again["data"]["label_id"] == "surplus_management"
     assert set(again["data"]["loads"]) == set(data["loads"])
 
     # The same entities, unique IDs, devices and services.

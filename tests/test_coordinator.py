@@ -57,6 +57,7 @@ from custom_components.solarsplit.const import (
     DOMAIN,
     GRID_SIGN_EXPORT_NEGATIVE,
     GRID_SIGN_EXPORT_POSITIVE,
+    LEGACY_LABEL_ID,
     LOAD_TYPE_REGULABLE,
     SUBENTRY_LOAD,
 )
@@ -448,13 +449,50 @@ async def test_master_switch_off_leaves_everything(hass: HomeAssistant) -> None:
     assert switch_off == []
 
 
-async def test_entities_get_the_label(hass: HomeAssistant) -> None:
-    entry = await _setup(hass)
-    label = lr.async_get(hass).async_get_label_by_name("Gestión de excedentes")
-    assert label is not None
+def _entity_labels(hass: HomeAssistant, entry: MockConfigEntry) -> list[set[str]]:
     entities = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
     assert len(entities) == 4 + 1 + 1 + 2 * 5  # loop sensors, master switch, maintenance, 5 per load
-    assert all(label.label_id in entity.labels for entity in entities)
+    return [entity.labels for entity in entities]
+
+
+async def test_new_installation_gets_the_english_label(hass: HomeAssistant, hass_storage: dict) -> None:
+    entry = await _setup(hass)
+    labels = lr.async_get(hass)
+    label = labels.async_get_label_by_name("Surplus management")
+    assert label is not None
+    assert labels.async_get_label(LEGACY_LABEL_ID) is None
+    assert all(label.label_id in entity_labels for entity_labels in _entity_labels(hass, entry))
+    # The label_id is saved, so the label is found by it from now on.
+    await entry.runtime_data.async_save_memory()
+    assert hass_storage[f"{DOMAIN}.{ENTRY_ID}"]["data"]["label_id"] == label.label_id
+
+
+async def test_existing_installation_keeps_its_label(hass: HomeAssistant) -> None:
+    """0.5.0 and earlier saved no label_id: their label is adopted by its label_id, even renamed."""
+    labels = lr.async_get(hass)
+    legacy = labels.async_create("Gestión de excedentes")
+    assert legacy.label_id == LEGACY_LABEL_ID
+    labels.async_update(legacy.label_id, name="Excedentes")  # renamed by the user
+    entry = await _setup(hass)
+    assert labels.async_get_label_by_name("Surplus management") is None
+    assert len(labels.async_list_labels()) == 1
+    assert all(LEGACY_LABEL_ID in entity_labels for entity_labels in _entity_labels(hass, entry))
+    assert entry.runtime_data.label_id == LEGACY_LABEL_ID
+
+
+async def test_saved_label_is_followed(hass: HomeAssistant, hass_storage: dict) -> None:
+    """With a label_id saved, that label is used whatever its name, and no other is created."""
+    labels = lr.async_get(hass)
+    mine = labels.async_create("Solar loads")
+    labels.async_create("Gestión de excedentes")
+    hass_storage[f"{DOMAIN}.{ENTRY_ID}"] = {
+        "version": 1, "minor_version": 1, "key": f"{DOMAIN}.{ENTRY_ID}",
+        "data": {"saved_at": 0, "label_id": mine.label_id},
+    }
+    entry = await _setup(hass)
+    assert labels.async_get_label_by_name("Surplus management") is None
+    for entity_labels in _entity_labels(hass, entry):
+        assert mine.label_id in entity_labels and LEGACY_LABEL_ID not in entity_labels
 
 
 @pytest.mark.parametrize("respect_manual", [True, False])

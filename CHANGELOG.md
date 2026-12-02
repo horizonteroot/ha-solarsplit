@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1
+
+- **The label is "Surplus management" on new installations.** SolarSplit now saves the ID of the label it gives its entities and finds it by that ID, so a renamed label keeps being used. An installation updated from 0.5.0 or earlier saved no ID: it adopts the label it already had ("Gestión de excedentes", found by its ID), and no new label is created.
+
 ## 0.5.0
 
 - **Relay loads ahead no longer limit a regulable load.** Only a self-regulating load ahead of it (a variable load, or another regulable one) that draws power does. A relay load ahead, such as a pool pump, already switches on with the surplus the regulable load draws, and the device gives way within seconds when it starts; the limit only held the regulable load back meanwhile, with the surplus exported. In the replay of a cloudy spell the limit is never written: 0 Wh lost to it (25 Wh with 0.4.1, 51 Wh with 0.4.0) and 0 writes (55).

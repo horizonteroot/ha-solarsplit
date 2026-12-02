@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 DOMAIN = "solarsplit"
-LABEL_NAME = "Gestión de excedentes"  # given to every entity, created if missing
+LABEL_NAME = "Surplus management"  # name of the label given to every entity, created if missing
+# label_id of the label created by 0.5.0 and earlier ("Gestión de excedentes"): adopted when no label_id is saved yet
+LEGACY_LABEL_ID = "gestion_de_excedentes"
 
 CONF_GRID_SENSOR = "grid_sensor"  # one signed sensor, instead of export and import
 CONF_GRID_SIGN = "grid_sign"

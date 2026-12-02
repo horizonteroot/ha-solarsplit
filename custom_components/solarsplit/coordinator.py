@@ -527,6 +527,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         self.shadow: bool = self.settings[CONF_SHADOW_MODE]
         self.active = True  # master switch
         self.last_action: float | None = None
+        self.label_id: str | None = None  # the label given to every entity, saved so a rename keeps it
         # Grid readings and each load's consumption, sampled together every cycle
         self._samples: deque[tuple[float, float, float, dict[str, float]]] = deque()
         self._today = ""  # local date and start of day of the current cycle
@@ -564,6 +565,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             return
         self.active = data.get("active", True)
         self.last_action = data.get("last_action")
+        self.label_id = data.get("label_id")
         self.profile = HourlyProfile(data.get("surplus", {}))
         self.base = HourlyProfile(data.get("base", {}))
         fresh = dt_util.utcnow().timestamp() - data.get("saved_at", 0) <= MARKS_MAX_GAP
@@ -580,6 +582,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             "saved_at": dt_util.utcnow().timestamp(),
             "active": self.active,
             "last_action": self.last_action,
+            "label_id": self.label_id,
             "surplus": self.profile.days,
             "base": self.base.days,
             "loads": {load_id: asdict(memory) for load_id, memory in self.memory.items()},

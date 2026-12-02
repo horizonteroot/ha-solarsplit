@@ -55,7 +55,7 @@ Unavailable or unknown entities are unknown data, never 0 W:
 
 The loop's memory (what it switched, the time of each load's last change and the delay marks) is saved, so a reload or a restart of Home Assistant does not turn its loads into manual ones. A load changed while Home Assistant was stopped is detected as manual. Delay marks older than two minutes are dropped on restart.
 
-All SolarSplit entities get the label **Gestión de excedentes**, created if it does not exist.
+All SolarSplit entities get the label **Surplus management**, created if it does not exist. SolarSplit remembers the label by its ID, so you can rename it. An installation updated from 0.5.0 or earlier keeps the label it already had ("Gestión de excedentes"), and no new one is created.
 
 ### Shadow mode
 
