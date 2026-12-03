@@ -89,6 +89,7 @@ The *Reserved surplus* sensor tells TankWise how much of the solar forecast the 
 - `loads`: `{"2026-12-03T12:00:00+01:00": ["Pool"], ...}`, the loads that reserve in each hour.
 - `reference_load`: name of the reference load (the water heater); `null` without one.
 - `reference_urgent`: `true` while the reference load is urgent: nothing is ahead of it, so nothing is reserved.
+- `hours_if_not_urgent`: like `hours`, as if the reference load were not urgent (the same as `hours` when it is not). TankWise plans with it: it raises the urgency when the sun left by the reserve is not enough, and the urgency must not make the reason for it disappear.
 
 The sensor is recalculated every cycle from the current plans: when a plan changes, when a minimum is met and when the urgency changes. With the pool pump at priority 1 until its 3 h minimum and sun forecast from 10:00, `hours` lists 530 W at 10:00, 11:00 and 12:00, and 0 W once the minimum is met or while the water heater is urgent.
 
@@ -103,7 +104,7 @@ The **SolarSplit** device:
 | Surplus management (switch) | Master switch. Off: the loop leaves every load as it is. |
 | Available budget (sensor, W) | Budget of the last cycle. |
 | Assigned power (sensor, W) | Power of the managed loads that are on. |
-| Reserved surplus (sensor, W) | Surplus the loads ahead of the water heater count on in the current hour, from their plans. Attributes `hours`, `loads`, `reference_load` and `reference_urgent`. See [Reserved surplus](#reserved-surplus). |
+| Reserved surplus (sensor, W) | Surplus the loads ahead of the water heater count on in the current hour, from their plans. Attributes `hours`, `loads`, `reference_load`, `reference_urgent` and `hours_if_not_urgent`. See [Reserved surplus](#reserved-surplus). |
 | Mode (sensor) | `normal`, `zero_injection`, `paused` or `no_solar` (no solar production). |
 | Last decision (sensor) | `none`, `turn_on` or `turn_off`; attributes `load`, `reason`, `budget`, `shadow` (true if it was only simulated) and `maintenance`. |
 | Maintenance in progress (binary sensor) | On during a [maintenance window](#maintenance-window); attributes `source`, `until` and `devices`. |

@@ -112,12 +112,18 @@ loads:            # local hour start: names of the loads that reserve in it
   "2026-12-03T13:00:00+01:00": ["Pool"]
 reference_load: Water heater   # null without a regulable load
 reference_urgent: false        # true: the heater is urgent, nothing is reserved
+hours_if_not_urgent:           # like hours, as if the heater were not urgent
+  "2026-12-03T12:00:00+01:00": 530.0
+  "2026-12-03T13:00:00+01:00": 530.0
 ```
 
 An hour that is not listed reserves 0 W. The hours cover today and tomorrow as far as the
 plans go (up to each load's deadline). With the minimum met, or the heater urgent, `hours`
 is empty.
 
-A reader (TankWise) subtracts `hours[h]` from the surplus it expects at hour `h`. While
-the heater is urgent nothing is reserved, since SolarSplit gives the heater the surplus
-first.
+A reader (TankWise) subtracts `hours_if_not_urgent[h]` from the surplus it expects at
+hour `h`. While the heater is urgent nothing is really reserved (`hours` is empty), since
+SolarSplit gives the heater the surplus first; but TankWise raises that urgency precisely
+when the sun the reserve leaves is not enough, so it plans with the reserve as it would
+be without the urgency, and keeps the urgency on while it counts on the whole surplus.
+Reading `hours` instead would make the urgency switch itself off.

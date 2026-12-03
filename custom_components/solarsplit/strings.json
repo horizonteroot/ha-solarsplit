@@ -436,6 +436,9 @@
           },
           "reference_urgent": {
             "name": "Reference load urgent"
+          },
+          "hours_if_not_urgent": {
+            "name": "Hours if not urgent"
           }
         }
       },

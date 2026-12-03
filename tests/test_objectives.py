@@ -339,6 +339,7 @@ async def test_reserved_surplus_of_the_loads_ahead_of_the_water_heater(
     assert reserved.attributes["loads"] == {hour: ["Pool"] for hour in hours}
     assert reserved.attributes["reference_load"] == "Water heater"
     assert reserved.attributes["reference_urgent"] is False
+    assert reserved.attributes["hours_if_not_urgent"] == hours
 
     # The water heater is urgent: nothing is ahead of it, nothing is reserved
     hass.states.async_set(RISK, "on")
@@ -346,6 +347,8 @@ async def test_reserved_surplus_of_the_loads_ahead_of_the_water_heater(
     reserved = _reserved(hass, entry)
     assert float(reserved.state) == 0
     assert reserved.attributes["hours"] == {} and reserved.attributes["reference_urgent"] is True
+    # What it would reserve without the urgency, for TankWise: asking for priority must not undo its reason
+    assert reserved.attributes["hours_if_not_urgent"] == hours
 
     # Urgency off, and the minimum met: the pump is behind the heater again, nothing is reserved
     hass.states.async_set(RISK, "off")

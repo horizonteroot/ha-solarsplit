@@ -561,6 +561,9 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         self.reserve: dict[float, Reserve] = {}
         self.reserve_reference: str | None = None  # that regulable load's ID; None: there is none
         self.reserve_urgent = False  # it is urgent now: nothing is ahead of it
+        # The same as if it were not urgent: what TankWise counts on while it
+        # does not ask for priority, so its request does not undo itself.
+        self.reserve_if_not_urgent: dict[float, Reserve] = {}
 
     @property
     def grid_cap(self) -> float | None:
@@ -1024,13 +1027,20 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         """
         regulable = sorted((state for state in states if state.regulator is not None), key=lambda s: s.order)
         reference = regulable[0] if regulable else None
-        ahead = {
-            state.id: state.nominal_w for state in states
-            if state.id in self.plans and (reference is None or state.order < reference.order)
-        }
-        self.reserve = reserved_surplus(now, self.plans, ahead)
+
+        def ahead(reference: LoadState | None) -> dict[str, float]:
+            return {
+                state.id: state.nominal_w for state in states
+                if state.id in self.plans and (reference is None or state.order < reference.order)
+            }
+
+        self.reserve = reserved_surplus(now, self.plans, ahead(reference))
         self.reserve_reference = None if reference is None else reference.id
         self.reserve_urgent = reference is not None and reference.urgent and reference.urgency_priority is not None
+        calm = replace(reference, urgent=False) if self.reserve_urgent else reference
+        self.reserve_if_not_urgent = (
+            reserved_surplus(now, self.plans, ahead(calm)) if self.reserve_urgent else self.reserve
+        )
 
     def _fill(self, state: LoadState, now: float) -> LoadState:
         """Mark a load whose plan counts on this hour, and a relay load it fills from the grid."""

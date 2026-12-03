@@ -436,6 +436,9 @@
           },
           "reference_urgent": {
             "name": "Carga de referencia urgente"
+          },
+          "hours_if_not_urgent": {
+            "name": "Horas si no fuera urgente"
           }
         }
       },

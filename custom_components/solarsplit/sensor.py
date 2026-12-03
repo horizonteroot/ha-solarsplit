@@ -85,6 +85,8 @@ class ReservedSurplusSensor(SolarSplitEntity, SensorEntity):
     - `loads`: {local hour start: [load names]}, the loads that reserve in each hour.
     - `reference_load`: the regulable load the others are ahead of (the water heater).
     - `reference_urgent`: it is urgent now, so nothing is ahead of it and nothing is reserved.
+    - `hours_if_not_urgent`: like `hours`, as if the reference load were not urgent (the same
+      when it is not). TankWise plans with it, so asking for priority does not undo its reason.
     """
 
     _attr_device_class = SensorDeviceClass.POWER
@@ -102,7 +104,7 @@ class ReservedSurplusSensor(SolarSplitEntity, SensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """W and loads per hour, the reference load and whether it is urgent."""
+        """W and loads per hour, the reference load, whether it is urgent, and the W if it were not."""
         coordinator = self.coordinator
         names = {load.id: load.name for load in coordinator.loads}
         return {
@@ -113,6 +115,9 @@ class ReservedSurplusSensor(SolarSplitEntity, SensorEntity):
             },
             "reference_load": names.get(coordinator.reserve_reference),
             "reference_urgent": coordinator.reserve_urgent,
+            "hours_if_not_urgent": {
+                _iso(start): reserve.watts for start, reserve in coordinator.reserve_if_not_urgent.items()
+            },
         }
 
 
