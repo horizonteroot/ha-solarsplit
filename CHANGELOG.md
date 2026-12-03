@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.2
+
+- **Priority until the minimum in any hour with surplus.** While a load's minimum is missing it now uses its priority until the minimum whenever there is surplus for it, not only in the hours the plan chose: using the sun always means less grid later. The plan only decides the hours of grid fill. Once the minimum is met the load is back to its normal priority (behind the water heater, which then goes first until it is saturated). An urgent load still goes first.
+- **The plan no longer ranks sunny hours by their sell price.** Sunny hours come first, in time order (the first ones are those the load will really use), then the hours that need the grid: the preferred window first, then by the cost of their grid part. The sell price only prices the published cost. Before, a sunny hour could lose to a cheap grid hour because its sun was worth more exported.
+- **New sensor *Reserved surplus*** (W) on the SolarSplit device: the surplus the loads ahead of the water heater (the first regulable load) count on in the current hour, from their plans. Attributes `hours` (W per local hour start, today and tomorrow), `loads` (the loads that reserve in each hour), `reference_load` and `reference_urgent`. 0 W once the minimum is met or while the heater is urgent. TankWise reads it so it does not plan with sun the heater will not get. The format is documented in the README and `docs/design.md`.
+- New tests for the split between a relay load and a regulable one in closed loop (`tests/test_split.py`): 2500 W, 1200 W and 400 W of surplus, a drop from 1200 to 400 W, the minimum met and the heater urgent.
+- New `docs/design.md`.
+
+### When updating
+
+Nothing to do: the settings, the memory and the entities do not change; the *Reserved surplus* sensor is added. A pump with a minimum and *Priority until the minimum* may now start earlier in the day, with the first surplus.
+
 ## 0.5.1
 
 - **The label is "Surplus management" on new installations.** SolarSplit now saves the ID of the label it gives its entities and finds it by that ID, so a renamed label keeps being used. An installation updated from 0.5.0 or earlier saved no ID: it adopts the label it already had ("Gestión de excedentes", found by its ID), and no new label is created.

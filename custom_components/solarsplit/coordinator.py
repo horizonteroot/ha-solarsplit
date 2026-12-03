@@ -122,7 +122,16 @@ from .loads import (
     read_watts,
 )
 from .maintenance import UPTIME_BOOT, UPTIME_SECONDS, Device, MaintenanceTracker, Window
-from .planner import HourlyProfile, Plan, Request, Slot, expected_surplus, plan
+from .planner import (
+    HourlyProfile,
+    Plan,
+    Request,
+    Reserve,
+    Slot,
+    expected_surplus,
+    plan,
+    reserved_surplus,
+)
 from .settings import config_snapshot, get_settings, load_settings
 
 _LOGGER = logging.getLogger(__name__)
@@ -548,6 +557,10 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         self.objectives: dict[str, Objective] = {}
         self.plans: dict[str, Plan] = {}
         self._plan_key: tuple | None = None  # what the plans were made from: replanned when it changes
+        # Surplus the loads ahead of the first regulable load (the water heater) count on, per hour
+        self.reserve: dict[float, Reserve] = {}
+        self.reserve_reference: str | None = None  # that regulable load's ID; None: there is none
+        self.reserve_urgent = False  # it is urgent now: nothing is ahead of it
 
     @property
     def grid_cap(self) -> float | None:
@@ -1000,6 +1013,25 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
                 requests[i] = replace(request, preferred=preferred)
         self.plans = plan(now, slots, requests, self.grid_cap)
 
+    def _update_reserve(self, now: float, states: list[LoadState]) -> None:
+        """Surplus the loads ahead of the water heater count on, per hour, from the plans.
+
+        The water heater is the first regulable load in the priority walk. A load with a
+        plan is ahead of it while its place in the walk is before it (its priority until
+        the minimum, against the heater's priority or, while urgent, its urgency priority).
+        Without a regulable load every plan counts. Only the hours the plans cover with
+        the expected surplus count: grid fill takes no surplus.
+        """
+        regulable = sorted((state for state in states if state.regulator is not None), key=lambda s: s.order)
+        reference = regulable[0] if regulable else None
+        ahead = {
+            state.id: state.nominal_w for state in states
+            if state.id in self.plans and (reference is None or state.order < reference.order)
+        }
+        self.reserve = reserved_surplus(now, self.plans, ahead)
+        self.reserve_reference = None if reference is None else reference.id
+        self.reserve_urgent = reference is not None and reference.urgent and reference.urgency_priority is not None
+
     def _fill(self, state: LoadState, now: float) -> LoadState:
         """Mark a load whose plan counts on this hour, and a relay load it fills from the grid."""
         current = self.plans.get(state.id)
@@ -1055,6 +1087,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         )
         self._plan(now, states)
         states = [self._fill(state, now) for state in states]
+        self._update_reserve(now, states)
         decision = decide(
             now, meas, states, self.engine_config,
             self.last_action, active=mode in (MODE_NORMAL, MODE_NO_SOLAR), pause_reason=pause_reason,
@@ -1187,6 +1220,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             "last_action": self.last_action,
             "objectives": {k: asdict(v) for k, v in self.objectives.items()},
             "plans": {k: asdict(v) for k, v in self.plans.items()},
+            "reserve": {f"{k:.0f}": asdict(v) for k, v in self.reserve.items()},
             "surplus_profile": self.profile.days,
             "base_profile": self.base.days,
             "forecast": self.forecast,

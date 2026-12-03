@@ -3,11 +3,13 @@
 The expected surplus of every hour comes from the solar forecast less the
 house's base load learned on the last days, or, without a forecast for that
 hour, from the surplus seen on the last days (`HourlyProfile`). Every hour
-before the deadline has an effective price: the sell price for what the
-expected surplus covers (what that sun would earn exported) and the buy price
-for the rest. The cheapest hours are chosen, the load's preferred window first,
-sunny or not; hours that need the grid must fit in the grid capacity. Without
-prices, sunny hours first and then the last hours before the deadline. No Home
+with enough expected surplus is a sunny hour: sunny hours come first, in time
+order, since using the sun always means less grid. The hours that need the
+grid then go by the load's preferred window and the cost of their grid part
+(without prices, the last hours before the deadline); they must fit in the
+grid capacity. The published cost prices the surplus part of an hour at the
+sell price (what that sun would earn exported) and the rest at the buy price.
+`reserved_surplus` adds up, per hour, the surplus the plans count on. No Home
 Assistant imports: times are timestamps in seconds."""
 
 from __future__ import annotations
@@ -164,24 +166,24 @@ def _plan_one(now: float, slots: list[Slot], req: Request, usage: _Usage) -> Pla
     def sunny(slot: Slot) -> bool:
         return usage.surplus[slot.start] >= req.power_w
 
-    # Every hour competes on its effective price: the sell price for what the expected surplus
-    # covers (what that sun would earn exported), the buy price for the rest. The preferred
-    # window comes first. An hour that needs the grid must fit in the grid capacity.
+    # Sunny hours first, in time order: using the sun always means less grid, whatever the
+    # sell price (which only prices the published cost), and the load takes the surplus of
+    # any hour while its minimum is missing, so the first sunny hours are the ones it will
+    # really use. Then the hours that need the grid (they must fit in the grid capacity):
+    # the preferred window first, then the cheapest grid part (the buy price for what the
+    # expected surplus does not cover); without prices, the last hours before the deadline.
     candidates = [(slot, hours) for slot, hours in usable if sunny(slot) or usage.fits(slot, req.power_w)]
-    if priced:
-        candidates.sort(key=lambda item: (
-            item[0].start not in req.preferred,
-            _price(item[0], usage.surplus[item[0].start], req.power_w),
-            item[0].start,
-        ))
-    else:
-        # Without prices the sun still costs nothing: sunny hours first (the window first,
-        # then in time order), then the last hours before the deadline.
-        candidates.sort(key=lambda item: (
-            not sunny(item[0]),
-            item[0].start not in req.preferred if sunny(item[0]) else 0,
-            item[0].start if sunny(item[0]) else -item[0].start,
-        ))
+
+    def rank(item: tuple[Slot, float]) -> tuple[bool, bool, float, float]:
+        slot = item[0]
+        if sunny(slot):
+            return False, False, 0.0, slot.start
+        if not priced:
+            return True, slot.start not in req.preferred, 0.0, -slot.start
+        covered = min(usage.surplus[slot.start], req.power_w) / req.power_w if req.power_w > 0 else 0.0
+        return True, slot.start not in req.preferred, (1 - covered) * (slot.buy or 0.0), slot.start
+
+    candidates.sort(key=rank)
     for slot, hours in candidates:
         if need <= 1e-9:
             break
@@ -215,6 +217,37 @@ def plan(now: float, slots: list[Slot], requests: list[Request], grid_cap: float
         req.load_id: _plan_one(now, slots, req, usage)
         for req in sorted(requests, key=lambda r: (r.priority, r.load_id))
     }
+
+
+@dataclass(frozen=True)
+class Reserve:
+    """Expected surplus a set of loads counts on in one hour."""
+
+    watts: float  # mean W over what is left of the hour
+    loads: tuple[str, ...]  # load IDs, in plan order
+
+
+def reserved_surplus(now: float, plans: Mapping[str, Plan], power_w: Mapping[str, float]) -> dict[float, Reserve]:
+    """Surplus the plans of the given loads count on, per hour start.
+
+    Only the hours covered by the expected surplus count (grid fill does not take
+    surplus). A planned part of an hour is spread over what is left of it: a load
+    planned for the whole hour reserves its power, one planned for 15 minutes of it
+    a quarter. `power_w` gives the loads to count and their power.
+    """
+    reserve: dict[float, list] = {}
+    for load_id, power in power_w.items():
+        if (current := plans.get(load_id)) is None:
+            continue
+        for slot in current.slots:
+            if slot.grid or slot.end <= now:
+                continue
+            left = (slot.end - max(slot.start, now)) / 3600
+            watts = power * min(slot.hours / left, 1.0) if left > 0 else 0.0
+            entry = reserve.setdefault(slot.start, [0.0, []])
+            entry[0] += watts
+            entry[1].append(load_id)
+    return {start: Reserve(round(watts, 1), tuple(ids)) for start, (watts, ids) in sorted(reserve.items())}
 
 
 @dataclass

@@ -14,6 +14,7 @@ from custom_components.solarsplit.planner import (
     Slot,
     expected_surplus,
     plan,
+    reserved_surplus,
     sum_forecasts,
 )
 
@@ -212,29 +213,57 @@ BUY_TODAY = {9: 0.19182, 10: 0.17839, 11: 0.12255, 12: 0.12267, 13: 0.12244, 14:
              16: 0.17239}
 
 
-def test_sunny_hours_are_chosen_by_what_the_sun_would_earn_exported() -> None:
+def test_sunny_hours_first_in_time_order_whatever_the_sell_price() -> None:
     # Enough surplus expected at every hour from 09:00 to 17:00: the pump (3 h, window
-    # 10:00-17:00) must use the hours whose sun is worth least exported, not the first ones.
+    # 10:00-17:00) takes the first sunny hours, as it will live (its priority until the
+    # minimum applies to any surplus). The sell price only prices the published cost.
     slots = [Slot(h * H, (h + 1) * H, BUY_TODAY[h], SELL_TODAY[h], 2500.0) for h in range(9, 17)]
     window = frozenset(h * H for h in range(10, 17))
     p = plan(9 * H, slots, [_pump(3, preferred=window)], None)["pool"]
-    assert _hours(p, grid=False) == [11, 12, 13] and _hours(p, grid=True) == []
-    assert p.cost == pytest.approx(0.53 * (0.00503 + 0.00512 + 0.00516), abs=1e-5)  # about 0.008 €
-    assert p.cost < 0.01
-    assert not p.planned_at(9 * H + 60) and not p.planned_at(10 * H) and p.planned_at(11 * H)
+    assert _hours(p, grid=False) == [9, 10, 11] and _hours(p, grid=True) == []
+    assert p.cost == pytest.approx(0.53 * (SELL_TODAY[9] + SELL_TODAY[10] + SELL_TODAY[11]), abs=1e-5)
+    assert p.planned_at(9 * H + 60) and not p.planned_at(12 * H)
 
 
-def test_a_sunny_hour_outside_the_window_comes_last() -> None:
-    # 09:00 is the cheapest to sell, but outside the window: only used if the window is not enough.
-    sell = {**SELL_TODAY, 9: 0.001}
-    slots = [Slot(h * H, (h + 1) * H, BUY_TODAY[h], sell[h], 2500.0) for h in range(9, 17)]
-    window = frozenset(h * H for h in range(10, 17))
-    p = plan(9 * H, slots, [_pump(3, preferred=window)], None)["pool"]
-    assert 9 not in _hours(p, grid=False)
+def test_the_window_does_not_hold_back_the_sun() -> None:
+    # 09:00 is sunny but outside the window: the window only orders the grid hours.
+    slots = [Slot(h * H, (h + 1) * H, BUY_TODAY[h], SELL_TODAY[h], 2500.0 if h == 9 else 0.0) for h in range(9, 17)]
+    window = frozenset(h * H for h in range(14, 17))
+    p = plan(9 * H, slots, [_pump(2, preferred=window)], None)["pool"]
+    assert _hours(p, grid=False) == [9]
+    assert len(_hours(p, grid=True)) == 1 and _hours(p, grid=True)[0] in (14, 15, 16)
 
 
-def test_a_cheap_grid_hour_beats_a_sunny_hour_worth_more_exported() -> None:
-    # At 16:00 selling earns 0.10; buying at 14:00 without sun costs 0.055: 14:00 wins.
+def test_a_sunny_hour_beats_a_cheap_grid_hour_worth_less_than_its_export() -> None:
+    # At 16:00 selling earns 0.10 and buying at 14:00 without sun costs 0.055: the sun still
+    # wins, since every kWh it covers is one less from the grid.
     slots = [Slot(14 * H, 15 * H, 0.055, 0.007, 0.0), Slot(16 * H, 17 * H, 0.17, 0.10, 2500.0)]
     p = plan(14 * H, slots, [_pump(1)], None)["pool"]
-    assert _hours(p, grid=True) == [14] and _hours(p, grid=False) == []
+    assert _hours(p, grid=False) == [16] and _hours(p, grid=True) == []
+    assert p.cost == pytest.approx(0.53 * 0.10)  # priced at what that sun would earn exported
+
+
+def test_partly_sunny_hours_go_by_the_cost_of_their_grid_part() -> None:
+    # Neither hour covers the pump; the one whose grid part costs less wins, whatever the sell price.
+    slots = [Slot(10 * H, 11 * H, 0.20, 0.001, 400.0), Slot(11 * H, 12 * H, 0.12, 0.10, 100.0)]
+    p = plan(10 * H, slots, [_pump(1)], None)["pool"]
+    # 10:00: 130/530 x 0.20 = 0.049; 11:00: 430/530 x 0.12 = 0.097
+    assert _hours(p, grid=True) == [10]
+
+
+def test_reserved_surplus_counts_the_sunny_hours_of_the_given_loads() -> None:
+    slots = [Slot(h * H, (h + 1) * H, 0.2, 0.05, 2500.0 if h in (10, 11) else 0.0) for h in range(9, 20)]
+    plans = plan(9 * H, slots, [_pump(2.5, deadline=20 * H)], None)
+    assert _hours(plans["pool"], grid=False) == [10, 11]
+    reserve = reserved_surplus(9 * H, plans, {"pool": 530})
+    # The grid hour (half an hour of it) takes no surplus
+    assert {start / H: r.watts for start, r in reserve.items()} == {10: 530, 11: 530}
+    assert reserve[10 * H].loads == ("pool",)
+    # Half of the current hour planned with 30 minutes left: the whole power
+    half = plan(10.5 * H, slots, [_pump(0.5, deadline=20 * H)], None)
+    assert reserved_surplus(10.5 * H, half, {"pool": 530})[10 * H].watts == 530
+    # A quarter of an hour planned with the whole hour left: a quarter of it
+    quarter = plan(10 * H, slots, [_pump(0.25, deadline=20 * H)], None)
+    assert reserved_surplus(10 * H, quarter, {"pool": 530})[10 * H].watts == pytest.approx(132.5)
+    # Loads not given (behind the water heater) reserve nothing
+    assert reserved_surplus(9 * H, plans, {}) == {}

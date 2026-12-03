@@ -36,6 +36,7 @@ from .test_coordinator import (
     _load,
     _setup,
     _setup_heater,
+    _sid,
     _state,
     _sub_id,
 )
@@ -239,13 +240,12 @@ def _seed_surplus(hass_storage: dict[str, Any], watts_by_hour: dict[int, float])
     }
 
 
-@pytest.mark.parametrize(("sunny_hour", "pump_first"), [(10, True), (15, False)])
-async def test_priority_until_the_minimum_only_in_planned_hours(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, hass_storage: dict[str, Any],
-    sunny_hour: int, pump_first: bool,
+@pytest.mark.parametrize("sunny_hour", [10, 15])
+async def test_priority_until_the_minimum_in_any_hour_with_surplus(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, hass_storage: dict[str, Any], sunny_hour: int,
 ) -> None:
     # The plan counts on the sun at one hour. At 10:00 the pump (priority 3, 1 until the
-    # minimum) goes ahead of the AC (priority 2) only if 10:00 is that hour.
+    # minimum) goes ahead of the AC (priority 2) whether 10:00 is that hour or not.
     _at(freezer, 10)
     _seed_surplus(hass_storage, {sunny_hour: 2000})
     entry = await _setup(hass, loads=[
@@ -255,8 +255,8 @@ async def test_priority_until_the_minimum_only_in_planned_hours(
     await _cycle(hass, entry, export=1100)  # room for one of them
     assert _plan_hours(hass, entry, grid=False) == [(0, sunny_hour)]
     attr = hass.states.get(_entity(hass, f"{_sub_id(entry, POOL)}_load_state")).attributes
-    assert attr["effective_priority"] == (1 if pump_first else 3)
-    assert _state(hass, entry, "load_reason", POOL) == ("fits" if pump_first else "no_budget")
+    assert attr["effective_priority"] == 1
+    assert _state(hass, entry, "load_reason", POOL) == "fits"
 
 
 async def test_urgency_puts_the_heater_first_and_then_lets_go(
@@ -312,3 +312,58 @@ async def test_hours_before_the_upgrade_count_for_a_day_starting_at_midnight(
     entry = await _setup(hass, loads=[_pump(**{CONF_MIN_HOURS: 3, CONF_DEADLINE: "20:00:00"})])
     await _cycle(hass, entry, export=0)
     assert float(_objective(hass, entry, "objective_pending").state) == pytest.approx(1)
+
+
+def _reserved(hass: HomeAssistant, entry: MockConfigEntry) -> Any:
+    return hass.states.get(_entity(hass, f"{entry.entry_id}_reserved_surplus"))
+
+
+async def test_reserved_surplus_of_the_loads_ahead_of_the_water_heater(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, hass_storage: dict[str, Any]
+) -> None:
+    # Sun expected at 12:00 and 13:00; the pump (priority 3, 1 until its 2 h minimum) is ahead
+    # of the water heater (priority 2, urgent priority 1) while its minimum is missing.
+    _at(freezer, 12)
+    _seed_surplus(hass_storage, {12: 2000, 13: 2000})
+    hass.states.async_set(RISK, "off")
+    entry, _ = await _setup_heater(hass, shadow=True, power=0, loads=[
+        _pump(**{CONF_MIN_HOURS: 2, CONF_MIN_PRIORITY: 1, CONF_DEADLINE: "20:00:00"}),
+        _heater(2, **{CONF_URGENCY_ENTITY: RISK, CONF_URGENCY_PRIORITY: 1}),
+    ])
+    await _cycle(hass, entry, export=1200)
+    reserved = _reserved(hass, entry)
+    noon = dt_util.start_of_local_day() + timedelta(hours=12)
+    hours = {noon.isoformat(): 530.0, (noon + timedelta(hours=1)).isoformat(): 530.0}
+    assert float(reserved.state) == 530
+    assert reserved.attributes["hours"] == hours
+    assert reserved.attributes["loads"] == {hour: ["Pool"] for hour in hours}
+    assert reserved.attributes["reference_load"] == "Water heater"
+    assert reserved.attributes["reference_urgent"] is False
+
+    # The water heater is urgent: nothing is ahead of it, nothing is reserved
+    hass.states.async_set(RISK, "on")
+    await _cycle(hass, entry, export=1200)
+    reserved = _reserved(hass, entry)
+    assert float(reserved.state) == 0
+    assert reserved.attributes["hours"] == {} and reserved.attributes["reference_urgent"] is True
+
+    # Urgency off, and the minimum met: the pump is behind the heater again, nothing is reserved
+    hass.states.async_set(RISK, "off")
+    entry.runtime_data.memory[_sid(POOL)].day_on = 2 * 3600
+    await _cycle(hass, entry, export=1200)
+    reserved = _reserved(hass, entry)
+    assert float(reserved.state) == 0 and reserved.attributes["hours"] == {}
+
+
+async def test_reserved_surplus_ignores_grid_fill_and_loads_behind_the_heater(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    # No sun expected: the pump's minimum is all grid fill, which takes no surplus.
+    _at(freezer, 14)
+    _set_prices(hass, {14: 0.05})
+    entry, _ = await _setup_heater(hass, shadow=True, power=0, loads=[
+        _pump(**{CONF_MIN_HOURS: 1, CONF_MIN_PRIORITY: 1, CONF_DEADLINE: "20:00:00"}), _heater(2),
+    ], **{CONF_BUY_PRICE_SENSOR: BUY})
+    await _cycle(hass, entry, export=0)
+    assert _plan_hours(hass, entry) == [(0, 14)]
+    assert float(_reserved(hass, entry).state) == 0 and _reserved(hass, entry).attributes["hours"] == {}

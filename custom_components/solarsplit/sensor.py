@@ -1,5 +1,5 @@
-"""Sensors: budget, assigned power, mode and last decision; per load, state, reason, time on today,
-learned power and, with a minimum, its objective (pending hours, deadline and estimated cost)."""
+"""Sensors: budget, assigned power, reserved surplus, mode and last decision; per load, state, reason,
+time on today, learned power and, with a minimum, its objective (pending hours, deadline and estimated cost)."""
 
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ async def async_setup_entry(
     async_add_entities([
         PowerSensor(coordinator, "budget"),
         PowerSensor(coordinator, "assigned_power"),
+        ReservedSurplusSensor(coordinator, "reserved_surplus"),
         ModeSensor(coordinator, "mode"),
         DecisionSensor(coordinator, "last_decision"),
     ])
@@ -72,6 +73,47 @@ class PowerSensor(SolarSplitEntity, SensorEntity):
         """Value of the last cycle; the budget is unknown without grid readings."""
         data: CycleResult = self.coordinator.data
         return data.decision.budget if self._attr_translation_key == "budget" else data.assigned_w
+
+
+class ReservedSurplusSensor(SolarSplitEntity, SensorEntity):
+    """Surplus the loads ahead of the water heater count on, now and per hour of the plans.
+
+    For TankWise, so it does not count on sun the water heater will not get. Attributes:
+    - `hours`: {local hour start (ISO 8601 with offset): W}, today and tomorrow as far as the
+      plans go. An hour that is not listed reserves 0 W. A planned part of an hour is spread
+      over what is left of it (the mean W).
+    - `loads`: {local hour start: [load names]}, the loads that reserve in each hour.
+    - `reference_load`: the regulable load the others are ahead of (the water heater).
+    - `reference_urgent`: it is urgent now, so nothing is ahead of it and nothing is reserved.
+    """
+
+    _attr_device_class = SensorDeviceClass.POWER
+    _attr_native_unit_of_measurement = UnitOfPower.WATT
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 0
+
+    @property
+    def native_value(self) -> float:
+        """W reserved in the current hour."""
+        local = dt_util.as_local(dt_util.utc_from_timestamp(self.coordinator.data.time))
+        hour = local.replace(minute=0, second=0, microsecond=0).timestamp()
+        reserve = self.coordinator.reserve.get(hour)
+        return 0.0 if reserve is None else reserve.watts
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """W and loads per hour, the reference load and whether it is urgent."""
+        coordinator = self.coordinator
+        names = {load.id: load.name for load in coordinator.loads}
+        return {
+            "hours": {_iso(start): reserve.watts for start, reserve in coordinator.reserve.items()},
+            "loads": {
+                _iso(start): [names.get(load_id, load_id) for load_id in reserve.loads]
+                for start, reserve in coordinator.reserve.items()
+            },
+            "reference_load": names.get(coordinator.reserve_reference),
+            "reference_urgent": coordinator.reserve_urgent,
+        }
 
 
 class ModeSensor(SolarSplitEntity, SensorEntity):

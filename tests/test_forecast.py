@@ -231,11 +231,14 @@ async def test_plan_with_todays_prices_and_sun_at_every_hour(
             **{CONF_BUY_PRICE_SENSOR: BUY, "sell_price_sensor": "sensor.sell", CONF_FORECAST_ENTRIES: ["f"]},
         )
         await _cycle(hass, entry, export=2000)
-    assert _plan_hours(hass, entry, grid=False) == [(0, 11), (0, 12), (0, 13)]
-    assert float(_objective(hass, entry, "objective_cost").state) == pytest.approx(0.0081, abs=1e-4)
-    # At 09:00 the pump keeps its normal priority (3): its minimum is planned for later
+    # The first sunny hours, as the pump will use them: from 09:05, 3 h take until 12:05.
+    # The sell price only prices the published cost.
+    assert _plan_hours(hass, entry, grid=False) == [(0, 9), (0, 10), (0, 11), (0, 12)]
+    expected = 0.53 * (55 / 60 * sell[9] + sell[10] + sell[11] + 5 / 60 * sell[12])
+    assert float(_objective(hass, entry, "objective_cost").state) == pytest.approx(expected, abs=1e-4)
+    # At 09:00 the pump already has its priority until the minimum (1)
     attr = hass.states.get(_entity(hass, f"{_sub_id(entry, POOL)}_load_state")).attributes
-    assert attr["effective_priority"] == 3
+    assert attr["effective_priority"] == 1
 
 
 async def test_no_grid_fill_until_the_forecast_arrives_after_a_start(

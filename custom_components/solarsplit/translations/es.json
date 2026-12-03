@@ -422,6 +422,23 @@
       "assigned_power": {
         "name": "Potencia asignada"
       },
+      "reserved_surplus": {
+        "name": "Excedente reservado",
+        "state_attributes": {
+          "hours": {
+            "name": "Horas"
+          },
+          "loads": {
+            "name": "Cargas"
+          },
+          "reference_load": {
+            "name": "Carga de referencia"
+          },
+          "reference_urgent": {
+            "name": "Carga de referencia urgente"
+          }
+        }
+      },
       "mode": {
         "name": "Modo",
         "state": {

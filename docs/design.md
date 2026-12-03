@@ -1,0 +1,123 @@
+# SolarSplit design
+
+SolarSplit makes the house's loads run on the solar surplus, with as little grid as
+possible, in the order of their priorities. It only acts with solar production: without
+it (mode `no_solar`) it switches nothing on by surplus and leaves alone what it did not
+switch on.
+
+## Modules
+
+| Module | Role |
+| --- | --- |
+| `engine.py` | One control cycle as a pure function: measurements and load states in, one decision out (at most one switch, plus the limits of regulable loads). No Home Assistant imports. |
+| `planner.py` | The hours a relay load with a minimum runs in before its deadline, and the surplus the plans reserve per hour. No Home Assistant imports. |
+| `coordinator.py` | Reads Home Assistant, builds the engine's inputs, keeps the memory that survives restarts, runs the plan and executes the decision. It never decides. |
+| `sensor.py`, `switch.py`, `number.py`, `binary_sensor.py` | Entities that show the last cycle. |
+
+## The budget
+
+Every cycle the budget is the smoothed export less the smoothed import, plus what the
+loads SolarSplit controls already draw (it can be handed out again), less the safety
+margin. Loads are then walked in priority order; each takes what it needs from what is
+left.
+
+- A **relay** load (the pool pump) switches on when the budget left covers its power
+  plus the switch-on margin, and off when it no longer covers its draw within the import
+  tolerance. Switch-on and switch-off delays, and minimum on and off times, keep a passing
+  cloud from switching it.
+- A **regulable** load (the water heater behind a diverter) regulates its own power: in
+  its automatic mode the diverter sends to the heater what would be exported. SolarSplit
+  only writes its power limit. A relay load ahead of it does not lower the limit: the
+  budget already counts what the heater draws, so the relay switches on, and the diverter
+  gives way within seconds.
+
+### A relay load and a regulable load
+
+With the pool pump (530 W) ahead of the water heater (up to 1600 W):
+
+| Surplus | Pump | Heater |
+| --- | --- | --- |
+| Enough for both (2500 W) | On | At its limit, 1600 W |
+| Enough for the pump only (1200 W) | On | The rest, about 670 W |
+| Not enough for the pump (400 W) | Off | All of it, 400 W |
+
+Going from the second case to the third with the pump on, the pump goes off after its
+switch-off delay, and not before its minimum on time. Until a regulable load is
+**saturated** (its output at the top, or surplus still exported while it draws well below
+its limit, for a minute: a thermostat cut), it keeps for the walk what it could take up
+to its limit, so a relay load behind it does not start. Once saturated, the loads behind
+it get what it does not use.
+
+## Priorities
+
+A load's place in the walk is, in this order:
+
+1. its **urgency priority**, while its urgency entity is on (for the water heater,
+   `binary_sensor.tankwise_plan_at_risk`): it then goes first even if another load has not
+   met its minimum; on a tie, the urgent load goes first;
+2. its **priority until the minimum**, while its minimum is missing before the deadline,
+   in any hour with surplus for it, planned or not: using the sun now always means less
+   grid later;
+3. its normal priority.
+
+With the pump at 1 until its minimum and 3 after it, and the heater at 2 (urgent: 1):
+until the minimum the pump is ahead of the heater; after it, the heater goes first until
+it is saturated and the pump uses what is left; while TankWise's plan is at risk, the
+heater goes first all the time.
+
+## Objectives and the plan
+
+A relay load can have a minimum of hours before a deadline. The planner expects the
+surplus of every hour from the solar forecast less the house's learned base load (or,
+without a forecast, the surplus seen at that hour on the last days). An hour whose
+expected surplus covers the load is **sunny**.
+
+- Sunny hours come first, in time order. Their sell price does not rank them: using the
+  sun always means less grid, and the load takes the surplus of any hour while its
+  minimum is missing, so the first sunny hours are the ones it will use.
+- The hours that need the grid (**grid fill**) come next: those of the preferred window
+  first, then by the cost of their grid part (the buy price for what the expected surplus
+  does not cover); without prices, the last hours before the deadline. They must fit in
+  the contracted power less the grid fill margin.
+- The plan decides only the grid fill hours: in one of them the load is switched on
+  without surplus, and its power is not counted in the budget.
+- The published cost prices the surplus part of an hour at the sell price (what that sun
+  would have earned exported) and the rest at the buy price.
+
+The plan is made again every hour, when a price or the forecast changes, and when the
+loads to plan, their priority, power, minimum or deadline change.
+
+## Reserved surplus
+
+TankWise plans the water heater with the solar forecast. Part of that surplus goes to the
+loads ahead of the heater, so SolarSplit publishes it as the **Reserved surplus** sensor
+(W), recalculated every cycle from the current plans.
+
+- The **reference load** is the first regulable load in the walk (the water heater).
+  Without a regulable load, every plan counts.
+- A load with a plan reserves while its place in the walk is before the reference load's
+  (its priority until the minimum against the heater's priority, or its urgency priority
+  while it is urgent).
+- Only the hours its plan covers with the expected surplus count. A planned part of an
+  hour is spread over what is left of it (the mean W).
+
+State: the W reserved in the current hour. Attributes:
+
+```yaml
+hours:            # local hour start (ISO 8601 with offset): mean W reserved in that hour
+  "2026-12-03T12:00:00+01:00": 530.0
+  "2026-12-03T13:00:00+01:00": 530.0
+loads:            # local hour start: names of the loads that reserve in it
+  "2026-12-03T12:00:00+01:00": ["Pool"]
+  "2026-12-03T13:00:00+01:00": ["Pool"]
+reference_load: Water heater   # null without a regulable load
+reference_urgent: false        # true: the heater is urgent, nothing is reserved
+```
+
+An hour that is not listed reserves 0 W. The hours cover today and tomorrow as far as the
+plans go (up to each load's deadline). With the minimum met, or the heater urgent, `hours`
+is empty.
+
+A reader (TankWise) subtracts `hours[h]` from the surplus it expects at hour `h`. While
+the heater is urgent nothing is reserved, since SolarSplit gives the heater the surplus
+first.

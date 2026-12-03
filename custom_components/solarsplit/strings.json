@@ -422,6 +422,23 @@
       "assigned_power": {
         "name": "Assigned power"
       },
+      "reserved_surplus": {
+        "name": "Reserved surplus",
+        "state_attributes": {
+          "hours": {
+            "name": "Hours"
+          },
+          "loads": {
+            "name": "Loads"
+          },
+          "reference_load": {
+            "name": "Reference load"
+          },
+          "reference_urgent": {
+            "name": "Reference load urgent"
+          }
+        }
+      },
       "mode": {
         "name": "Mode",
         "state": {
