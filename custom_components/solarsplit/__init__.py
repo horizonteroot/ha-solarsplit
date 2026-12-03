@@ -35,11 +35,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: SolarSplitConfigEntry) -
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _async_label_entities(hass, entry)
     entry.async_on_unload(entry.add_update_listener(_async_reload))
+    await coordinator.coordination.async_start()
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: SolarSplitConfigEntry) -> bool:
     """Unload a config entry: give regulable loads their maximum back and save the loop's memory."""
+    await entry.runtime_data.coordination.async_stop()
     await entry.runtime_data.async_release_limits()
     await entry.runtime_data.async_save_memory()
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)

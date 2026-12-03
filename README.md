@@ -93,6 +93,15 @@ The *Reserved surplus* sensor tells TankWise how much of the solar forecast the 
 
 The sensor is recalculated every cycle from the current plans: when a plan changes, when a minimum is met and when the urgency changes. With the pool pump at priority 1 until its 3 h minimum and sun forecast from 10:00, `hours` lists 530 W at 10:00, 11:00 and 12:00, and 0 W once the minimum is met or while the water heater is urgent.
 
+### Cooperative mode with TankWise
+
+SolarSplit works on its own. When TankWise is installed too and manages the same water heater (they share an entity of the regulator, such as its mode select, or entities of the same regulator device), the two integrations can work in **cooperative mode**: SolarSplit runs the house's loads on the surplus, in the order of their priorities, and TankWise keeps hot water covered at the lowest cost, without stepping on each other. The contract between them is [docs/coordination-protocol.md](docs/coordination-protocol.md).
+
+- Cooperative mode is **off by default** (*Configure → Cooperative mode with TankWise*). When TankWise is found on the same water heater, a repair notice says it can be enabled; SolarSplit never enables it by itself. It must be enabled in both integrations.
+- They talk through `energy_coordination` events on the Home Assistant bus: a hello with the protocol version, and a heartbeat every 60 s. Without a heartbeat for 5 minutes the mode is `degraded` and SolarSplit goes on alone; when TankWise comes back (a reload, a restart) they greet each other again and the mode is restored without any action.
+- No version of the protocol in common: each one works on its own and a repair issue asks to update them.
+- In this version cooperative mode only knows whether TankWise is there and healthy (the **Coordination** diagnostic sensor): no allocation or planning decision changes. The *Reserved surplus* sensor and the urgency entity keep working as described above.
+
 Planned: zero-injection mode (probing loads when the inverter limits export), hourly net balance mode and `force_on` / `force_off` / `recalculate` services.
 
 ## Entities
@@ -108,6 +117,7 @@ The **SolarSplit** device:
 | Mode (sensor) | `normal`, `zero_injection`, `paused` or `no_solar` (no solar production). |
 | Last decision (sensor) | `none`, `turn_on` or `turn_off`; attributes `load`, `reason`, `budget`, `shadow` (true if it was only simulated) and `maintenance`. |
 | Maintenance in progress (binary sensor) | On during a [maintenance window](#maintenance-window); attributes `source`, `until` and `devices`. |
+| Coordination (diagnostic sensor) | `independent`, `proposed`, `cooperative` or `degraded`; attributes `agreed_version`, `last_heartbeat`, `last_message`, `peer`, `peer_cooperative` and `cooperative_enabled`. See [Cooperative mode with TankWise](#cooperative-mode-with-tankwise). |
 
 One device per load:
 
@@ -126,7 +136,7 @@ One device per load:
 
 Diagnostics (on the integration's menu) include the settings, every load and the last cycle.
 
-How the loop, the priorities, the plan and the reserved surplus work: [docs/design.md](docs/design.md).
+How the loop, the priorities, the plan and the reserved surplus work: [docs/design.md](docs/design.md). The contract with TankWise: [docs/coordination-protocol.md](docs/coordination-protocol.md).
 
 ## Installation
 
@@ -258,6 +268,7 @@ All settings live in the UI; there is no YAML. They can be changed later from th
 | Margin after maintenance | 10 min | How long the maintenance window lasts after the entity goes off, a device comes back or restarts. |
 | Stale data timeout | 20 s | A non-zero grid reading not reported for longer, or both grid sensors quiet at once, counts as unknown. 0 disables the check. |
 | Shadow mode | on | Decide and publish decisions without switching any load. |
+| Cooperative mode with TankWise | off | Work with TankWise on the same water heater. See [Cooperative mode with TankWise](#cooperative-mode-with-tankwise). |
 
 ## Loads
 

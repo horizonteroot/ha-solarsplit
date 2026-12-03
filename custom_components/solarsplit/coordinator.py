@@ -31,6 +31,7 @@ from .const import (
     CONF_CONDITION_ENTITY,
     CONF_CONDITION_STATE,
     CONF_CONTRACTED_POWER,
+    CONF_COOPERATIVE_MODE,
     CONF_CYCLE_INTERVAL,
     CONF_DAY_START,
     CONF_DEADLINE,
@@ -94,8 +95,10 @@ from .const import (
     DOMAIN,
     GRID_SIGN_EXPORT_NEGATIVE,
     LOAD_TYPE_REGULABLE,
+    PEER_DOMAIN,
     SOLAR_HYSTERESIS,
 )
+from .coordination import Coordination
 from .engine import (
     Action,
     Decision,
@@ -564,6 +567,21 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         # The same as if it were not urgent: what TankWise counts on while it
         # does not ask for priority, so its request does not undo itself.
         self.reserve_if_not_urgent: dict[float, Reserve] = {}
+        # Coordination with TankWise: only whether it is there and healthy, no decision changes.
+        self.coordination = Coordination(
+            hass, domain=DOMAIN, peer_domain=PEER_DOMAIN, entry_id=entry.entry_id,
+            cooperative=bool(self.settings[CONF_COOPERATIVE_MODE]),
+            regulator_entities=self._regulator_entities,
+            maintenance=lambda: self.window is not None,
+        )
+
+    def _regulator_entities(self) -> list[str]:
+        """Entities of the regulable loads' regulators, announced to TankWise to tell the same heater."""
+        return [
+            entity
+            for load in self.loads if load.regulable
+            for entity in (load.limit_entity, load.mode_entity, load.output_entity) if entity
+        ]
 
     @property
     def grid_cap(self) -> float | None:

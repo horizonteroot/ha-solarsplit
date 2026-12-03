@@ -33,7 +33,8 @@
           "solar_entity": "Solar production entity",
           "solar_threshold": "Solar production threshold",
           "maintenance_entity": "Maintenance entity",
-          "maintenance_margin": "Margin after maintenance"
+          "maintenance_margin": "Margin after maintenance",
+          "cooperative_mode": "Cooperative mode with TankWise"
         },
         "data_description": {
           "export_sensor": "Power exported to the grid, in W. With the import sensor, instead of a signed grid sensor.",
@@ -61,7 +62,8 @@
           "solar_entity": "Binary sensor that is on while there is solar production, for example a threshold helper on the PV power. Without production surplus management does not apply: SolarSplit switches nothing on by surplus, leaves loads it did not switch on alone (on-demand requests, loads switched on by hand or by automations) and gives regulable loads their maximum back; it only switches off the loads it switched on by surplus when the surplus is gone, and grid fill follows its plan. Unknown or unavailable: no production.",
           "solar_threshold": "Without a solar production entity, the PV power sensor decides: production above this power, and none below it less 50 W. Without either, the rule does not apply.",
           "maintenance_entity": "Script, input boolean, binary sensor or switch that is on while devices are being updated (for example the script that updates every ESPHome device). While it is on, and for the margin after, SolarSplit does not learn from the readings (base load and surplus per hour, power from the circuit, saturation of regulable loads). Without it, a device of a load that goes unavailable and comes back within 15 minutes, or restarts, opens the same window. Safety decisions do not change.",
-          "maintenance_margin": "Minutes the maintenance window lasts after the entity goes off, a device comes back or restarts: devices restart after their update."
+          "maintenance_margin": "Minutes the maintenance window lasts after the entity goes off, a device comes back or restarts: devices restart after their update.",
+          "cooperative_mode": "Off by default. When TankWise manages the same water heater, both integrations exchange a hello and a heartbeat on the Home Assistant bus (see docs/coordination-protocol.md). In this version they only check that the other one is there and healthy: no decision changes."
         }
       }
     },
@@ -99,7 +101,8 @@
           "solar_entity": "Solar production entity",
           "solar_threshold": "Solar production threshold",
           "maintenance_entity": "Maintenance entity",
-          "maintenance_margin": "Margin after maintenance"
+          "maintenance_margin": "Margin after maintenance",
+          "cooperative_mode": "Cooperative mode with TankWise"
         },
         "data_description": {
           "export_sensor": "Power exported to the grid, in W. With the import sensor, instead of a signed grid sensor.",
@@ -127,7 +130,8 @@
           "solar_entity": "Binary sensor that is on while there is solar production, for example a threshold helper on the PV power. Without production surplus management does not apply: SolarSplit switches nothing on by surplus, leaves loads it did not switch on alone (on-demand requests, loads switched on by hand or by automations) and gives regulable loads their maximum back; it only switches off the loads it switched on by surplus when the surplus is gone, and grid fill follows its plan. Unknown or unavailable: no production.",
           "solar_threshold": "Without a solar production entity, the PV power sensor decides: production above this power, and none below it less 50 W. Without either, the rule does not apply.",
           "maintenance_entity": "Script, input boolean, binary sensor or switch that is on while devices are being updated (for example the script that updates every ESPHome device). While it is on, and for the margin after, SolarSplit does not learn from the readings (base load and surplus per hour, power from the circuit, saturation of regulable loads). Without it, a device of a load that goes unavailable and comes back within 15 minutes, or restarts, opens the same window. Safety decisions do not change.",
-          "maintenance_margin": "Minutes the maintenance window lasts after the entity goes off, a device comes back or restarts: devices restart after their update."
+          "maintenance_margin": "Minutes the maintenance window lasts after the entity goes off, a device comes back or restarts: devices restart after their update.",
+          "cooperative_mode": "Off by default. When TankWise manages the same water heater, both integrations exchange a hello and a heartbeat on the Home Assistant bus (see docs/coordination-protocol.md). In this version they only check that the other one is there and healthy: no decision changes."
         }
       }
     },
@@ -516,6 +520,35 @@
           }
         }
       },
+      "coordination": {
+        "name": "Coordination",
+        "state": {
+          "independent": "Independent",
+          "proposed": "Proposed",
+          "cooperative": "Cooperative",
+          "degraded": "Degraded"
+        },
+        "state_attributes": {
+          "agreed_version": {
+            "name": "Agreed version"
+          },
+          "last_heartbeat": {
+            "name": "Last heartbeat"
+          },
+          "last_message": {
+            "name": "Last message"
+          },
+          "peer": {
+            "name": "Peer"
+          },
+          "peer_cooperative": {
+            "name": "Peer cooperative mode"
+          },
+          "cooperative_enabled": {
+            "name": "Cooperative mode"
+          }
+        }
+      },
       "load_state": {
         "name": "State",
         "state": {
@@ -694,6 +727,16 @@
           }
         }
       }
+    }
+  },
+  "issues": {
+    "cooperative_available": {
+      "title": "Cooperative mode with {peer} is available",
+      "description": "{peer} manages the same water heater. Both can work in cooperative mode: SolarSplit shares the solar surplus and {peer} keeps hot water covered, without stepping on each other.\n\nTo enable it, open **Settings → Devices & services → SolarSplit → Configure** and switch on **Cooperative mode with TankWise**, and enable it in {peer} too. Nothing changes until you do; this notice goes away once it is enabled."
+    },
+    "coordination_incompatible": {
+      "title": "{peer} speaks an incompatible coordination protocol",
+      "description": "{peer} manages the same water heater, but the two integrations have no coordination protocol version in common, so each one works on its own. Update both to their latest versions; this notice goes away by itself when they agree on a version."
     }
   }
 }

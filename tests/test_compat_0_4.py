@@ -341,9 +341,11 @@ async def test_entry_and_store_of_0_4_0_load_unchanged(
     assert set(again["data"]["loads"]) == set(data["loads"])
 
     # The same entities, unique IDs, devices and services; 0.5.2 only adds the Reserved
-    # surplus sensor of the loop device.
+    # surplus sensor of the loop device, and 0.6.0 its Coordination sensor.
     names, before = _names(hass, entry), _read("names.json")
     added = [entity for entity in names["entities"] if entity not in before["entities"]]
-    assert [unique_id for _, unique_id, _, _ in added] == [f"{config['entry_id']}_reserved_surplus"]
+    assert sorted(unique_id for _, unique_id, _, _ in added) == [
+        f"{config['entry_id']}_coordination", f"{config['entry_id']}_reserved_surplus",
+    ]
     names["entities"] = [entity for entity in names["entities"] if entity not in added]
     assert names == before

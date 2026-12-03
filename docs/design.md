@@ -12,6 +12,7 @@ switch on.
 | `engine.py` | One control cycle as a pure function: measurements and load states in, one decision out (at most one switch, plus the limits of regulable loads). No Home Assistant imports. |
 | `planner.py` | The hours a relay load with a minimum runs in before its deadline, and the surplus the plans reserve per hour. No Home Assistant imports. |
 | `coordinator.py` | Reads Home Assistant, builds the engine's inputs, keeps the memory that survives restarts, runs the plan and executes the decision. It never decides. |
+| `coordination.py` | The coordination with TankWise (phase 2 of [the protocol](coordination-protocol.md)): detection, hello, heartbeat, bye and the mode states. It only talks through events on the bus; the same module is kept in TankWise. |
 | `sensor.py`, `switch.py`, `number.py`, `binary_sensor.py` | Entities that show the last cycle. |
 
 ## The budget
@@ -127,3 +128,28 @@ SolarSplit gives the heater the surplus first; but TankWise raises that urgency 
 when the sun the reserve leaves is not enough, so it plans with the reserve as it would
 be without the urgency, and keeps the urgency on while it counts on the whole surplus.
 Reading `hours` instead would make the urgency switch itself off.
+
+## Coordination with TankWise
+
+The contract between the two integrations is [docs/coordination-protocol.md](coordination-protocol.md),
+kept byte for byte in both repositories. In this version (phase 2) SolarSplit implements:
+
+- **Detection**: a loaded TankWise entry, and the same water heater: the regulator entities SolarSplit
+  announces (the limit, mode and output entities of every regulable load) share an entity with
+  TankWise's, or belong to the same device.
+- **Hello** at the end of the entry's setup when TankWise is loaded (and in answer to its hello), with
+  the protocol versions (1), the capabilities (none yet), the *Cooperative mode* option and those
+  entities. The highest version both understand is used; none in common: independent and a repair
+  issue.
+- **Heartbeat** every 60 s while there is a session, with the option and whether a maintenance
+  window is open. Without TankWise's heartbeat for 5 min the mode is `degraded`; a heartbeat after
+  that is answered with a new hello, and its reply restores the session. A **bye** on unload ends it
+  at once (degraded if it was cooperative).
+- **States**: `independent`, `proposed` (both there, the option off on a side: a repair notice on the
+  side where it is off), `cooperative` and `degraded`, shown by the *Coordination* diagnostic sensor.
+
+The coordinator creates the session with the settings and starts it after the platforms; the engine,
+the planner and the reserve never read it, so no allocation or planning decision changes in any
+state. The ownership of the regulator (only TankWise writes to it in cooperative mode, and SolarSplit
+gives the limit its maximum back in automatic mode when TankWise is lost) and the data messages that
+replace the *Reserved surplus* sensor come in the next phases.

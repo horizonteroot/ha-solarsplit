@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.0
+
+- **Cooperative mode with TankWise, phases 1 and 2.** The contract between the two integrations is the new [docs/coordination-protocol.md](docs/coordination-protocol.md), the same file in both repositories: detection, the `energy_coordination` events on the Home Assistant bus, the hello with the protocol version (1), the heartbeat every 60 s, the mode states and the behaviour in every situation, and the data messages of the next phases (defined, not implemented).
+- SolarSplit detects a loaded TankWise entry that manages the same water heater (an entity of a regulable load's regulator in common, or entities of the same regulator device), greets it and sends it a heartbeat every 60 s. Without a heartbeat for 5 minutes the mode is `degraded` and SolarSplit goes on alone; a reload or a restart of either one recovers by itself. With only SolarSplit installed nothing is sent and the mode stays `independent`.
+- New option *Cooperative mode with TankWise*, off by default. When TankWise is found on the same water heater, a repair notice says it can be enabled; it is never enabled by itself. With no protocol version in common, another repair issue asks to update them.
+- New diagnostic sensor *Coordination* on the SolarSplit device: `independent`, `proposed`, `cooperative` or `degraded`, with the agreed version, the time of the last heartbeat received and the last message as attributes; also in the diagnostics.
+- In this version cooperative mode only knows whether TankWise is there and healthy: no allocation or planning decision changes, and the *Reserved surplus* sensor works as before. A test checks the split of the surplus and the limit written in every state.
+
+### When updating
+
+Nothing to do: the settings, the memory and the existing entities do not change; the *Coordination* sensor is added and cooperative mode stays off until you enable it.
+
 ## 0.5.2
 
 - **Priority until the minimum in any hour with surplus.** While a load's minimum is missing it now uses its priority until the minimum whenever there is surplus for it, not only in the hours the plan chose: using the sun always means less grid later. The plan only decides the hours of grid fill. Once the minimum is met the load is back to its normal priority (behind the water heater, which then goes first until it is saturated). An urgent load still goes first.

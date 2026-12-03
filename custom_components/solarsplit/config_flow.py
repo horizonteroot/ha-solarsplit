@@ -27,6 +27,7 @@ from .const import (
     CONF_CONDITION_ENTITY,
     CONF_CONDITION_STATE,
     CONF_CONTRACTED_POWER,
+    CONF_COOPERATIVE_MODE,
     CONF_CYCLE_INTERVAL,
     CONF_DAY_START,
     CONF_DEADLINE,
@@ -216,6 +217,7 @@ def settings_schema(values: dict[str, Any], forecasts: list[tuple[str, str]] | N
                 0, 240, UnitOfTime.MINUTES
             ),
             vol.Required(CONF_SHADOW_MODE, default=values[CONF_SHADOW_MODE]): selector.BooleanSelector(),
+            vol.Required(CONF_COOPERATIVE_MODE, default=values[CONF_COOPERATIVE_MODE]): selector.BooleanSelector(),
         }
     )
 

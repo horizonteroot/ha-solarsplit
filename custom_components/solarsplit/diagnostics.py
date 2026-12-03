@@ -16,5 +16,6 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: SolarSp
     data = coordinator.data
     return {
         **coordinator.diagnostics(),
+        "coordination": coordinator.coordination.diagnostics(),
         "last_cycle": asdict(data) if data is not None else None,
     }

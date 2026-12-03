@@ -453,3 +453,19 @@ async def test_options_choose_the_solar_forecast_entries(hass: HomeAssistant) ->
         assert "solar_forecast_entries" not in result["data_schema"].schema
         result = await hass.config_entries.options.async_configure(result["flow_id"], _submit(result, {}))
     assert get_settings(entry)["solar_forecast_entries"] == ["string_1", "string_2"]
+
+
+async def test_options_cooperative_mode_is_off_until_the_user_enables_it(hass: HomeAssistant) -> None:
+    entry = await _setup_entry(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    key = next(key for key in result["data_schema"].schema if key == "cooperative_mode")
+    assert key.default() is False
+    result = await hass.config_entries.options.async_configure(result["flow_id"], _submit(result, {}))
+    assert get_settings(entry)["cooperative_mode"] is False
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], _submit(result, {"cooperative_mode": True})
+    )
+    await hass.async_block_till_done()
+    assert get_settings(entry)["cooperative_mode"] is True
+    assert entry.runtime_data.coordination.cooperative is True  # reloaded with the new option

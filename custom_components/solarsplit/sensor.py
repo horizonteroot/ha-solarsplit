@@ -11,12 +11,13 @@ from homeassistant.components.sensor import (
     SensorEntity,
     SensorStateClass,
 )
-from homeassistant.const import UnitOfPower, UnitOfTime
+from homeassistant.const import EntityCategory, UnitOfPower, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util import dt as dt_util
 
 from . import SolarSplitConfigEntry
+from .coordination import STATES as COORDINATION_STATES
 from .coordinator import LOAD_STATES, MODES, CycleResult, LoadView
 from .engine import Action, Reason
 from .entity import SolarSplitEntity
@@ -37,6 +38,7 @@ async def async_setup_entry(
         ReservedSurplusSensor(coordinator, "reserved_surplus"),
         ModeSensor(coordinator, "mode"),
         DecisionSensor(coordinator, "last_decision"),
+        CoordinationSensor(coordinator, "coordination"),
     ])
     for load in coordinator.loads:
         async_add_entities(
@@ -131,6 +133,35 @@ class ModeSensor(SolarSplitEntity, SensorEntity):
     def native_value(self) -> str:
         """Mode of the last cycle."""
         return self.coordinator.data.mode
+
+
+class CoordinationSensor(SolarSplitEntity, SensorEntity):
+    """State of the coordination with TankWise (docs/coordination-protocol.md)."""
+
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_options = COORDINATION_STATES
+    _unrecorded_attributes = frozenset({"last_message"})
+
+    async def async_added_to_hass(self) -> None:
+        """Follow the coordination state, not only the control cycle."""
+        await super().async_added_to_hass()
+        self.async_on_remove(self.coordinator.coordination.async_add_listener(self.async_write_ha_state))
+
+    @property
+    def available(self) -> bool:
+        """The coordination state is known even when a cycle fails."""
+        return True
+
+    @property
+    def native_value(self) -> str:
+        """Independent, proposed, cooperative or degraded."""
+        return self.coordinator.coordination.state
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Agreed version, last heartbeat and last message received."""
+        return self.coordinator.coordination.attributes()
 
 
 class DecisionSensor(SolarSplitEntity, SensorEntity):

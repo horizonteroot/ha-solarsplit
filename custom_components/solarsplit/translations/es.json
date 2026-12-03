@@ -33,7 +33,8 @@
           "solar_entity": "Entidad de producción solar",
           "solar_threshold": "Umbral de producción solar",
           "maintenance_entity": "Entidad de mantenimiento",
-          "maintenance_margin": "Margen tras mantenimiento"
+          "maintenance_margin": "Margen tras mantenimiento",
+          "cooperative_mode": "Modo cooperativo con TankWise"
         },
         "data_description": {
           "export_sensor": "Potencia exportada a la red, en W. Junto con el de importación, en lugar de un sensor de red con signo.",
@@ -61,7 +62,8 @@
           "solar_entity": "Sensor binario encendido mientras hay producción solar, por ejemplo un ayudante de umbral sobre la potencia FV. Sin producción la gestión de excedentes no aplica: SolarSplit no enciende nada por excedente, deja en paz las cargas que no encendió él (peticiones bajo demanda, cargas encendidas a mano o por automatizaciones) y devuelve su máximo a las regulables; solo apaga las cargas que encendió él por excedente cuando este se acaba, y el llenado con red sigue su plan. Desconocida o no disponible: sin producción.",
           "solar_threshold": "Sin entidad de producción solar decide el sensor de potencia FV: hay producción por encima de esta potencia, y no la hay por debajo de ella menos 50 W. Sin ninguno de los dos, la regla no se aplica.",
           "maintenance_entity": "Script, input boolean, sensor binario o interruptor encendido mientras se actualizan dispositivos (por ejemplo el script que actualiza todos los dispositivos ESPHome). Mientras está encendida, y durante el margen posterior, SolarSplit no aprende de las lecturas (consumo base y excedente por hora, potencia por circuito, saturación de las regulables). Sin ella, un dispositivo de una carga que pasa a no disponible y vuelve en menos de 15 minutos, o se reinicia, abre la misma ventana. Las decisiones de seguridad no cambian.",
-          "maintenance_margin": "Minutos que dura la ventana de mantenimiento después de que la entidad se apague, un dispositivo vuelva o se reinicie: los dispositivos se reinician tras actualizarse."
+          "maintenance_margin": "Minutos que dura la ventana de mantenimiento después de que la entidad se apague, un dispositivo vuelva o se reinicie: los dispositivos se reinician tras actualizarse.",
+          "cooperative_mode": "Desactivado por defecto. Cuando TankWise gestiona el mismo termo, las dos integraciones intercambian un saludo y un latido por el bus de Home Assistant (ver docs/coordination-protocol.md). En esta versión solo comprueban que la otra está y está sana: no cambia ninguna decisión."
         }
       }
     },
@@ -99,7 +101,8 @@
           "solar_entity": "Entidad de producción solar",
           "solar_threshold": "Umbral de producción solar",
           "maintenance_entity": "Entidad de mantenimiento",
-          "maintenance_margin": "Margen tras mantenimiento"
+          "maintenance_margin": "Margen tras mantenimiento",
+          "cooperative_mode": "Modo cooperativo con TankWise"
         },
         "data_description": {
           "export_sensor": "Potencia exportada a la red, en W. Junto con el de importación, en lugar de un sensor de red con signo.",
@@ -127,7 +130,8 @@
           "solar_entity": "Sensor binario encendido mientras hay producción solar, por ejemplo un ayudante de umbral sobre la potencia FV. Sin producción la gestión de excedentes no aplica: SolarSplit no enciende nada por excedente, deja en paz las cargas que no encendió él (peticiones bajo demanda, cargas encendidas a mano o por automatizaciones) y devuelve su máximo a las regulables; solo apaga las cargas que encendió él por excedente cuando este se acaba, y el llenado con red sigue su plan. Desconocida o no disponible: sin producción.",
           "solar_threshold": "Sin entidad de producción solar decide el sensor de potencia FV: hay producción por encima de esta potencia, y no la hay por debajo de ella menos 50 W. Sin ninguno de los dos, la regla no se aplica.",
           "maintenance_entity": "Script, input boolean, sensor binario o interruptor encendido mientras se actualizan dispositivos (por ejemplo el script que actualiza todos los dispositivos ESPHome). Mientras está encendida, y durante el margen posterior, SolarSplit no aprende de las lecturas (consumo base y excedente por hora, potencia por circuito, saturación de las regulables). Sin ella, un dispositivo de una carga que pasa a no disponible y vuelve en menos de 15 minutos, o se reinicia, abre la misma ventana. Las decisiones de seguridad no cambian.",
-          "maintenance_margin": "Minutos que dura la ventana de mantenimiento después de que la entidad se apague, un dispositivo vuelva o se reinicie: los dispositivos se reinician tras actualizarse."
+          "maintenance_margin": "Minutos que dura la ventana de mantenimiento después de que la entidad se apague, un dispositivo vuelva o se reinicie: los dispositivos se reinician tras actualizarse.",
+          "cooperative_mode": "Desactivado por defecto. Cuando TankWise gestiona el mismo termo, las dos integraciones intercambian un saludo y un latido por el bus de Home Assistant (ver docs/coordination-protocol.md). En esta versión solo comprueban que la otra está y está sana: no cambia ninguna decisión."
         }
       }
     },
@@ -516,6 +520,35 @@
           }
         }
       },
+      "coordination": {
+        "name": "Coordinación",
+        "state": {
+          "independent": "Independiente",
+          "proposed": "Propuesto",
+          "cooperative": "Cooperativo",
+          "degraded": "Degradado"
+        },
+        "state_attributes": {
+          "agreed_version": {
+            "name": "Versión acordada"
+          },
+          "last_heartbeat": {
+            "name": "Último latido"
+          },
+          "last_message": {
+            "name": "Último mensaje"
+          },
+          "peer": {
+            "name": "Otra integración"
+          },
+          "peer_cooperative": {
+            "name": "Modo cooperativo de la otra"
+          },
+          "cooperative_enabled": {
+            "name": "Modo cooperativo"
+          }
+        }
+      },
       "load_state": {
         "name": "Estado",
         "state": {
@@ -694,6 +727,16 @@
           }
         }
       }
+    }
+  },
+  "issues": {
+    "cooperative_available": {
+      "title": "Puedes activar el modo cooperativo con {peer}",
+      "description": "{peer} gestiona el mismo termo. Las dos pueden trabajar en modo cooperativo: SolarSplit reparte el excedente solar y {peer} asegura el agua caliente, sin pisarse.\n\nPara activarlo, abre **Ajustes → Dispositivos y servicios → SolarSplit → Configurar**, activa **Modo cooperativo con TankWise** y actívalo también en {peer}. Nada cambia hasta que lo hagas; este aviso desaparece al activarlo."
+    },
+    "coordination_incompatible": {
+      "title": "{peer} usa un protocolo de coordinación incompatible",
+      "description": "{peer} gestiona el mismo termo, pero las dos integraciones no tienen ninguna versión del protocolo de coordinación en común, así que cada una funciona por su cuenta. Actualiza las dos a su última versión; este aviso desaparece solo cuando acuerden una versión."
     }
   }
 }

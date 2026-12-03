@@ -33,6 +33,8 @@ CONF_SOLAR_ENTITY = "solar_entity"  # binary sensor: on while there is solar pro
 CONF_MAINTENANCE_ENTITY = "maintenance_entity"  # on while devices are updated (a script, a boolean)
 CONF_MAINTENANCE_MARGIN = "maintenance_margin"  # min of maintenance window after it goes off
 CONF_SOLAR_THRESHOLD = "solar_threshold"  # W of PV above which there is production, without that entity
+CONF_COOPERATIVE_MODE = "cooperative_mode"  # cooperative mode with TankWise (docs/coordination-protocol.md)
+PEER_DOMAIN = "tankwise"  # the other integration of the coordination protocol
 
 GRID_SIGN_EXPORT_NEGATIVE = "export_negative"  # negative = export, positive = import
 GRID_SIGN_EXPORT_POSITIVE = "export_positive"
@@ -40,6 +42,7 @@ GRID_SIGNS = [GRID_SIGN_EXPORT_NEGATIVE, GRID_SIGN_EXPORT_POSITIVE]
 
 DEFAULT_GRID_SIGN = GRID_SIGN_EXPORT_NEGATIVE
 DEFAULT_SHADOW_MODE = True  # decide and publish, but never switch a load
+DEFAULT_COOPERATIVE_MODE = False  # the user enables it; never enabled by itself
 DEFAULT_CYCLE_INTERVAL = 5  # s, control loop period
 DEFAULT_SAFETY_MARGIN = 100  # W, never hand out the last watts
 DEFAULT_SMOOTHING_WINDOW = 30  # s, moving average of the measurements
