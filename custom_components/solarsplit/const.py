@@ -98,6 +98,7 @@ CONF_OUTPUT_ENTITY = "output_entity"  # % of its output in use: at the top, it c
 SECTION_CONTROL = "control"
 CONF_ON_DEMAND = "on_demand"  # eligible only while someone else has switched it on
 CONF_AUTO_MANAGE = "auto_manage"  # Manage switches itself back on
+CONF_REQUEST_FIRST = "request_first"  # on demand: while requested, ahead of an urgent load on a tie
 CONF_MANAGE_AT = "manage_at"  # local time at which Manage switches back on
 CONF_SEASONS = "seasons"  # options of the season entity; empty = all year
 CONF_URGENCY_ENTITY = "urgency_entity"  # while on, the load uses its urgency priority

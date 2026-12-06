@@ -33,6 +33,7 @@ from custom_components.solarsplit.const import (
     CONF_ON_DEMAND,
     CONF_POWER_SENSOR,
     CONF_PRIORITY,
+    CONF_REQUEST_FIRST,
     CONF_RESPECT_MANUAL,
     CONF_SAFETY_MARGIN,
     CONF_SEASON_ENTITY,
@@ -334,13 +335,16 @@ async def test_editing_a_regulable_load_keeps_its_section(hass: HomeAssistant) -
 
 async def test_load_with_manual_control_options(hass: HomeAssistant) -> None:
     entry = await _setup_entry(hass)
-    control = {CONF_ON_DEMAND: True, CONF_AUTO_MANAGE: True, CONF_MANAGE_AT: "03:30:00"}
+    control = {
+        CONF_ON_DEMAND: True, CONF_REQUEST_FIRST: True, CONF_AUTO_MANAGE: True, CONF_MANAGE_AT: "03:30:00",
+    }
     result = await _add_load(hass, entry, {**LOAD, SECTION_CONTROL: control})
     assert result["type"] is FlowResultType.CREATE_ENTRY
     (subentry,) = entry.subentries.values()
     assert SECTION_CONTROL not in subentry.data  # stored flat
     settings = load_settings(subentry)
     assert settings[CONF_ON_DEMAND] is True
+    assert settings[CONF_REQUEST_FIRST] is True
     assert settings[CONF_AUTO_MANAGE] is True
     assert settings[CONF_MANAGE_AT] == "03:30:00"
     assert settings[CONF_SEASONS] == []

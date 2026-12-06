@@ -194,6 +194,7 @@
               "description": "Bajo demanda, vuelta automática a la gestión, temporadas en que se usa la carga y urgencia.",
               "data": {
                 "on_demand": "Solo bajo demanda",
+                "request_first": "Antes que las urgentes mientras se pide",
                 "auto_manage": "Volver a gestionar automáticamente",
                 "manage_at": "Volver a gestionar a las",
                 "seasons": "Temporadas",
@@ -202,11 +203,12 @@
               },
               "data_description": {
                 "on_demand": "La carga solo se usa mientras alguien la pide: encenderla desde fuera (una persona, una automatización, un mando) abre una petición, y apagarla desde fuera la cierra. Durante la petición SolarSplit la apaga si falta excedente y la vuelve a encender cuando vuelve; un climatizador recupera el modo, la temperatura y el ventilador que se pusieron. SolarSplit nunca la enciende sin petición. Sustituye a Respetar cambios manuales.",
+                "request_first": "Solo bajo demanda. Mientras alguien la tiene encendida, va por delante de una carga urgente con la misma prioridad (por defecto, en el empate gana la urgente). Por ejemplo, un aire acondicionado que debe tener el sol cuando alguien lo enciende, aunque el termo esté urgente.",
                 "auto_manage": "Cuando se apaga Gestionar, se vuelve a encender solo cuando la carga se apaga, o a la hora de abajo.",
                 "manage_at": "Hora local a la que Gestionar se vuelve a encender.",
                 "seasons": "La carga solo se usa en estas temporadas de la entidad de temporada (ajustes globales). Vacío: todo el año. Fuera de temporada no se usa, y SolarSplit la apaga si la encendió él.",
                 "urgency_entity": "Sensor binario, input boolean o interruptor. Mientras está encendida, la carga usa la prioridad de urgencia en lugar de la normal o la de hasta el mínimo: por ejemplo un termo que pasa primero cuando su plan está en riesgo. Desconocida: sin urgencia.",
-                "urgency_priority": "Prioridad mientras la entidad de urgencia está encendida (1 = primero). Con empate, va primero la carga urgente."
+                "urgency_priority": "Prioridad mientras la entidad de urgencia está encendida (1 = primero). En un empate va primero la carga urgente, salvo que la otra sea una carga bajo demanda con Antes que las urgentes y con la petición activa."
               }
             },
             "regulable": {
@@ -313,6 +315,7 @@
               "description": "Bajo demanda, vuelta automática a la gestión, temporadas en que se usa la carga y urgencia.",
               "data": {
                 "on_demand": "Solo bajo demanda",
+                "request_first": "Antes que las urgentes mientras se pide",
                 "auto_manage": "Volver a gestionar automáticamente",
                 "manage_at": "Volver a gestionar a las",
                 "seasons": "Temporadas",
@@ -321,11 +324,12 @@
               },
               "data_description": {
                 "on_demand": "La carga solo se usa mientras alguien la pide: encenderla desde fuera (una persona, una automatización, un mando) abre una petición, y apagarla desde fuera la cierra. Durante la petición SolarSplit la apaga si falta excedente y la vuelve a encender cuando vuelve; un climatizador recupera el modo, la temperatura y el ventilador que se pusieron. SolarSplit nunca la enciende sin petición. Sustituye a Respetar cambios manuales.",
+                "request_first": "Solo bajo demanda. Mientras alguien la tiene encendida, va por delante de una carga urgente con la misma prioridad (por defecto, en el empate gana la urgente). Por ejemplo, un aire acondicionado que debe tener el sol cuando alguien lo enciende, aunque el termo esté urgente.",
                 "auto_manage": "Cuando se apaga Gestionar, se vuelve a encender solo cuando la carga se apaga, o a la hora de abajo.",
                 "manage_at": "Hora local a la que Gestionar se vuelve a encender.",
                 "seasons": "La carga solo se usa en estas temporadas de la entidad de temporada (ajustes globales). Vacío: todo el año. Fuera de temporada no se usa, y SolarSplit la apaga si la encendió él.",
                 "urgency_entity": "Sensor binario, input boolean o interruptor. Mientras está encendida, la carga usa la prioridad de urgencia en lugar de la normal o la de hasta el mínimo: por ejemplo un termo que pasa primero cuando su plan está en riesgo. Desconocida: sin urgencia.",
-                "urgency_priority": "Prioridad mientras la entidad de urgencia está encendida (1 = primero). Con empate, va primero la carga urgente."
+                "urgency_priority": "Prioridad mientras la entidad de urgencia está encendida (1 = primero). En un empate va primero la carga urgente, salvo que la otra sea una carga bajo demanda con Antes que las urgentes y con la petición activa."
               }
             },
             "regulable": {
@@ -546,6 +550,9 @@
           },
           "cooperative_enabled": {
             "name": "Modo cooperativo"
+          },
+          "data_received": {
+            "name": "Datos recibidos"
           }
         }
       },

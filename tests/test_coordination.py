@@ -1,4 +1,4 @@
-"""Coordination with TankWise (phase 2 of docs/coordination-protocol.md).
+"""Coordination with TankWise (phases 2 and 3 of docs/coordination-protocol.md).
 
 TankWise is simulated: a loaded config entry of its domain and a peer that only talks
 through the `energy_coordination` events, as the real one does.
@@ -47,9 +47,10 @@ class FakeTankWise:
 
     def __init__(
         self, hass: HomeAssistant, *, cooperative: bool = True, versions: tuple[int, ...] = (1,),
-        entities: tuple[str, ...] = (MANUAL, MODE), entry_id: str = PEER_ID,
+        entities: tuple[str, ...] = (MANUAL, MODE), entry_id: str = PEER_ID, capabilities: tuple[str, ...] = (),
     ) -> None:
         self.hass = hass
+        self.capabilities = capabilities
         self.entry_id = entry_id
         self.cooperative = cooperative
         self.versions = versions
@@ -76,7 +77,7 @@ class FakeTankWise:
 
     def hello(self, reply: bool = False, to: str | None = None) -> None:
         self._fire("hello", {
-            "versions": list(self.versions), "capabilities": [], "cooperative": self.cooperative,
+            "versions": list(self.versions), "capabilities": list(self.capabilities), "cooperative": self.cooperative,
             "regulator_entities": list(self.entities), "reply": reply,
         }, to)
 
@@ -86,6 +87,9 @@ class FakeTankWise:
 
     def bye(self) -> None:
         self._fire("bye", {})
+
+    def data(self, kind: str, payload: dict[str, Any]) -> None:
+        self._fire(kind, payload)
 
     def sent(self, kind: str) -> list[dict[str, Any]]:
         return [message for message in self.received if message["type"] == kind]
@@ -328,3 +332,142 @@ async def test_a_second_tankwise_on_another_heater_does_not_break_the_session(
     assert _coordination(hass, entry) == "cooperative"
     assert all(beat["to"] == PEER_ID for beat in peer.sent("heartbeat"))
     assert other.sent("heartbeat") == []
+
+
+# ----------------------------------------------------------------------
+# Phase 3: data messages
+# ----------------------------------------------------------------------
+
+SOLARSPLIT_DATA = ("solar_allocation", "surplus_forecast", "solar_state", "power_margin")
+ALL_DATA = (*SOLARSPLIT_DATA, "heater_need", "capacity_now", "urgency", "solar_value", "grid_heating_plan")
+URGENT = "binary_sensor.tankwise_plan_at_risk"
+
+
+def _view(entry: MockConfigEntry, entity: str):
+    coordinator = entry.runtime_data
+    load_id = next(load.id for load in coordinator.loads if load.entity_id == entity)
+    return coordinator.data.loads[load_id], load_id
+
+
+async def test_hello_announces_the_data_messages(hass: HomeAssistant) -> None:
+    """SolarSplit implements every data message of version 1."""
+    peer = FakeTankWise(hass)
+    await _setup_heater(hass, **{CONF_COOPERATIVE_MODE: True})
+    (hello,) = peer.sent("hello")
+    assert sorted(hello["payload"]["capabilities"]) == sorted(ALL_DATA)
+
+
+async def test_no_data_to_a_peer_that_did_not_announce_it(hass: HomeAssistant) -> None:
+    """A TankWise of phase 2 announces nothing: SolarSplit sends it no data."""
+    peer = FakeTankWise(hass)
+    entry, _ = await _setup_heater(hass, **{CONF_COOPERATIVE_MODE: True})
+    await _cycle(hass, entry, export=500)
+    assert _coordination(hass, entry) == "cooperative"
+    assert not any(peer.sent(kind) for kind in SOLARSPLIT_DATA)
+
+
+async def test_data_messages_sent_in_cooperative_mode(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    """Solar state, power margin, the heater's allocation and the surplus forecast."""
+    peer = FakeTankWise(hass, capabilities=ALL_DATA)
+    entry, _ = await _setup_heater(hass, **{CONF_COOPERATIVE_MODE: True})
+    await _cycle(hass, entry, export=500)
+    for kind in SOLARSPLIT_DATA:
+        (message,) = peer.sent(kind)
+        assert message["to"] == PEER_ID and message["protocol"] == 1
+    state = peer.sent("solar_state")[0]["payload"]
+    assert state == {"production": True, "mode": "normal", "shadow": False}
+    margin = peer.sent("power_margin")[0]["payload"]
+    assert set(margin) == {"margin_w", "grid_fill_w"}
+    allocation = peer.sent("solar_allocation")[0]["payload"]
+    assert allocation["now_w"] == 1200
+    assert allocation["priority"] == 2  # behind the pool
+    forecast = peer.sent("surplus_forecast")[0]["payload"]
+    assert set(forecast) == {"hours", "reserved_if_not_urgent"}
+    assert 24 < len(forecast["hours"]) <= 48
+    assert all(set(hour) == {"expected_w", "reserved_w"} for hour in forecast["hours"].values())
+
+    # A minute later the allocation goes with the heartbeat, and today's energy has grown.
+    freezer.tick(timedelta(seconds=61))
+    peer.heartbeat()
+    await _cycle(hass, entry, export=500)
+    allocations = peer.sent("solar_allocation")
+    assert len(allocations) == 2
+    assert allocations[1]["payload"]["today_kwh"] > 0
+
+
+async def test_no_data_when_proposed(hass: HomeAssistant) -> None:
+    """Cooperative mode off here: nothing is sent and TankWise's data is not used."""
+    peer = FakeTankWise(hass, capabilities=ALL_DATA)
+    entry, _ = await _setup_heater(hass)
+    peer.data("urgency", {"level": "critical", "reason": "demand", "until": None})
+    await _cycle(hass, entry, export=500)
+    assert _coordination(hass, entry) == "proposed"
+    assert not any(peer.sent(kind) for kind in SOLARSPLIT_DATA)
+    view, _ = _view(entry, HEATER)
+    assert view.effective_priority == 2
+
+
+async def test_critical_urgency_replaces_the_urgency_entity(hass: HomeAssistant) -> None:
+    """Cooperative: TankWise's urgency message rules; degraded: the entity again."""
+    hass.states.async_set(URGENT, "on")
+    peer = FakeTankWise(hass, capabilities=ALL_DATA)
+    entry, _ = await _setup_heater(
+        hass, loads=[_load("Pool", POOL, 750, 1), _heater(urgency_entity=URGENT, urgency_priority=1)],
+        **{CONF_COOPERATIVE_MODE: True},
+    )
+    # No message yet: the entity stands in.
+    await _cycle(hass, entry, export=500)
+    assert _view(entry, HEATER)[0].effective_priority == 1
+
+    peer.data("urgency", {"level": "none", "reason": None, "until": None})
+    await _cycle(hass, entry, export=500)
+    assert _view(entry, HEATER)[0].effective_priority == 2
+    assert entry.runtime_data.reserve_urgent is False
+
+    peer.data("urgency", {"level": "critical", "reason": "demand", "until": None})
+    await _cycle(hass, entry, export=500)
+    assert _view(entry, HEATER)[0].effective_priority == 1
+    assert "urgency" in hass.states.get(_sensor(hass, entry)).attributes["data_received"]
+
+    # TankWise unloads: degraded, and the entity rules again.
+    hass.states.async_set(URGENT, "off")
+    peer.bye()
+    await hass.async_block_till_done()
+    assert _coordination(hass, entry) == "degraded"
+    await _cycle(hass, entry, export=500)
+    assert _view(entry, HEATER)[0].effective_priority == 2
+
+
+async def test_soon_is_not_urgency(hass: HomeAssistant) -> None:
+    """Only `critical` moves the heater ahead; `soon` keeps the normal order."""
+    peer = FakeTankWise(hass, capabilities=ALL_DATA)
+    entry, _ = await _setup_heater(hass, **{CONF_COOPERATIVE_MODE: True})
+    peer.data("urgency", {"level": "soon", "reason": "solar_needed", "until": None})
+    await _cycle(hass, entry, export=500)
+    assert _view(entry, HEATER)[0].effective_priority == 2
+
+
+async def test_full_tank_is_saturated_at_once(hass: HomeAssistant) -> None:
+    """TankWise says the tank is full: the loads behind the heater get the sun at once."""
+    peer = FakeTankWise(hass, capabilities=ALL_DATA)
+    entry, _ = await _setup_heater(
+        hass, power=0, loads=[_heater(1), _load("Pool", POOL, 750, 3)], **{CONF_COOPERATIVE_MODE: True},
+    )
+    await _cycle(hass, entry, export=1500)
+    assert not _view(entry, HEATER)[0].saturated  # without the message: wait and see
+
+    peer.data("capacity_now", {"max_w": 0, "wanted_w": 0})
+    await _cycle(hass, entry, export=1500)
+    view, _ = _view(entry, HEATER)
+    assert view.saturated
+    assert _load_state(hass, entry, "load_reason", POOL) == "fits"
+
+
+async def test_data_from_another_entry_is_ignored(hass: HomeAssistant) -> None:
+    """Data from an entry that is not the peer of the session counts for nothing."""
+    FakeTankWise(hass, capabilities=ALL_DATA)
+    other = FakeTankWise(hass, capabilities=ALL_DATA, entities=("select.other_mode",), entry_id="01KOTHER0000000000000000")
+    entry, _ = await _setup_heater(hass, **{CONF_COOPERATIVE_MODE: True})
+    other.data("urgency", {"level": "critical", "reason": "demand", "until": None})
+    await _cycle(hass, entry, export=500)
+    assert _view(entry, HEATER)[0].effective_priority == 2

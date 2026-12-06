@@ -569,6 +569,22 @@ def test_urgency_puts_the_heater_ahead_of_a_minimum_and_then_lets_go() -> None:
     assert d.reasons["water_heater"] is Reason.FULL_POWER and d.limits["water_heater"] == 1600
 
 
+def test_a_load_a_person_asked_for_goes_before_an_urgent_heater() -> None:
+    # An AC at 1 with Before urgent loads, switched on by someone, against the urgent
+    # heater at 1: the AC first.
+    requested = ac(priority=1, on_demand=True, request=True, request_first=True)
+    heater_ = water_heater(urgent=True)
+    d = decide(NOW, Measurements(1200, 0), [heater_, requested], CFG)
+    assert (d.action, d.load_id) == (Action.TURN_ON, "ac")
+    # Without the option the urgent heater keeps the tie, as before.
+    d2 = decide(NOW, Measurements(1200, 0), [heater_, replace(requested, request_first=False)], CFG)
+    assert d2.action is Action.NONE and d2.reasons["ac"] is Reason.NO_BUDGET
+    # Nobody asked for it: not eligible, and the heater has the sun.
+    d = decide(NOW, Measurements(1200, 0), [heater_, replace(requested, request=False)], CFG)
+    assert d.reasons["ac"] is Reason.WAITING_REQUEST
+    assert d.limits["water_heater"] == 1600
+
+
 def test_unsaturated_regulable_keeps_what_it_could_take() -> None:
     # Just started drawing less than offered: not saturated yet, the relay behind it waits.
     d = decide(NOW, Measurements(1200, 0), [water_heater(urgency_priority=None), ac()], CFG)

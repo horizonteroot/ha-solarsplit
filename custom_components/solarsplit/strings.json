@@ -194,6 +194,7 @@
               "description": "On demand, automatic return to management, seasons in which the load is used, and urgency.",
               "data": {
                 "on_demand": "Only on demand",
+                "request_first": "Before urgent loads while requested",
                 "auto_manage": "Manage again automatically",
                 "manage_at": "Manage again at",
                 "seasons": "Seasons",
@@ -202,11 +203,12 @@
               },
               "data_description": {
                 "on_demand": "The load is only used while someone asks for it: switching it on from anywhere else (a person, an automation, a remote) starts a request, and switching it off from anywhere else ends it. While the request lasts SolarSplit switches it off when the surplus runs out and back on when it returns; a climate gets back the mode, temperature and fan mode that were set. SolarSplit never switches it on without a request. Replaces Respect manual changes.",
+                "request_first": "On demand only. While someone has it switched on, it goes ahead of an urgent load with the same priority (by default the urgent load wins the tie). For example, an air conditioner that must have the sun when someone switches it on, even if the water heater is urgent.",
                 "auto_manage": "When Manage is switched off, it switches back on by itself when the load goes off, or at the time below.",
                 "manage_at": "Local time at which Manage switches back on.",
                 "seasons": "The load is only used in these seasons of the season entity (global settings). Empty: all year. Out of season it is not used, and SolarSplit switches it off if it switched it on.",
                 "urgency_entity": "Binary sensor, input boolean or switch. While it is on, the load uses the urgency priority instead of its normal one or the one until the minimum: for example a water heater that goes first when its plan is at risk. Unknown: not urgent.",
-                "urgency_priority": "Priority while the urgency entity is on (1 = first). On a tie, the urgent load goes first."
+                "urgency_priority": "Priority while the urgency entity is on (1 = first). On a tie, the urgent load goes first, unless the other one is an on-demand load with Before urgent loads whose request is active."
               }
             },
             "regulable": {
@@ -313,6 +315,7 @@
               "description": "On demand, automatic return to management, seasons in which the load is used, and urgency.",
               "data": {
                 "on_demand": "Only on demand",
+                "request_first": "Before urgent loads while requested",
                 "auto_manage": "Manage again automatically",
                 "manage_at": "Manage again at",
                 "seasons": "Seasons",
@@ -321,11 +324,12 @@
               },
               "data_description": {
                 "on_demand": "The load is only used while someone asks for it: switching it on from anywhere else (a person, an automation, a remote) starts a request, and switching it off from anywhere else ends it. While the request lasts SolarSplit switches it off when the surplus runs out and back on when it returns; a climate gets back the mode, temperature and fan mode that were set. SolarSplit never switches it on without a request. Replaces Respect manual changes.",
+                "request_first": "On demand only. While someone has it switched on, it goes ahead of an urgent load with the same priority (by default the urgent load wins the tie). For example, an air conditioner that must have the sun when someone switches it on, even if the water heater is urgent.",
                 "auto_manage": "When Manage is switched off, it switches back on by itself when the load goes off, or at the time below.",
                 "manage_at": "Local time at which Manage switches back on.",
                 "seasons": "The load is only used in these seasons of the season entity (global settings). Empty: all year. Out of season it is not used, and SolarSplit switches it off if it switched it on.",
                 "urgency_entity": "Binary sensor, input boolean or switch. While it is on, the load uses the urgency priority instead of its normal one or the one until the minimum: for example a water heater that goes first when its plan is at risk. Unknown: not urgent.",
-                "urgency_priority": "Priority while the urgency entity is on (1 = first). On a tie, the urgent load goes first."
+                "urgency_priority": "Priority while the urgency entity is on (1 = first). On a tie, the urgent load goes first, unless the other one is an on-demand load with Before urgent loads whose request is active."
               }
             },
             "regulable": {
@@ -546,6 +550,9 @@
           },
           "cooperative_enabled": {
             "name": "Cooperative mode"
+          },
+          "data_received": {
+            "name": "Data received"
           }
         }
       },

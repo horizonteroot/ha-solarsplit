@@ -12,7 +12,7 @@ switch on.
 | `engine.py` | One control cycle as a pure function: measurements and load states in, one decision out (at most one switch, plus the limits of regulable loads). No Home Assistant imports. |
 | `planner.py` | The hours a relay load with a minimum runs in before its deadline, and the surplus the plans reserve per hour. No Home Assistant imports. |
 | `coordinator.py` | Reads Home Assistant, builds the engine's inputs, keeps the memory that survives restarts, runs the plan and executes the decision. It never decides. |
-| `coordination.py` | The coordination with TankWise (phase 2 of [the protocol](coordination-protocol.md)): detection, hello, heartbeat, bye and the mode states. It only talks through events on the bus; the same module is kept in TankWise. |
+| `coordination.py` | The coordination with TankWise (phases 2 and 3 of [the protocol](coordination-protocol.md)): detection, hello, heartbeat, bye, the mode states and the data messages. It only talks through events on the bus; the same module is kept in TankWise. |
 | `sensor.py`, `switch.py`, `number.py`, `binary_sensor.py` | Entities that show the last cycle. |
 
 ## The budget
@@ -55,7 +55,8 @@ A load's place in the walk is, in this order:
 
 1. its **urgency priority**, while its urgency entity is on (for the water heater,
    `binary_sensor.tankwise_plan_at_risk`): it then goes first even if another load has not
-   met its minimum; on a tie, the urgent load goes first;
+   met its minimum; on a tie, an on-demand load with *Before urgent loads* whose request is
+   active (somebody switched it on) goes first, then the urgent load;
 2. its **priority until the minimum**, while its minimum is missing before the deadline,
    in any hour with surplus for it, planned or not: using the sun now always means less
    grid later;
@@ -132,13 +133,13 @@ Reading `hours` instead would make the urgency switch itself off.
 ## Coordination with TankWise
 
 The contract between the two integrations is [docs/coordination-protocol.md](coordination-protocol.md),
-kept byte for byte in both repositories. In this version (phase 2) SolarSplit implements:
+kept byte for byte in both repositories. In this version (phases 2 and 3) SolarSplit implements:
 
 - **Detection**: a loaded TankWise entry, and the same water heater: the regulator entities SolarSplit
   announces (the limit, mode and output entities of every regulable load) share an entity with
   TankWise's, or belong to the same device.
 - **Hello** at the end of the entry's setup when TankWise is loaded (and in answer to its hello), with
-  the protocol versions (1), the capabilities (none yet), the *Cooperative mode* option and those
+  the protocol versions (1), the capabilities (the nine data messages), the *Cooperative mode* option and those
   entities. The highest version both understand is used; none in common: independent and a repair
   issue.
 - **Heartbeat** every 60 s while there is a session, with the option and whether a maintenance
@@ -148,8 +149,21 @@ kept byte for byte in both repositories. In this version (phase 2) SolarSplit im
 - **States**: `independent`, `proposed` (both there, the option off on a side: a repair notice on the
   side where it is off), `cooperative` and `degraded`, shown by the *Coordination* diagnostic sensor.
 
-The coordinator creates the session with the settings and starts it after the platforms; the engine,
-the planner and the reserve never read it, so no allocation or planning decision changes in any
-state. The ownership of the regulator (only TankWise writes to it in cooperative mode, and SolarSplit
-gives the limit its maximum back in automatic mode when TankWise is lost) and the data messages that
-replace the *Reserved surplus* sensor come in the next phases.
+- **Data messages** (phase 3), only in a cooperative session and only those TankWise announced, at
+  the end of every cycle: `solar_state` (on change, at least every 15 min), `power_margin` (every
+  60 s, or on a change of more than 200 W), `solar_allocation` (only with solar production: the
+  heater's draw while SolarSplit controls it, the kWh it took today, kept in its memory, and its place
+  in the walk; every 60 s, or on a change of 50 W) and `surplus_forecast` (the expected surplus of
+  every hour until the end of tomorrow, as the plan computes it, with the reserve and the reserve if
+  the heater were not urgent; every hour, or on a change of 100 W in any hour).
+
+The coordinator creates the session with the settings and starts it after the platforms. Every
+cycle it works out the heater's loads (`heater_ids`: the regulable loads whose regulator entities, or
+their devices, TankWise announced; empty outside `cooperative`). For them, TankWise's `urgency`
+replaces the urgency entity (`critical`: urgent, with the load's urgency priority) and
+`capacity_now` with `max_w` 0 marks the load saturated at once (its `saturated_since` goes back by
+the saturation time; the engine still needs to see the export while it draws below its limit). The
+engine and the planner do not know where the urgency came from; the reserve follows it as before.
+Outside `cooperative` the coordination hands out no data, so every decision is the independent one.
+The ownership of the regulator (only TankWise writes to it in cooperative mode, and SolarSplit gives
+the limit its maximum back in automatic mode when TankWise is lost) comes in phase 4.

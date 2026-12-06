@@ -100,7 +100,9 @@ SolarSplit works on its own. When TankWise is installed too and manages the same
 - Cooperative mode is **off by default** (*Configure → Cooperative mode with TankWise*). When TankWise is found on the same water heater, a repair notice says it can be enabled; SolarSplit never enables it by itself. It must be enabled in both integrations.
 - They talk through `energy_coordination` events on the Home Assistant bus: a hello with the protocol version, and a heartbeat every 60 s. Without a heartbeat for 5 minutes the mode is `degraded` and SolarSplit goes on alone; when TankWise comes back (a reload, a restart) they greet each other again and the mode is restored without any action.
 - No version of the protocol in common: each one works on its own and a repair issue asks to update them.
-- In this version cooperative mode only knows whether TankWise is there and healthy (the **Coordination** diagnostic sensor): no allocation or planning decision changes. The *Reserved surplus* sensor and the urgency entity keep working as described above.
+- In a cooperative session the two exchange data messages: SolarSplit sends the solar state, the power margin, the sun allocated to the water heater and the expected and reserved surplus per hour (TankWise plans with this reserve instead of reading the *Reserved surplus* sensor); TankWise sends the heater's need, its capacity now, its urgency, the value of the sun per hour and its planned grid heating.
+- SolarSplit then takes the water heater's urgency from TankWise (`critical` gives it its urgency priority, as the urgency entity does alone), and when TankWise says the tank is full the loads behind the heater get the surplus at once, without waiting the saturation time. SolarSplit still writes the heater's limit, as in independent mode.
+- Outside a cooperative session (TankWise not installed, cooperative mode off, or `degraded`) none of this is used: the urgency entity and the *Reserved surplus* sensor work as described above. The **Coordination** diagnostic sensor shows the state and, in `data_received`, when each message last arrived.
 
 Planned: zero-injection mode (probing loads when the inverter limits export), hourly net balance mode and `force_on` / `force_off` / `recalculate` services.
 
@@ -117,7 +119,7 @@ The **SolarSplit** device:
 | Mode (sensor) | `normal`, `zero_injection`, `paused` or `no_solar` (no solar production). |
 | Last decision (sensor) | `none`, `turn_on` or `turn_off`; attributes `load`, `reason`, `budget`, `shadow` (true if it was only simulated) and `maintenance`. |
 | Maintenance in progress (binary sensor) | On during a [maintenance window](#maintenance-window); attributes `source`, `until` and `devices`. |
-| Coordination (diagnostic sensor) | `independent`, `proposed`, `cooperative` or `degraded`; attributes `agreed_version`, `last_heartbeat`, `last_message`, `peer`, `peer_cooperative` and `cooperative_enabled`. See [Cooperative mode with TankWise](#cooperative-mode-with-tankwise). |
+| Coordination (diagnostic sensor) | `independent`, `proposed`, `cooperative` or `degraded`; attributes `agreed_version`, `last_heartbeat`, `last_message`, `peer`, `peer_cooperative`, `cooperative_enabled` and `data_received`. See [Cooperative mode with TankWise](#cooperative-mode-with-tankwise). |
 
 One device per load:
 
@@ -298,6 +300,7 @@ The **Manual control, season and urgency** section of the form (collapsed unless
 | Setting | Default | Description |
 | --- | --- | --- |
 | Only on demand | off | The load is only used while someone asks for it (see below). Replaces *Respect manual changes*. Relay loads only. |
+| Before urgent loads while requested | off | On-demand loads only. While its request lasts, it goes ahead of an urgent load with the same priority (without it, the urgent load wins the tie). |
 | Manage again automatically | off | When **Manage** is switched off, it switches back on by itself when the load goes off, or at the time below, whichever comes first. |
 | Manage again at | 00:00 | Local time at which Manage switches back on. |
 | Seasons | all year | Options of the season entity in which the load is used. Shown only when a season entity is set; empty: all year. |

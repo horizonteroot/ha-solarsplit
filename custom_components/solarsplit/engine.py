@@ -166,6 +166,9 @@ class LoadState:
     # and nobody else has switched it off since).
     on_demand: bool = False
     request: bool = False
+    # While its request lasts, it goes ahead of an urgent load with the same priority
+    # (somebody switched it on: a person wants it now).
+    request_first: bool = False
     # Objective: minimum hours before a deadline. `min_pending` while it is not met and
     # the deadline has not passed; `min_priority` replaces the priority meanwhile, in any
     # hour with surplus for it (using the sun always means less grid later). The plan only
@@ -211,10 +214,20 @@ class LoadState:
         return self.effective_priority
 
     @property
-    def order(self) -> tuple[int, bool, int, str]:
-        """Place in the priority walk. On a tie, an urgent load goes first."""
+    def asked(self) -> bool:
+        """An on-demand load somebody switched on that goes ahead of urgent loads on a tie."""
+        return self.request_first and self.on_demand and self.request
+
+    @property
+    def order(self) -> tuple[int, bool, bool, int, str]:
+        """Place in the priority walk.
+
+        On a tie, an on-demand load with *Before urgent loads* whose request is active goes
+        first, then an urgent one, then the lower normal priority.
+        """
         return (
-            self.effective_priority, not (self.urgent and self.urgency_priority is not None), self.priority, self.id,
+            self.effective_priority, not self.asked, not (self.urgent and self.urgency_priority is not None),
+            self.priority, self.id,
         )
 
     @property
@@ -377,7 +390,7 @@ def decide(
     # load draws, so they switch on all the same, and the device gives way within seconds.
     claimed = False
 
-    def order(load: LoadState) -> tuple[int, bool, int, str]:
+    def order(load: LoadState) -> tuple[int, bool, bool, int, str]:
         return load.order
 
     saturated_since: dict[str, float] = {}

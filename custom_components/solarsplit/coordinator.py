@@ -72,6 +72,7 @@ from .const import (
     CONF_POWER_SENSOR,
     CONF_PRIORITY,
     CONF_PV_SENSOR,
+    CONF_REQUEST_FIRST,
     CONF_RESPECT_GLOBAL,
     CONF_RESPECT_MANUAL,
     CONF_SAFETY_MARGIN,
@@ -98,7 +99,17 @@ from .const import (
     PEER_DOMAIN,
     SOLAR_HYSTERESIS,
 )
-from .coordination import Coordination
+from .coordination import (
+    DATA_CAPABILITIES,
+    MESSAGE_CAPACITY_NOW,
+    MESSAGE_POWER_MARGIN,
+    MESSAGE_SOLAR_ALLOCATION,
+    MESSAGE_SOLAR_STATE,
+    MESSAGE_SURPLUS_FORECAST,
+    MESSAGE_URGENCY,
+    URGENCY_CRITICAL,
+    Coordination,
+)
 from .engine import (
     Action,
     Decision,
@@ -144,6 +155,14 @@ SAVE_DELAY = 10  # s, batch memory writes
 MARKS_MAX_GAP = 120  # s, delay marks older than this gap are dropped on restore
 FORECAST_REFRESH = 300  # s between two reads of the solar forecast
 FORECAST_WAIT = 900  # s after the start without grid fill while the forecast has not arrived
+# Coordination data messages (docs/coordination-protocol.md): how often each one goes
+# out at least, and the changes that send it earlier (at most once a minute).
+SEND_EVERY_HEARTBEAT = timedelta(seconds=60)
+SEND_EVERY_QUARTER = timedelta(minutes=15)
+SEND_EVERY_HOUR = timedelta(hours=1)
+ALLOCATION_CHANGE = 50  # W
+FORECAST_CHANGE = 100  # W in any hour
+MARGIN_CHANGE = 200  # W
 
 MODE_NORMAL = "normal"
 MODE_ZERO_INJECTION = "zero_injection"
@@ -270,6 +289,7 @@ class LoadConfig:
     target_hours: float = 0  # h, fixed target when there is no target entity; 0 = none
     on_demand: bool = False  # eligible only while a request is active (replaces respect_manual)
     auto_manage: bool = False  # Manage switches back on when the load goes off, or at manage_at
+    request_first: bool = False  # on demand: while requested, ahead of an urgent load on a tie
     manage_at: str = "00:00:00"  # local time
     seasons: tuple[str, ...] = ()  # options of the season entity; empty = all year
     circuit_sensor: str | None = None  # power of its circuit: its power is learned from the jumps
@@ -321,6 +341,7 @@ class LoadConfig:
             # A regulable load is never switched: requests make no sense for it.
             on_demand=bool(s[CONF_ON_DEMAND]) and s[CONF_LOAD_TYPE] != LOAD_TYPE_REGULABLE,
             auto_manage=bool(s[CONF_AUTO_MANAGE]),
+            request_first=bool(s[CONF_REQUEST_FIRST]) and bool(s[CONF_ON_DEMAND]),
             manage_at=s[CONF_MANAGE_AT] or "00:00:00",
             seasons=tuple(s[CONF_SEASONS] or ()),
             circuit_sensor=s[CONF_CIRCUIT_SENSOR],
@@ -380,6 +401,7 @@ class LoadMemory:
     learned: list[float] = field(default_factory=list)  # W, last jumps of its circuit when it switched
     learned_at: float | None = None  # time of the change of the last valid measurement
     saturated_since: float | None = None  # regulable: since when it cannot take more
+    solar_today: float = 0  # kWh of surplus it took today (regulable: told to TankWise)
 
     def new_day(self, today: str, day_start: float | None = None, midnight: float | None = None) -> None:
         """Reset the day's counters when the local date, or the objective's day, changes.
@@ -388,7 +410,7 @@ class LoadMemory:
         day that starts at midnight takes today's hours so far.
         """
         if self.today != today:
-            self.today, self.on_today = today, 0.0
+            self.today, self.on_today, self.solar_today = today, 0.0, 0.0
         if day_start is not None and self.day_start != day_start:
             first = self.day_start is None and day_start == midnight
             self.day_start, self.day_on = day_start, self.on_today if first else 0.0
@@ -567,13 +589,18 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         # The same as if it were not urgent: what TankWise counts on while it
         # does not ask for priority, so its request does not undo itself.
         self.reserve_if_not_urgent: dict[float, Reserve] = {}
-        # Coordination with TankWise: only whether it is there and healthy, no decision changes.
+        # Coordination with TankWise: the session, and the data messages. In a cooperative
+        # session TankWise's urgency replaces the heater's urgency entity, and a full tank
+        # lets the loads behind the heater have the sun at once.
         self.coordination = Coordination(
             hass, domain=DOMAIN, peer_domain=PEER_DOMAIN, entry_id=entry.entry_id,
             cooperative=bool(self.settings[CONF_COOPERATIVE_MODE]),
             regulator_entities=self._regulator_entities,
             maintenance=lambda: self.window is not None,
+            capabilities=DATA_CAPABILITIES,
         )
+        self.heater_ids: set[str] = set()  # regulable loads on TankWise's heater, in this cycle
+        self._last_cycle: float | None = None  # time of the previous cycle
 
     def _regulator_entities(self) -> list[str]:
         """Entities of the regulable loads' regulators, announced to TankWise to tell the same heater."""
@@ -582,6 +609,50 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             for load in self.loads if load.regulable
             for entity in (load.limit_entity, load.mode_entity, load.output_entity) if entity
         ]
+
+    def _peer_heater_ids(self) -> set[str]:
+        """Regulable loads on the water heater TankWise manages; empty outside a cooperative session.
+
+        A load is on it when one of its regulator entities is one TankWise announced, or
+        belongs to the same device. If TankWise names the same heater but no load matches
+        that way (it announced other entities of it), the first regulable load is taken.
+        """
+        peer = self.coordination.peer
+        if self.coordination.state != "cooperative" or peer is None:
+            return set()
+        theirs = set(peer.regulator_entities)
+        registry = er.async_get(self.hass)
+
+        def device(entity_id: str) -> str | None:
+            entry = registry.async_get(entity_id)
+            return None if entry is None else entry.device_id
+
+        their_devices = {d for d in map(device, theirs) if d}
+        regulable = [load for load in self.loads if load.regulable]
+        found = set()
+        for load in regulable:
+            ours = {e for e in (load.limit_entity, load.mode_entity, load.output_entity) if e}
+            if ours & theirs or {d for d in map(device, ours) if d} & their_devices:
+                found.add(load.id)
+        if not found and regulable:
+            found.add(min(regulable, key=lambda load: (load.priority, load.id)).id)
+        return found
+
+    def _peer_urgency(self) -> str | None:
+        """TankWise's urgency level in a cooperative session; None: not known (the entity rules)."""
+        message = self.coordination.received(MESSAGE_URGENCY)
+        level = None if message is None else message.get("level")
+        return level if isinstance(level, str) else None
+
+    def _peer_full(self) -> bool:
+        """TankWise says the heater can take nothing now (thermostat cut, tank full)."""
+        message = self.coordination.received(MESSAGE_CAPACITY_NOW)
+        if message is None:
+            return False
+        try:
+            return float(message.get("max_w")) <= 0
+        except (TypeError, ValueError):
+            return False
 
     @property
     def grid_cap(self) -> float | None:
@@ -921,6 +992,17 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             available = is_on is not None and variable is not None and not (
                 variable and load.power_sensor is not None and actual_w is None
             )
+        # Unknown urgency is not urgency: the normal order is the safe one.
+        urgent = load.urgency_entity is not None and entity_is_on(self._state(load.urgency_entity)) is True
+        urgency_priority = load.urgency_priority if load.urgency_entity else None
+        saturated_since = memory.saturated_since
+        if load.id in self.heater_ids:
+            # Cooperative: TankWise's own urgency replaces the urgency entity, and a full
+            # tank is saturated now, without waiting to see it in the surplus.
+            if (level := self._peer_urgency()) is not None:
+                urgent, urgency_priority = level == URGENCY_CRITICAL, load.urgency_priority
+            if self._peer_full():
+                saturated_since = min(saturated_since or now, now - self.engine_config.saturation_time)
         return LoadState(
             id=load.id,
             priority=load.priority,
@@ -950,13 +1032,13 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             in_season=self._in_season(load, season),
             on_demand=load.on_demand,
             request=memory.request,
+            request_first=load.request_first,
             solar=self.solar,
             min_pending=objective.open(now),
             min_priority=load.min_priority or None,
-            # Unknown urgency is not urgency: the normal order is the safe one.
-            urgent=load.urgency_entity is not None and entity_is_on(self._state(load.urgency_entity)) is True,
-            urgency_priority=load.urgency_priority if load.urgency_entity else None,
-            saturated_since=memory.saturated_since,
+            urgent=urgent,
+            urgency_priority=urgency_priority,
+            saturated_since=saturated_since,
         )
 
     async def _async_update_forecast(self, now: float) -> None:
@@ -1098,6 +1180,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             mode = MODE_NO_SOLAR
 
         self.window = self._update_maintenance(now)
+        self.heater_ids = self._peer_heater_ids()
         self._read_circuits(now)
         season = self._season()
         states = [self._load_state(load, global_on, now, season) for load in self.loads]
@@ -1128,6 +1211,11 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             memory.saturated_since = None if self.window else decision.saturated_since.get(load.id)
             if load.id in decision.target_reached:
                 memory.target_done = self.objectives[load.id].key
+        elapsed = 0.0 if self._last_cycle is None else min(max(now - self._last_cycle, 0.0), 120.0)
+        self._last_cycle = now
+        for state in states:
+            if state.regulator is not None and state.controlled and self.solar:
+                self.memory[state.id].solar_today += state.consumption * elapsed / 3_600_000
         if meas is not None and self.window is None:
             # What managed loads could use, even the power of grid fill: the hour's surplus.
             used = sum(state.consumption for state in states if state.controlled or state.filling)
@@ -1143,6 +1231,10 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         if decision.action is not Action.NONE and not self.shadow:
             await self._async_execute(decision, now)
         self.save_memory()
+        try:
+            self._publish_coordination(now, mode, meas, states)
+        except Exception:  # never let the messages stop the control loop
+            _LOGGER.exception("Could not publish the coordination data")
 
         return CycleResult(
             time=now, mode=mode, shadow=self.shadow,
@@ -1158,6 +1250,74 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
                 for s in states
             },
         )
+
+    # ------------------------------------------------------------------
+    # Coordination data messages (docs/coordination-protocol.md, phase 3)
+    # ------------------------------------------------------------------
+
+    def _publish_coordination(
+        self, now: float, mode: str, meas: Measurements | None, states: list[LoadState]
+    ) -> None:
+        """Send TankWise SolarSplit's data messages (only in a cooperative session)."""
+        coordination = self.coordination
+        if coordination.peer is None:
+            return
+        coordination.publish(
+            MESSAGE_SOLAR_STATE, {"production": self.solar, "mode": mode, "shadow": self.shadow},
+            every=SEND_EVERY_QUARTER,
+        )
+        cap = self.grid_cap
+        fill = sum(state.consumption for state in states if state.filling)
+        coordination.publish(
+            MESSAGE_POWER_MARGIN,
+            {
+                "margin_w": None if cap is None or meas is None else round(cap - meas.import_w),
+                "grid_fill_w": round(fill),
+            },
+            every=SEND_EVERY_HEARTBEAT, changed=_margin_changed,
+        )
+        heater = [state for state in states if state.id in self.heater_ids]
+        if self.solar and heater:
+            # Only with solar production: at night the heater is TankWise's alone.
+            walk = sorted(states, key=lambda state: state.order)
+            first = min(heater, key=lambda state: state.order)
+            coordination.publish(
+                MESSAGE_SOLAR_ALLOCATION,
+                {
+                    "now_w": round(sum(state.consumption for state in heater if state.controlled)),
+                    "today_kwh": round(sum(self.memory[state.id].solar_today for state in heater), 3),
+                    "priority": walk.index(first) + 1,
+                },
+                every=SEND_EVERY_HEARTBEAT, changed=_allocation_changed,
+            )
+        if coordination.can_send(MESSAGE_SURPLUS_FORECAST):
+            coordination.publish(
+                MESSAGE_SURPLUS_FORECAST, self._surplus_forecast(now),
+                every=SEND_EVERY_HOUR, changed=_forecast_changed,
+            )
+
+    def _surplus_forecast(self, now: float) -> dict[str, Any]:
+        """Expected and reserved surplus per local hour, from now to the end of tomorrow."""
+        hour = dt_util.as_local(dt_util.utc_from_timestamp(now)).replace(minute=0, second=0, microsecond=0)
+        end = dt_util.start_of_local_day(hour.date() + timedelta(days=2))
+        covered = {dt_util.as_local(dt_util.utc_from_timestamp(t)).date() for t in self.forecast or {}}
+        hours: dict[str, dict[str, float]] = {}
+        while hour < end:
+            expected, _ = expected_surplus(
+                hour, self.forecast, covered, self.base, self.settings[CONF_BASE_LOAD], self.profile
+            )
+            reserve = self.reserve.get(hour.timestamp())
+            hours[hour.isoformat()] = {
+                "expected_w": round(expected), "reserved_w": 0.0 if reserve is None else reserve.watts,
+            }
+            hour = dt_util.as_local(hour + timedelta(hours=1))
+        return {
+            "hours": hours,
+            "reserved_if_not_urgent": {
+                dt_util.as_local(dt_util.utc_from_timestamp(start)).isoformat(): reserve.watts
+                for start, reserve in self.reserve_if_not_urgent.items()
+            },
+        }
 
     async def _async_execute(self, decision: Decision, now: float) -> None:
         """Switch the load the engine chose."""
@@ -1253,3 +1413,36 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             "base_profile": self.base.days,
             "forecast": self.forecast,
         }
+
+
+def _allocation_changed(old: dict[str, Any], new: dict[str, Any]) -> bool:
+    """The heater's allocation moved enough, or its place in the walk changed."""
+    return old.get("priority") != new.get("priority") or abs(
+        (old.get("now_w") or 0) - (new.get("now_w") or 0)
+    ) >= ALLOCATION_CHANGE
+
+
+def _margin_changed(old: dict[str, Any], new: dict[str, Any]) -> bool:
+    """A change of more than 200 W of the margin or of the grid fill."""
+    a, b = old.get("margin_w"), new.get("margin_w")
+    if (a is None) != (b is None):
+        return True
+    return (a is not None and abs(a - b) > MARGIN_CHANGE) or abs(
+        (old.get("grid_fill_w") or 0) - (new.get("grid_fill_w") or 0)
+    ) > MARGIN_CHANGE
+
+
+def _forecast_changed(old: dict[str, Any], new: dict[str, Any]) -> bool:
+    """An hour appears or goes, or its expected or reserved surplus moves by 100 W."""
+    if set(old["hours"]) != set(new["hours"]) or set(old["reserved_if_not_urgent"]) != set(
+        new["reserved_if_not_urgent"]
+    ):
+        return True
+    for key, value in new["hours"].items():
+        before = old["hours"][key]
+        if any(abs(value[field] - before[field]) >= FORECAST_CHANGE for field in value):
+            return True
+    return any(
+        abs(watts - old["reserved_if_not_urgent"][key]) >= FORECAST_CHANGE
+        for key, watts in new["reserved_if_not_urgent"].items()
+    )

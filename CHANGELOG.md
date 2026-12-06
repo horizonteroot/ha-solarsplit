@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.7.0
+
+- **Cooperative mode with TankWise, phase 3: the data messages.** In a cooperative session SolarSplit and TankWise now exchange the data messages defined in [docs/coordination-protocol.md](docs/coordination-protocol.md). Both announce them in their hello and only send them to a peer that announced them, so a TankWise of the previous version gets none.
+- SolarSplit sends `solar_state` (production, mode, shadow), `power_margin` (import left before the contracted power less the margin, and the grid fill), `solar_allocation` (only with solar production: the sun the water heater takes now, the kWh it took today and its place in the priority walk) and `surplus_forecast` (the expected surplus of every hour until the end of tomorrow, the reserve and the reserve if the heater were not urgent). **TankWise plans with this reserve instead of reading the *Reserved surplus* sensor.**
+- **TankWise's urgency replaces the urgency entity.** In a cooperative session the water heater's urgency comes from TankWise's `urgency` message: `critical` gives it its urgency priority (as *Plan at risk* does alone), `none` and `soon` keep its normal place. Until the first message arrives, the urgency entity stands in.
+- **A full tank lets the loads behind the heater have the sun at once.** When TankWise says the heater can take nothing (`capacity_now` with 0 W: the thermostat has cut or the tank is full), the heater counts as saturated without waiting the saturation time, so a load behind it starts as soon as the surplus is there.
+- The heater those messages apply to is the regulable load whose regulator entities (or their device) TankWise announced.
+- **New load option *Before urgent loads while requested*** (on-demand loads, in *Manual control, season and urgency*), off by default. While someone has the load switched on, it goes ahead of an urgent load with the same priority; without it the urgent load wins the tie, as before. For example, an air conditioner someone switched on keeps the sun even when the water heater is urgent with the same priority.
+- **Alone, or outside a cooperative session, nothing changes.** With only SolarSplit installed, with cooperative mode off on a side, or when TankWise goes silent (`degraded`), SolarSplit drops TankWise's data and decides as in independent mode: the urgency entity and the saturation seen in the surplus. SolarSplit still writes the heater's limit in every state; handing it over to TankWise is phase 4.
+- The *Coordination* sensor has a new attribute `data_received` (when each message last arrived); the diagnostics show the payloads sent and received.
+
+### When updating
+
+Nothing to do: the settings and the entities do not change, and the new load option is off. Update TankWise to 0.19.0 too so that the data messages flow; with an older TankWise the session works as in 0.6.0. The *Reserved surplus* sensor stays: TankWise uses it when the session is not cooperative.
+
 ## 0.6.0
 
 - **Cooperative mode with TankWise, phases 1 and 2.** The contract between the two integrations is the new [docs/coordination-protocol.md](docs/coordination-protocol.md), the same file in both repositories: detection, the `energy_coordination` events on the Home Assistant bus, the hello with the protocol version (1), the heartbeat every 60 s, the mode states and the behaviour in every situation, and the data messages of the next phases (defined, not implemented).
