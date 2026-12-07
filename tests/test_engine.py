@@ -683,3 +683,43 @@ def test_night_gives_a_regulable_load_its_maximum_and_writes_nothing_else() -> N
     at_max = replace(heater_load(1500), solar=False)  # heating from the grid for TankWise
     d = decide(NOW, Measurements(0, 1500), [at_max], CFG)
     assert d.writes == {} and compute_budget(Measurements(0, 1500), [at_max], CFG) == -1600
+
+
+# Hold: a maintenance window, or a grid reading that has just changed of sensor
+
+
+def test_hold_switches_nothing_even_with_the_on_delay_met() -> None:
+    # The on delay ran out just as maintenance started: nothing is switched, and the mark resets.
+    load = pool(on_delay=60, on_since=NOW - 120)
+    assert decide(NOW, Measurements(1000, 0), [load], CFG).action is Action.TURN_ON
+    d = decide(NOW, Measurements(1000, 0), [load], CFG, hold=Reason.MAINTENANCE)
+    assert (d.action, d.load_id, d.reason) == (Action.NONE, None, Reason.MAINTENANCE)
+    assert d.desired == {"pool": True} and d.reasons["pool"] is Reason.MAINTENANCE
+    assert d.on_since == {} and d.budget == 900
+    # Afterwards the delay must be met again, from scratch.
+    after = decide(NOW + 5, Measurements(1000, 0), [replace(load, on_since=None)], CFG)
+    assert after.action is Action.NONE and after.reasons["pool"] is Reason.ON_DELAY
+    assert after.on_since == {"pool": NOW + 5}
+
+
+def test_hold_switches_nothing_off_and_resets_the_off_delay() -> None:
+    load = pool(is_on=True, owned=True, off_delay=30, off_since=NOW - 60)
+    assert decide(NOW, Measurements(0, 900), [load], CFG).action is Action.TURN_OFF
+    d = decide(NOW, Measurements(0, 900), [load], CFG, hold=Reason.MAINTENANCE)
+    assert d.action is Action.NONE and d.off_since == {} and d.reasons["pool"] is Reason.MAINTENANCE
+
+
+def test_hold_stops_grid_fill_and_a_global_shutdown() -> None:
+    fill = pool(grid_fill=Reason.GRID_FILL, min_pending=True)
+    assert decide(NOW, Measurements(0, 300), [fill], CFG).action is Action.TURN_ON
+    d = decide(NOW, Measurements(0, 300), [fill], CFG, hold=Reason.MAINTENANCE)
+    assert d.action is Action.NONE and d.reasons["pool"] is Reason.MAINTENANCE
+    shutdown = ac(is_on=True, owned=True, global_ok=False)
+    assert decide(NOW, Measurements(0, 0), [shutdown], CFG).action is Action.TURN_OFF
+    assert decide(NOW, Measurements(0, 0), [shutdown], CFG, hold=Reason.SOURCE_CHANGE).action is Action.NONE
+
+
+def test_hold_leaves_loads_that_want_no_change_with_their_reason() -> None:
+    d = decide(NOW, Measurements(100, 0), [pool(is_on=True, actual_w=700), ac()], CFG, hold=Reason.MAINTENANCE)
+    assert d.reasons == {"pool": Reason.FITS, "ac": Reason.NO_BUDGET}
+    assert (d.action, d.reason) == (Action.NONE, Reason.MAINTENANCE)

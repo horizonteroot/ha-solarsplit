@@ -65,6 +65,8 @@ class Reason(StrEnum):
     GRID_FILL = "grid_fill"  # its minimum needs the grid: on in one of the cheapest hours planned
     GRID_FILL_NO_PRICE = "grid_fill_no_price"  # same, without prices: in the last hours before the deadline
     GRID_LIMIT = "grid_limit"  # grid fill would take the import over the contracted power less the margin
+    MAINTENANCE = "maintenance"  # the maintenance entity is on, or within its margin: nothing is switched
+    SOURCE_CHANGE = "source_change"  # the grid reading has just changed of sensor: nothing is switched yet
 
 
 @dataclass(frozen=True)
@@ -366,11 +368,17 @@ def decide(
     last_action: float | None = None,
     active: bool = True,
     pause_reason: Reason = Reason.PAUSED,
+    hold: Reason | None = None,
 ) -> Decision:
     """Run one control cycle.
 
     `meas` is None when a grid reading is missing or frozen: the cycle decides
     nothing and every delay mark resets, since nobody saw the condition hold.
+
+    With `hold` (a maintenance window, a grid reading that has just changed of
+    sensor) the cycle works out everything as usual, limits included, but no load
+    is switched on or off, whatever the cause (surplus, grid fill, global
+    shutdown), and every delay mark resets: the delays start again afterwards.
     """
     budget = compute_budget(meas, loads, cfg)
     if not active:
@@ -519,6 +527,10 @@ def decide(
     # A load missing from these dicts does not meet the condition: its mark resets.
     on_since = {load.id: _since(load.on_since, now) for load in ons}
     off_since = {load.id: _since(load.off_since, now) for load in offs}
+    if hold is not None:
+        for load in (*offs, *ons):
+            reasons[load.id] = hold
+        on_since, off_since = {}, {}
 
     def result(action: Action = Action.NONE, load_id: str | None = None,
                reason: Reason = Reason.STEADY) -> Decision:
@@ -528,6 +540,8 @@ def decide(
             tuple(sorted(saturated)),
         )
 
+    if hold is not None:
+        return result(reason=hold)
     if not offs and not ons:
         return result()
     if last_action is not None and now - last_action < cfg.settle_time:

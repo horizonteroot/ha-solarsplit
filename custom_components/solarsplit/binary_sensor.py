@@ -34,7 +34,7 @@ class RequestSensor(SolarSplitEntity, BinarySensorEntity):
 
 
 class MaintenanceSensor(SolarSplitEntity, BinarySensorEntity):
-    """On during a maintenance window: readings are not learned from."""
+    """On during a maintenance window: readings are not learned from, and `blocking` says nothing is switched."""
 
     @property
     def is_on(self) -> bool:
@@ -43,9 +43,12 @@ class MaintenanceSensor(SolarSplitEntity, BinarySensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Why (entity, unavailable or restart), until when (None while it lasts) and which devices."""
+        """Why (entity, unavailable or restart), until when (None while it lasts), which devices, and
+        whether no load is switched meanwhile (the maintenance entity, and its margin)."""
         window = self.coordinator.data.maintenance
         if window is None:
-            return {"source": None, "until": None, "devices": []}
+            return {"source": None, "until": None, "devices": [], "blocking": False}
         until = None if window.until is None else dt_util.as_local(dt_util.utc_from_timestamp(window.until)).isoformat()
-        return {"source": window.source, "until": until, "devices": list(window.devices)}
+        return {
+            "source": window.source, "until": until, "devices": list(window.devices), "blocking": window.blocking,
+        }

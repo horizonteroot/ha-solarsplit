@@ -29,6 +29,8 @@ A load can have a **daily objective**: a minimum of hours guaranteed before a de
 
 Without solar production surplus management does not apply (mode `no_solar`). Production comes from the *Solar production entity* (a binary sensor; unknown or unavailable counts as no production, so nothing is switched off by mistake) or, without it, from the PV power sensor: production above the *Solar production threshold* (100 W), none below it less 50 W. Without either, the rule does not apply.
 
+The mode does not change on one odd reading. Production must be seen without a break for the *Delay to detect solar production* (120 s) before SolarSplit leaves `no_solar`, and its absence (PV below the threshold, entity off or unknown) for the *Delay to detect no solar production* (300 s) before it enters it. A PV sensor that reads 24 W for one cycle between two readings of 190 W, or an entity that blinks to unavailable, changes nothing: neither the mode nor the loads' reasons. At dawn and at dusk the mode changes once, a few minutes after the PV crosses the threshold; meanwhile the rules of the mode still in force apply, which is harmless with so little sun. The first reading after a start is taken as it is. With both delays at 0 the mode follows every reading, as before 0.8.0.
+
 - Loads SolarSplit did not switch on are left as they are (reason `no_solar`): on-demand loads with a request, loads switched on by hand or by other automations. Their power is not reassigned.
 - Loads SolarSplit switched on by surplus are switched off when the surplus is gone, as during the day (delays and minimum on time), so nothing stays on all night because of a decision of the integration.
 - Nothing is switched on by surplus. A load in grid fill follows its plan, and goes off when its planned hour ends or its minimum is met.
@@ -38,7 +40,11 @@ Without solar production surplus management does not apply (mode `no_solar`). Pr
 
 ### Maintenance window
 
-Firmware updates make devices restart or go unavailable for a few minutes, and their readings are not trustworthy meanwhile. While the *Maintenance entity* is on (for example `script.update_esphome_devices`, which is on while it runs) and for the *Margin after maintenance* (10 min) after it goes off, SolarSplit does not learn from the readings: neither the base load nor the surplus of each hour, nor a load's power from its circuit (a jump whose window touches the maintenance window is discarded), nor the saturation of regulable loads. Without an entity, a device of a load (any device of the load's entities) that goes unavailable and comes back within 15 minutes, or restarts (its uptime sensor goes back, or its boot time forward), opens the same window; a longer outage is unknown data, as always. Decisions and safety rules do not change: a missing or frozen grid reading is unknown after the stale data timeout. The binary sensor **Maintenance in progress** shows the window (`source`: `entity`, `unavailable` or `restart`; `until`; `devices`); *Last decision* and the plan carry a `maintenance` attribute.
+Firmware updates make devices restart or go unavailable for a few minutes, and their readings are not trustworthy meanwhile. While the *Maintenance entity* is on (for example `script.update_esphome_devices`, which is on while it runs) and for the *Margin after maintenance* (10 min) after it goes off, SolarSplit does not learn from the readings: neither the base load nor the surplus of each hour, nor a load's power from its circuit (a jump whose window touches the maintenance window is discarded), nor the saturation of regulable loads.
+
+**While the maintenance entity is on, and during its margin, no load is switched on or off.** It holds from the first cycle that sees the entity on, without waiting for a device to fail, whatever the cause of the change: surplus, lack of it, grid fill, a daily objective, the season or the global condition. The loads stay as they are, the last decision is `none` with reason `maintenance`, and a load that would have changed shows `waiting` with that reason. The switch-on and switch-off delays in progress are reset, so they must be met again, from scratch, once the window ends. The hours of the window are not a failure of anything: nothing is learned from them, and a minimum that is still missing stays pending and is planned again afterwards. A regulable load is never switched, so its limit is still worked out and written.
+
+Without an entity, a device of a load (any device of the load's entities) that goes unavailable and comes back within 15 minutes, or restarts (its uptime sensor goes back, or its boot time forward), opens the same window for learning only: it does not stop decisions, because a device that drops off the network now and then must not stop the loop. A longer outage is unknown data, as always: a missing or frozen grid reading is unknown after the stale data timeout. The binary sensor **Maintenance in progress** shows the window (`source`: `entity`, `unavailable` or `restart`; `until`; `devices`; `blocking`: true while nothing is switched); *Last decision* and the plan carry a `maintenance` attribute.
 
 The hours a load's entity is unavailable are never counted as hours on.
 
@@ -49,6 +55,7 @@ When the global condition goes off, SolarSplit switches off the loads it switche
 Unavailable or unknown entities are unknown data, never 0 W:
 
 - If a grid reading is missing or frozen, the cycle decides nothing: the budget is `unknown`, the last decision is `none` with reason `grid_unknown`, and every delay mark starts again. With a signed grid sensor, a reading not reported for the *stale data timeout* is frozen, whatever it reads. With separate export and import sensors, a sensor is frozen when it reads a non-zero value that has not been reported for the timeout, or when both are quiet at once: a side resting at 0 W may stay quiet, because meters only write the side that changes.
+- With a *Backup grid sensor* (one signed sensor of another meter, with its own sign), SolarSplit reads it while the main reading is missing or frozen, and goes back to the main sensors as soon as they report again. The grid is unknown only when both fail. Two meters never agree to the watt, so after every change of sensor the smoothing starts again and nothing is switched on or off for one *smoothing window* (reason `source_change`); the switch-on and switch-off delays start again too. The diagnostic sensor **Grid source** shows `primary`, `backup` or `none`, and how many times the reading moved to the backup sensor today.
 - An unknown zero-injection entity pauses the loop (`mode_unknown`).
 - An unknown global condition or usage condition leaves the loads that depend on it as they are (`global_unknown`, `condition_unknown`): no switch-off, and their power is not reassigned.
 - A load regulated externally whose power sensor or regulation entity cannot be read is `unavailable` and left as it is.
@@ -114,11 +121,12 @@ The **SolarSplit** device:
 | --- | --- |
 | Surplus management (switch) | Master switch. Off: the loop leaves every load as it is. |
 | Available budget (sensor, W) | Budget of the last cycle. |
-| Assigned power (sensor, W) | Power of the managed loads that are on. |
+| Assigned power (sensor, W) | Power of the managed loads that are on, in whole watts. A load that is off adds nothing, whatever its meter reads at rest, and a change of less than 5 W is not published (going back to 0 W always is). |
 | Reserved surplus (sensor, W) | Surplus the loads ahead of the water heater count on in the current hour, from their plans. Attributes `hours`, `loads`, `reference_load`, `reference_urgent` and `hours_if_not_urgent`. See [Reserved surplus](#reserved-surplus). |
 | Mode (sensor) | `normal`, `zero_injection`, `paused` or `no_solar` (no solar production). |
 | Last decision (sensor) | `none`, `turn_on` or `turn_off`; attributes `load`, `reason`, `budget`, `shadow` (true if it was only simulated) and `maintenance`. |
-| Maintenance in progress (binary sensor) | On during a [maintenance window](#maintenance-window); attributes `source`, `until` and `devices`. |
+| Maintenance in progress (binary sensor) | On during a [maintenance window](#maintenance-window); attributes `source`, `until`, `devices` and `blocking` (no load is switched meanwhile). |
+| Grid source (diagnostic sensor) | Where the grid reading comes from: `primary` (the main sensors), `backup` (the backup grid sensor) or `none` (grid unknown); attribute `backup_switches_today`. |
 | Coordination (diagnostic sensor) | `independent`, `proposed`, `cooperative` or `degraded`; attributes `agreed_version`, `last_heartbeat`, `last_message`, `peer`, `peer_cooperative`, `cooperative_enabled` and `data_received`. See [Cooperative mode with TankWise](#cooperative-mode-with-tankwise). |
 
 One device per load:
@@ -248,9 +256,13 @@ All settings live in the UI; there is no YAML. They can be changed later from th
 | Sign of the grid sensor | export negative | Whether the signed sensor shows export as negative or positive. |
 | Grid export sensor | none | Power exported to the grid (W). With the import sensor, instead of a signed sensor. |
 | Grid import sensor | none | Power imported from the grid (W). With the export sensor, instead of a signed sensor. |
+| Backup grid sensor | none | One signed sensor of another meter (W), read while the main grid reading is unavailable, unknown or frozen. See [Unknown data](#unknown-data). |
+| Sign of the backup grid sensor | export negative | Whether the backup sensor shows export as negative or positive; it can differ from the main sensor's. |
 | PV power sensor | none | PV production (W). Needed for zero-injection mode, to learn the house's base load and, without a solar production entity, to detect production. |
 | Solar production entity | none | Binary sensor on while there is solar production (for example `binary_sensor.solar_production`). Unknown: no production. See [Without solar production](#without-solar-production). |
 | Solar production threshold | 100 W | Without that entity: production above this PV power, none below it less 50 W. |
+| Delay to detect solar production | 120 s | Production must be seen for this long, without a break, before SolarSplit leaves `no_solar`. 0: at once. |
+| Delay to detect no solar production | 300 s | No production must be seen for this long, without a break, before SolarSplit enters `no_solar`. 0: at once. |
 | Zero-injection mode entity | none | When on, the loop probes loads instead of reading export. |
 | Global condition | none | When off, the loop switches off the loads it switched on that respect it, and leaves the rest as they are. |
 | Season entity | none | `input_select` or `select` with the current season. Loads can be limited to some of its options (see *Manual control and season*). |
@@ -266,7 +278,7 @@ All settings live in the UI; there is no YAML. They can be changed later from th
 | Settle time | 30 s | Wait after a change before the next one. |
 | Switch-on margin | 100 W | Extra power a load needs, above its own, to be switched on. |
 | Import tolerance | 150 W | Grid import tolerated before a load is switched off. |
-| Maintenance entity | none | Script, input boolean, binary sensor or switch on while devices are updated. See [Maintenance window](#maintenance-window). |
+| Maintenance entity | none | Script, input boolean, binary sensor or switch on while devices are updated: no load is switched while it is on or during its margin, and nothing is learned. See [Maintenance window](#maintenance-window). |
 | Margin after maintenance | 10 min | How long the maintenance window lasts after the entity goes off, a device comes back or restarts. |
 | Stale data timeout | 20 s | A non-zero grid reading not reported for longer, or both grid sensors quiet at once, counts as unknown. 0 disables the check. |
 | Shadow mode | on | Decide and publish decisions without switching any load. |

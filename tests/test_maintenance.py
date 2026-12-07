@@ -8,11 +8,19 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_mock_service,
+)
 
 from custom_components.solarsplit.const import (
+    CONF_BUY_PRICE_SENSOR,
     CONF_CIRCUIT_SENSOR,
+    CONF_DEADLINE,
     CONF_MAINTENANCE_ENTITY,
+    CONF_MIN_HOURS,
+    CONF_OFF_DELAY,
+    CONF_ON_DELAY,
     CONF_PV_SENSOR,
 )
 from custom_components.solarsplit.maintenance import (
@@ -25,7 +33,8 @@ from custom_components.solarsplit.maintenance import (
     MaintenanceTracker,
 )
 
-from .test_coordinator import POOL, _cycle, _entity, _load, _setup, _state
+from .test_coordinator import ENTRY_ID, POOL, _cycle, _entity, _load, _setup, _state
+from .test_objectives import BUY, _at, _set_prices
 
 MARGIN = 600.0
 SCRIPT = "script.esphome_update_all_esphome_devices"
@@ -46,6 +55,18 @@ def test_entity_on_and_the_margin_after() -> None:
     assert tracker.update(70 + MARGIN - 1, False, {}) is not None
     assert tracker.update(70 + MARGIN, None, {}) is None  # an unusable entity is off
     assert tracker.overlaps(50, 60) and not tracker.overlaps(0, 5)
+
+
+def test_only_the_maintenance_entity_blocks_decisions() -> None:
+    tracker = MaintenanceTracker(margin=MARGIN)
+    assert tracker.update(10, True, {}).blocking  # from the first cycle it is on
+    assert tracker.update(70, False, {}).blocking  # and through the margin
+    assert tracker.update(70 + MARGIN, False, {}) is None
+    # A device that drops off or restarts opens the window for learning, not for decisions.
+    tracker.update(1000, False, {"ac": Device(True, 500)})
+    assert not tracker.update(1010, False, {"ac": Device(False)}).blocking
+    assert not tracker.update(1020, False, {"ac": Device(True, 3)}).blocking
+    assert tracker.update(1030, True, {"ac": Device(True, 13)}).blocking  # both at once: the entity rules
 
 
 def test_device_unavailable_and_back_within_15_minutes() -> None:
@@ -203,3 +224,135 @@ async def test_circuit_jumps_are_not_learned_during_maintenance(
         freezer.tick(timedelta(seconds=5))
         await _cycle(hass, entry)
     assert len(entry.runtime_data.memory[next(iter(entry.subentries))].learned) == learned
+
+
+# No decision during maintenance
+
+
+def _decision(hass: HomeAssistant) -> tuple[str, str]:
+    state = hass.states.get(_entity(hass, f"{ENTRY_ID}_last_decision"))
+    return state.state, state.attributes["reason"]
+
+
+async def test_on_delay_met_as_maintenance_starts_switches_nothing(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """A real case: maintenance from 10:05 (the script, then its 10 min margin, until 10:20) and
+    the pool pump switched on at 10:07, its on delay met with the script already running."""
+    _at(freezer, 10 + 4 / 60)
+    hass.states.async_set(SCRIPT, "off")
+    entry = await _setup(
+        hass, shadow=False, loads=[_load("Pool", POOL, 750, 1, **{CONF_ON_DELAY: 60})],
+        **{CONF_MAINTENANCE_ENTITY: SCRIPT},
+    )
+    switch_on = async_mock_service(hass, "switch", "turn_on")
+    await _cycle(hass, entry, export=1000)  # 10:04: surplus, the on delay starts
+    assert _state(hass, entry, "load_reason", POOL) == "on_delay"
+
+    _at(freezer, 10 + 5 / 60)
+    hass.states.async_set(SCRIPT, "on")  # 10:05: the script starts; no device has failed yet
+    await _cycle(hass, entry, export=1000)  # the 60 s are met in this very cycle
+    assert switch_on == []
+    assert _decision(hass) == ("none", "maintenance")
+    assert _state(hass, entry, "load_reason", POOL) == "maintenance"
+    assert _state(hass, entry, "load_state", POOL) == "waiting"
+    window = hass.states.get(_entity(hass, f"{ENTRY_ID}_maintenance", "binary_sensor"))
+    assert window.state == "on" and window.attributes["blocking"] is True
+    assert entry.runtime_data.memory[next(iter(entry.subentries))].on_since is None  # the delay is reset
+
+    _at(freezer, 10 + 7 / 60)  # 10:07, when it was switched on
+    await _cycle(hass, entry, export=1000)
+    assert switch_on == []
+
+    _at(freezer, 10 + 10 / 60)
+    hass.states.async_set(SCRIPT, "off")  # the script ends: the margin runs until 10:20
+    await _cycle(hass, entry, export=1000)
+    _at(freezer, 10 + 19 / 60 + 55 / 3600)
+    await _cycle(hass, entry, export=1000)
+    assert switch_on == [] and _decision(hass) == ("none", "maintenance")
+
+    _at(freezer, 10 + 20 / 60)  # the window is over: the on delay starts from scratch
+    await _cycle(hass, entry, export=1000)
+    assert switch_on == [] and _state(hass, entry, "load_reason", POOL) == "on_delay"
+    _at(freezer, 10 + 20 / 60 + 55 / 3600)
+    await _cycle(hass, entry, export=1000)
+    assert switch_on == []
+    _at(freezer, 10 + 21 / 60)
+    await _cycle(hass, entry, export=1000)
+    assert [c.data["entity_id"] for c in switch_on] == [POOL]
+
+
+async def test_grid_fill_waits_for_the_end_of_maintenance(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    # 1 h before 07:00, with 05:00 the cheapest hour, and the devices updated from 05:00 to 05:05.
+    _at(freezer, 5)
+    _set_prices(hass, {5: 0.04})
+    hass.states.async_set(SCRIPT, "on")
+    entry = await _setup(
+        hass, shadow=False, loads=[_load("Pool", POOL, 530, 3, **{CONF_MIN_HOURS: 1, CONF_DEADLINE: "07:00:00"})],
+        **{CONF_MAINTENANCE_ENTITY: SCRIPT, CONF_BUY_PRICE_SENSOR: BUY},
+    )
+    switch_on = async_mock_service(hass, "switch", "turn_on")
+    await _cycle(hass, entry, imp=300)
+    assert switch_on == [] and _decision(hass) == ("none", "maintenance")
+    assert _state(hass, entry, "load_reason", POOL) == "maintenance"
+
+    _at(freezer, 5 + 5 / 60)
+    hass.states.async_set(SCRIPT, "off")
+    await _cycle(hass, entry, imp=300)
+    _at(freezer, 5 + 14 / 60)
+    await _cycle(hass, entry, imp=300)
+    assert switch_on == []  # still inside the margin
+
+    # The objective has not failed: the hour is still pending, and the plan fills it afterwards.
+    assert float(_state(hass, entry, "objective_pending", POOL)) == 1
+    _at(freezer, 5 + 15 / 60)
+    await _cycle(hass, entry, imp=300)
+    assert [c.data["entity_id"] for c in switch_on] == [POOL]
+    assert _decision(hass)[1] == "grid_fill"
+
+
+async def test_a_load_that_is_on_stays_on_during_maintenance(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    hass.states.async_set(SCRIPT, "off")
+    entry = await _setup(
+        hass, shadow=False, loads=[_load("Pool", POOL, 750, 1, **{CONF_OFF_DELAY: 30})],
+        **{CONF_MAINTENANCE_ENTITY: SCRIPT},
+    )
+    switch_on = async_mock_service(hass, "switch", "turn_on")
+    switch_off = async_mock_service(hass, "switch", "turn_off")
+    await _cycle(hass, entry, export=1000)
+    assert len(switch_on) == 1
+    hass.states.async_set(POOL, "on")
+    entry.runtime_data.last_action = None  # past the settle time
+
+    hass.states.async_set(SCRIPT, "on")
+    for _ in range(12):  # a cloud for a minute: the off delay would have run out
+        freezer.tick(timedelta(seconds=5))
+        await _cycle(hass, entry, imp=900)
+    assert switch_off == [] and _state(hass, entry, "load_reason", POOL) == "maintenance"
+
+    hass.states.async_set(SCRIPT, "off")
+    freezer.tick(timedelta(seconds=5))
+    await _cycle(hass, entry, imp=900)  # the margin starts
+    assert switch_off == []
+    freezer.tick(timedelta(minutes=10))
+    await _cycle(hass, entry, imp=900)  # the window is over: the off delay starts now
+    assert switch_off == [] and _state(hass, entry, "load_reason", POOL) == "off_delay"
+    freezer.tick(timedelta(seconds=30))
+    await _cycle(hass, entry, imp=900)
+    assert [c.data["entity_id"] for c in switch_off] == [POOL]
+
+
+async def test_a_device_restart_does_not_stop_decisions(hass: HomeAssistant) -> None:
+    _device_with_uptime(hass, "2026-11-22T20:12:36+00:00")
+    entry = await _setup(hass, shadow=False, loads=[_load("Pool", POOL, 750, 1)])
+    switch_on = async_mock_service(hass, "switch", "turn_on")
+    await _cycle(hass, entry)
+    hass.states.async_set(UPTIME, dt_util.utcnow().isoformat())  # it rebooted
+    await _cycle(hass, entry, export=1000)
+    window = hass.states.get(_entity(hass, f"{ENTRY_ID}_maintenance", "binary_sensor"))
+    assert window.state == "on" and window.attributes["blocking"] is False
+    assert [c.data["entity_id"] for c in switch_on] == [POOL]

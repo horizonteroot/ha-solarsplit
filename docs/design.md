@@ -11,9 +11,40 @@ switch on.
 | --- | --- |
 | `engine.py` | One control cycle as a pure function: measurements and load states in, one decision out (at most one switch, plus the limits of regulable loads). No Home Assistant imports. |
 | `planner.py` | The hours a relay load with a minimum runs in before its deadline, and the surplus the plans reserve per hour. No Home Assistant imports. |
+| `solar.py` | Solar production with a time hysteresis, cycle by cycle. No Home Assistant imports. |
+| `maintenance.py` | The maintenance window: the maintenance entity and its margin (which hold every switch), and devices of loads unavailable or restarted (learning only). No Home Assistant imports. |
 | `coordinator.py` | Reads Home Assistant, builds the engine's inputs, keeps the memory that survives restarts, runs the plan and executes the decision. It never decides. |
 | `coordination.py` | The coordination with TankWise (phases 2 and 3 of [the protocol](coordination-protocol.md)): detection, hello, heartbeat, bye, the mode states and the data messages. It only talks through events on the bus; the same module is kept in TankWise. |
 | `sensor.py`, `switch.py`, `number.py`, `binary_sensor.py` | Entities that show the last cycle. |
+
+## When nothing is switched
+
+The engine takes a `hold` reason from the coordinator. With it the cycle is worked out as
+usual (budget, reasons, the limits of regulable loads) but no load is switched on or off,
+and the switch-on and switch-off marks are dropped, so every delay starts again once the
+hold ends. Two things hold a cycle:
+
+- **Maintenance** (`maintenance`): the maintenance entity is on, or went off less than its
+  margin ago. It holds from the first cycle that sees it on. It was added after a pump was
+  switched on in the middle of a firmware update: until 0.8.0 the window only stopped the
+  learning. A window opened by a device alone (unavailable, restarted) does not hold: a
+  device with poor coverage would stop the loop again and again.
+- **A change of grid sensor** (`source_change`): the grid reading moved from the main
+  sensors to the backup one, or back, less than one smoothing window ago. The samples of
+  the smoothing are dropped at the change, so the two meters are never averaged together.
+
+The grid is unknown only when neither the main sensors nor the backup one give a fresh
+reading. The main sensors rule whenever they are fresh.
+
+## Solar production
+
+The reading (the solar production entity, or the PV sensor against its threshold, with
+50 W of hysteresis) goes through `SolarTracker`: production starts after 120 s of
+readings that say so, without a break, and ends after 300 s of readings that say there
+is none. Unknown counts as none. Leaving `no_solar` is the quicker of the two because a
+wrong `no_solar` leaves loads unmanaged, while a few more minutes of `normal` at dusk
+cost nothing: with no surplus the engine switches its own loads off anyway. The first
+usable reading after a start is taken as it is.
 
 ## The budget
 

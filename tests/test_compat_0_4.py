@@ -335,17 +335,20 @@ async def test_entry_and_store_of_0_4_0_load_unchanged(
     again = hass_storage[saved["key"]]
     assert again["version"] == saved["version"]
     assert again.get("minor_version") == saved.get("minor_version")
-    # 0.5.1 adds the label_id of the label it gives the entities; nothing else changes.
-    assert set(again["data"]) == set(data) | {"label_id"}
+    # 0.5.1 adds the label_id of the label it gives the entities and 0.8.0 the day's count of
+    # switches to the backup grid sensor; nothing else changes.
+    assert set(again["data"]) == set(data) | {"label_id", "grid"}
     assert again["data"]["label_id"] == "surplus_management"
     assert set(again["data"]["loads"]) == set(data["loads"])
 
     # The same entities, unique IDs, devices and services; 0.5.2 only adds the Reserved
-    # surplus sensor of the loop device, and 0.6.0 its Coordination sensor.
+    # surplus sensor of the loop device, 0.6.0 its Coordination sensor and 0.8.0 its Grid
+    # source sensor.
     names, before = _names(hass, entry), _read("names.json")
     added = [entity for entity in names["entities"] if entity not in before["entities"]]
     assert sorted(unique_id for _, unique_id, _, _ in added) == [
-        f"{config['entry_id']}_coordination", f"{config['entry_id']}_reserved_surplus",
+        f"{config['entry_id']}_coordination", f"{config['entry_id']}_grid_source",
+        f"{config['entry_id']}_reserved_surplus",
     ]
     names["entities"] = [entity for entity in names["entities"] if entity not in added]
     assert names == before

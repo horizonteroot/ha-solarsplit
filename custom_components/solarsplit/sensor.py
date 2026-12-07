@@ -1,4 +1,4 @@
-"""Sensors: budget, assigned power, reserved surplus, mode and last decision; per load, state, reason,
+"""Sensors: budget, assigned power, reserved surplus, mode, grid source and last decision; per load, state, reason,
 time on today, learned power and, with a minimum, its objective (pending hours, deadline and estimated cost)."""
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util import dt as dt_util
 
 from . import SolarSplitConfigEntry
+from .const import GRID_SOURCES
 from .coordination import STATES as COORDINATION_STATES
 from .coordinator import LOAD_STATES, MODES, CycleResult, LoadView
 from .engine import Action, Reason
@@ -39,6 +40,7 @@ async def async_setup_entry(
         ModeSensor(coordinator, "mode"),
         DecisionSensor(coordinator, "last_decision"),
         CoordinationSensor(coordinator, "coordination"),
+        GridSourceSensor(coordinator, "grid_source"),
     ])
     for load in coordinator.loads:
         async_add_entities(
@@ -133,6 +135,24 @@ class ModeSensor(SolarSplitEntity, SensorEntity):
     def native_value(self) -> str:
         """Mode of the last cycle."""
         return self.coordinator.data.mode
+
+
+class GridSourceSensor(SolarSplitEntity, SensorEntity):
+    """Where the grid reading comes from: the main sensors, the backup one, or none of them."""
+
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_options = GRID_SOURCES
+
+    @property
+    def native_value(self) -> str:
+        """Source of the last cycle's grid reading."""
+        return self.coordinator.data.grid_source
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Times the reading moved to the backup sensor today."""
+        return {"backup_switches_today": self.coordinator.data.backup_switches}
 
 
 class CoordinationSensor(SolarSplitEntity, SensorEntity):

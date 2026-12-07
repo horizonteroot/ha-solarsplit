@@ -49,6 +49,8 @@ from custom_components.solarsplit.const import (
     CONF_SETTLE_TIME,
     CONF_SHADOW_MODE,
     CONF_SMOOTHING_WINDOW,
+    CONF_SOLAR_OFF_DELAY,
+    CONF_SOLAR_ON_DELAY,
     CONF_STALE_TIMEOUT,
     CONF_TARGET_ENTITY,
     CONF_TARGET_HOURS,
@@ -96,7 +98,8 @@ async def _setup(
         domain=DOMAIN, unique_id=DOMAIN, entry_id=ENTRY_ID,
         data={
             CONF_EXPORT_SENSOR: EXPORT, CONF_IMPORT_SENSOR: IMPORT, CONF_SHADOW_MODE: shadow,
-            CONF_SMOOTHING_WINDOW: 0, CONF_SETTLE_TIME: 30, **settings,
+            CONF_SMOOTHING_WINDOW: 0, CONF_SETTLE_TIME: 30,
+            CONF_SOLAR_ON_DELAY: 0, CONF_SOLAR_OFF_DELAY: 0, **settings,
         },
         subentries_data=loads if loads is not None else [
             _load("Pool", POOL, 750, 1), _load("Living room", AC, 900, 2, **{CONF_HVAC_MODE: "cool"}),
@@ -451,7 +454,7 @@ async def test_master_switch_off_leaves_everything(hass: HomeAssistant) -> None:
 
 def _entity_labels(hass: HomeAssistant, entry: MockConfigEntry) -> list[set[str]]:
     entities = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
-    assert len(entities) == 6 + 1 + 1 + 2 * 5  # loop sensors, master switch, maintenance, 5 per load
+    assert len(entities) == 7 + 1 + 1 + 2 * 5  # loop sensors, master switch, maintenance, 5 per load
     return [entity.labels for entity in entities]
 
 
@@ -1344,3 +1347,31 @@ async def test_a_load_that_cannot_start_even_with_surplus_is_blocked(hass: HomeA
     await _cycle(hass, entry, export=3000)
     assert _state(hass, entry, "load_state", POOL) == "blocked"
     assert _state(hass, entry, "load_reason", POOL) == "not_eligible"
+
+
+# Assigned power
+
+
+async def test_assigned_power_ignores_what_a_load_that_is_off_draws(hass: HomeAssistant) -> None:
+    """A real case: every load off and the sensor going from 0 to 1 W and back every few minutes."""
+    power = "sensor.pool_pump_power"
+    hass.states.async_set(power, "0.3", {"unit_of_measurement": "W"})
+    entry = await _setup(hass, loads=[_load("Pool", POOL, 750, 1, **{CONF_POWER_SENSOR: power})])
+    seen = []
+    for watts in ("0.3", "0.6", "3.2", "0.9", "0.2"):  # its meter at rest
+        hass.states.async_set(power, watts, {"unit_of_measurement": "W"})
+        await _cycle(hass, entry)
+        seen.append(_state(hass, entry, "assigned_power"))
+    assert seen == ["0.0"] * 5
+
+
+async def test_assigned_power_in_whole_watts_and_without_small_changes(hass: HomeAssistant) -> None:
+    # The heater is on (its switch) and idle: its meter reads noise. Then it heats.
+    entry, _ = await _setup_heater(hass, power=0.4, loads=[_heater(1)])
+    seen = []
+    for watts in ("0.6", "0.2", "1.4", "4.4", "0", "812.6", "815.9", "809.2", "817.5", "3", "0.6", "0"):
+        hass.states.async_set(HEATER_POWER, watts, {"unit_of_measurement": "W"})
+        await _cycle(hass, entry, export=200)
+        seen.append(float(_state(hass, entry, "assigned_power")))
+    # Nothing below 5 W is published from 0; 813 W holds until it moves by 5 W; and 0 W always is.
+    assert seen == [0, 0, 0, 0, 0, 813, 813, 813, 818, 3, 3, 0]

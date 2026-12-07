@@ -9,6 +9,8 @@ LEGACY_LABEL_ID = "gestion_de_excedentes"
 
 CONF_GRID_SENSOR = "grid_sensor"  # one signed sensor, instead of export and import
 CONF_GRID_SIGN = "grid_sign"
+CONF_BACKUP_GRID_SENSOR = "backup_grid_sensor"  # signed sensor used while the main reading is unknown
+CONF_BACKUP_GRID_SIGN = "backup_grid_sign"
 CONF_EXPORT_SENSOR = "export_sensor"
 CONF_IMPORT_SENSOR = "import_sensor"
 CONF_PV_SENSOR = "pv_sensor"
@@ -33,6 +35,8 @@ CONF_SOLAR_ENTITY = "solar_entity"  # binary sensor: on while there is solar pro
 CONF_MAINTENANCE_ENTITY = "maintenance_entity"  # on while devices are updated (a script, a boolean)
 CONF_MAINTENANCE_MARGIN = "maintenance_margin"  # min of maintenance window after it goes off
 CONF_SOLAR_THRESHOLD = "solar_threshold"  # W of PV above which there is production, without that entity
+CONF_SOLAR_ON_DELAY = "solar_on_delay"  # s of production seen before leaving the mode without production
+CONF_SOLAR_OFF_DELAY = "solar_off_delay"  # s without production seen before entering it
 CONF_COOPERATIVE_MODE = "cooperative_mode"  # cooperative mode with TankWise (docs/coordination-protocol.md)
 PEER_DOMAIN = "tankwise"  # the other integration of the coordination protocol
 
@@ -54,9 +58,16 @@ DEFAULT_CONTRACTED_POWER = 0  # W, unknown
 DEFAULT_GRID_MARGIN = 1000  # W
 DEFAULT_BASE_LOAD = 400  # W
 DEFAULT_SOLAR_THRESHOLD = 100  # W
+DEFAULT_SOLAR_ON_DELAY = 120  # s
+DEFAULT_SOLAR_OFF_DELAY = 300  # s
 DEFAULT_MAINTENANCE_MARGIN = 10  # min
 MAINTENANCE_DOMAINS = ["script", "input_boolean", "binary_sensor", "switch"]
 SOLAR_HYSTERESIS = 50  # W: production ends below the threshold less this
+
+GRID_SOURCE_PRIMARY = "primary"  # the grid sensors of the entry
+GRID_SOURCE_BACKUP = "backup"  # the backup grid sensor, while the main reading is unknown
+GRID_SOURCE_NONE = "none"  # no usable reading: the grid is unknown
+GRID_SOURCES = [GRID_SOURCE_PRIMARY, GRID_SOURCE_BACKUP, GRID_SOURCE_NONE]
 
 MIN_CYCLE_INTERVAL = 2
 MAX_CYCLE_INTERVAL = 60

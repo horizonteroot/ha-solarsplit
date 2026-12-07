@@ -1,5 +1,6 @@
 """Without solar production surplus management does not apply."""
 
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -16,6 +17,8 @@ from custom_components.solarsplit.const import (
     CONF_ON_DEMAND,
     CONF_PV_SENSOR,
     CONF_SOLAR_ENTITY,
+    CONF_SOLAR_OFF_DELAY,
+    CONF_SOLAR_ON_DELAY,
 )
 
 from .test_coordinator import (
@@ -183,3 +186,59 @@ async def test_shadow_mode_does_not_own_a_load_switched_on_at_night(hass: HomeAs
     await _cycle(hass, entry, imp=750)
     assert _state(hass, entry, "load_reason", POOL) == "no_budget"
     assert _state(hass, entry, "last_decision") == "turn_off"
+
+
+# Time hysteresis of the mode
+
+
+async def test_one_cycle_without_pv_does_not_change_the_mode(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """A real case: 188, 24 and 198 W of PV in three cycles in a row, and an on-demand air
+    conditioner someone switched on: for one cycle the mode was `no_solar` and its reason too."""
+    hass.states.async_set(PV, "188", {"unit_of_measurement": "W"})
+    entry = await _setup(
+        hass, shadow=False, loads=[_ac_on_demand()],
+        **{CONF_PV_SENSOR: PV, CONF_SOLAR_ON_DELAY: 120, CONF_SOLAR_OFF_DELAY: 300},
+    )
+    hvac = async_mock_service(hass, "climate", "set_hvac_mode")
+    hass.states.async_set(AC, "cool")
+    seen = []
+    for pv in ("188", "24", "198", "unavailable", "186"):
+        freezer.tick(timedelta(seconds=5))
+        hass.states.async_set(PV, pv, {"unit_of_measurement": "W"})
+        await _cycle(hass, entry, export=300)
+        seen.append((_state(hass, entry, "mode"), _state(hass, entry, "load_reason", AC)))
+    assert seen == [("normal", "fits")] * 5
+    assert hvac == []
+
+
+async def test_mode_changes_after_the_solar_delays(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    hass.states.async_set(PV, "400", {"unit_of_measurement": "W"})
+    entry = await _setup(
+        hass, loads=[_load("Pool", POOL, 750, 1)],
+        **{CONF_PV_SENSOR: PV, CONF_SOLAR_ON_DELAY: 120, CONF_SOLAR_OFF_DELAY: 300},
+    )
+
+    async def after(seconds: int, pv: str) -> str:
+        freezer.tick(timedelta(seconds=seconds))
+        hass.states.async_set(PV, pv, {"unit_of_measurement": "W"})
+        await _cycle(hass, entry)
+        return _state(hass, entry, "mode")
+
+    assert await after(5, "20") == "normal"  # dusk: below the threshold from now on
+    assert await after(295, "10") == "normal"
+    assert await after(5, "0") == "no_solar"  # 300 s in a row
+    assert await after(3600, "150") == "no_solar"  # dawn
+    assert await after(115, "160") == "no_solar"
+    assert await after(5, "170") == "normal"  # 120 s in a row
+
+
+async def test_first_cycle_after_a_start_takes_the_reading_as_it_is(hass: HomeAssistant) -> None:
+    hass.states.async_set(PV, "0", {"unit_of_measurement": "W"})  # a restart at night
+    entry = await _setup(
+        hass, loads=[_load("Pool", POOL, 750, 1)],
+        **{CONF_PV_SENSOR: PV, CONF_SOLAR_ON_DELAY: 120, CONF_SOLAR_OFF_DELAY: 300},
+    )
+    await _cycle(hass, entry)
+    assert _state(hass, entry, "mode") == "no_solar"

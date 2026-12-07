@@ -473,3 +473,39 @@ async def test_options_cooperative_mode_is_off_until_the_user_enables_it(hass: H
     await hass.async_block_till_done()
     assert get_settings(entry)["cooperative_mode"] is True
     assert entry.runtime_data.coordination.cooperative is True  # reloaded with the new option
+
+
+async def test_options_set_and_clear_the_backup_grid_sensor(hass: HomeAssistant) -> None:
+    entry = await _setup_entry(hass)
+    settings = get_settings(entry)
+    assert settings["backup_grid_sensor"] is None and settings["backup_grid_sign"] == DEFAULT_GRID_SIGN
+    assert (settings["solar_on_delay"], settings["solar_off_delay"]) == (120, 300)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    changes = {
+        "backup_grid_sensor": "sensor.inverter_grid", "backup_grid_sign": GRID_SIGN_EXPORT_POSITIVE,
+        "solar_on_delay": 60, "solar_off_delay": 600,
+    }
+    result = await hass.config_entries.options.async_configure(result["flow_id"], _submit(result, changes))
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    settings = get_settings(entry)
+    assert settings["backup_grid_sensor"] == "sensor.inverter_grid"
+    assert settings["backup_grid_sign"] == GRID_SIGN_EXPORT_POSITIVE
+    assert (settings["solar_on_delay"], settings["solar_off_delay"]) == (60, 600)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    submitted = _submit(result, {})
+    del submitted["backup_grid_sensor"]  # cleared in the form
+    result = await hass.config_entries.options.async_configure(result["flow_id"], submitted)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert get_settings(entry)["backup_grid_sensor"] is None
+
+
+async def test_backup_grid_sensor_must_be_another_sensor(hass: HomeAssistant) -> None:
+    entry = await _setup_entry(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], _submit(result, {"backup_grid_sensor": SENSORS[CONF_IMPORT_SENSOR]})
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"backup_grid_sensor": "backup_grid_sensor"}

@@ -21,6 +21,8 @@ from homeassistant.helpers import selector
 from .const import (
     CONF_AUTO_MANAGE,
     CONF_AUTO_STATE,
+    CONF_BACKUP_GRID_SENSOR,
+    CONF_BACKUP_GRID_SIGN,
     CONF_BASE_LOAD,
     CONF_BUY_PRICE_SENSOR,
     CONF_CIRCUIT_SENSOR,
@@ -79,6 +81,8 @@ from .const import (
     CONF_SHADOW_MODE,
     CONF_SMOOTHING_WINDOW,
     CONF_SOLAR_ENTITY,
+    CONF_SOLAR_OFF_DELAY,
+    CONF_SOLAR_ON_DELAY,
     CONF_SOLAR_THRESHOLD,
     CONF_STALE_TIMEOUT,
     CONF_TARGET_ENTITY,
@@ -137,7 +141,7 @@ URGENCY_ENTITY = selector.EntitySelector(selector.EntitySelectorConfig(domain=UR
 DEADLINE_ENTITY = selector.EntitySelector(selector.EntitySelectorConfig(domain=DEADLINE_DOMAINS))
 SECTIONS = (SECTION_REGULABLE, SECTION_DAILY_TARGET, SECTION_CONTROL)
 OPTIONAL_ENTITIES = (
-    CONF_GRID_SENSOR, CONF_EXPORT_SENSOR, CONF_IMPORT_SENSOR,
+    CONF_GRID_SENSOR, CONF_EXPORT_SENSOR, CONF_IMPORT_SENSOR, CONF_BACKUP_GRID_SENSOR,
     CONF_PV_SENSOR, CONF_ZERO_INJECTION_ENTITY, CONF_GLOBAL_CONDITION, CONF_SEASON_ENTITY,
     CONF_BUY_PRICE_SENSOR, CONF_SELL_PRICE_SENSOR, CONF_SOLAR_ENTITY, CONF_MAINTENANCE_ENTITY,
 )
@@ -182,10 +186,20 @@ def settings_schema(values: dict[str, Any], forecasts: list[tuple[str, str]] | N
             ),
             _optional(CONF_EXPORT_SENSOR, values): POWER_SENSOR,
             _optional(CONF_IMPORT_SENSOR, values): POWER_SENSOR,
+            _optional(CONF_BACKUP_GRID_SENSOR, values): POWER_SENSOR,
+            vol.Required(CONF_BACKUP_GRID_SIGN, default=values[CONF_BACKUP_GRID_SIGN]): selector.SelectSelector(
+                selector.SelectSelectorConfig(options=GRID_SIGNS, translation_key=CONF_GRID_SIGN)
+            ),
             _optional(CONF_PV_SENSOR, values): POWER_SENSOR,
             _optional(CONF_SOLAR_ENTITY, values): SOLAR_ENTITY,
             vol.Required(CONF_SOLAR_THRESHOLD, default=values[CONF_SOLAR_THRESHOLD]): _number(
                 0, 5000, UnitOfPower.WATT
+            ),
+            vol.Required(CONF_SOLAR_ON_DELAY, default=values[CONF_SOLAR_ON_DELAY]): _number(
+                0, 3600, UnitOfTime.SECONDS
+            ),
+            vol.Required(CONF_SOLAR_OFF_DELAY, default=values[CONF_SOLAR_OFF_DELAY]): _number(
+                0, 3600, UnitOfTime.SECONDS
             ),
             _optional(CONF_ZERO_INJECTION_ENTITY, values): BOOLEAN_ENTITY,
             _optional(CONF_GLOBAL_CONDITION, values): BOOLEAN_ENTITY,
@@ -224,11 +238,19 @@ def settings_schema(values: dict[str, Any], forecasts: list[tuple[str, str]] | N
 
 
 def validate_grid(user_input: dict[str, Any]) -> dict[str, str]:
-    """Either one signed grid sensor, or both the export and the import sensors."""
+    """Either one signed grid sensor, or both the export and the import sensors.
+
+    The backup grid sensor must be another one: the same sensor fails at the same time.
+    """
     signed = bool(user_input.get(CONF_GRID_SENSOR))
     split = [bool(user_input.get(key)) for key in (CONF_EXPORT_SENSOR, CONF_IMPORT_SENSOR)]
     if signed == any(split) or (not signed and not all(split)):
         return {"base": "grid_sensors"}
+    backup = user_input.get(CONF_BACKUP_GRID_SENSOR)
+    if backup and backup in (
+        user_input.get(key) for key in (CONF_GRID_SENSOR, CONF_EXPORT_SENSOR, CONF_IMPORT_SENSOR)
+    ):
+        return {CONF_BACKUP_GRID_SENSOR: "backup_grid_sensor"}
     return {}
 
 

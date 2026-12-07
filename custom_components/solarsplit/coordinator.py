@@ -25,6 +25,8 @@ from homeassistant.util import dt as dt_util
 from .const import (
     CONF_AUTO_MANAGE,
     CONF_AUTO_STATE,
+    CONF_BACKUP_GRID_SENSOR,
+    CONF_BACKUP_GRID_SIGN,
     CONF_BASE_LOAD,
     CONF_BUY_PRICE_SENSOR,
     CONF_CIRCUIT_SENSOR,
@@ -83,6 +85,8 @@ from .const import (
     CONF_SHADOW_MODE,
     CONF_SMOOTHING_WINDOW,
     CONF_SOLAR_ENTITY,
+    CONF_SOLAR_OFF_DELAY,
+    CONF_SOLAR_ON_DELAY,
     CONF_SOLAR_THRESHOLD,
     CONF_STALE_TIMEOUT,
     CONF_TARGET_ENTITY,
@@ -95,6 +99,9 @@ from .const import (
     CONF_ZERO_INJECTION_ENTITY,
     DOMAIN,
     GRID_SIGN_EXPORT_NEGATIVE,
+    GRID_SOURCE_BACKUP,
+    GRID_SOURCE_NONE,
+    GRID_SOURCE_PRIMARY,
     LOAD_TYPE_REGULABLE,
     PEER_DOMAIN,
     SOLAR_HYSTERESIS,
@@ -147,6 +154,7 @@ from .planner import (
     reserved_surplus,
 )
 from .settings import config_snapshot, get_settings, load_settings
+from .solar import SolarTracker
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -163,6 +171,7 @@ SEND_EVERY_HOUR = timedelta(hours=1)
 ALLOCATION_CHANGE = 50  # W
 FORECAST_CHANGE = 100  # W in any hour
 MARGIN_CHANGE = 200  # W
+ASSIGNED_STEP = 5  # W: smaller changes of the assigned power are not published (0 W always is)
 
 MODE_NORMAL = "normal"
 MODE_ZERO_INJECTION = "zero_injection"
@@ -529,10 +538,13 @@ class CycleResult:
     shadow: bool
     export_w: float | None  # smoothed; None when a grid reading is missing or frozen
     import_w: float | None
-    assigned_w: float
+    assigned_w: float  # whole W; changes below ASSIGNED_STEP are not published
     decision: Decision
     loads: dict[str, LoadView] = field(default_factory=dict)
-    maintenance: Window | None = None  # readings are not learned from while it lasts
+    # Readings are not learned from while it lasts; if it is `blocking`, nothing is switched
+    maintenance: Window | None = None
+    grid_source: str = GRID_SOURCE_PRIMARY  # where the grid reading came from, or none
+    backup_switches: int = 0  # times the reading moved to the backup sensor today
 
 
 class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
@@ -576,6 +588,16 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         self._started = dt_util.utcnow().timestamp()  # waiting for the forecast counts from here
         self.provisional = False  # the plan lacks the forecast it should have: no grid fill yet
         self.solar = True  # solar production in this cycle
+        self._solar_tracker = SolarTracker(
+            on_delay=self.settings[CONF_SOLAR_ON_DELAY], off_delay=self.settings[CONF_SOLAR_OFF_DELAY]
+        )
+        self._pv_above = True  # last side of the PV threshold seen (kept inside its hysteresis band)
+        self.grid_source = GRID_SOURCE_NONE  # where this cycle's grid reading came from
+        self._grid_used: str | None = None  # the last source that gave a reading
+        self._source_changed: float | None = None  # time the reading last moved to the other source
+        self.backup_switches = 0  # times the reading moved to the backup sensor on `_backup_day`
+        self._backup_day = ""
+        self._assigned = 0  # W, assigned power as published
         self.maintenance = MaintenanceTracker(margin=self.settings[CONF_MAINTENANCE_MARGIN] * 60)
         self.window: Window | None = None  # maintenance window in force in this cycle
         self._device_map: dict[str, tuple[list[str], str | None]] | None = None
@@ -673,6 +695,8 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         self.label_id = data.get("label_id")
         self.profile = HourlyProfile(data.get("surplus", {}))
         self.base = HourlyProfile(data.get("base", {}))
+        grid = data.get("grid", {})
+        self._backup_day, self.backup_switches = grid.get("day", ""), int(grid.get("backup_switches", 0))
         fresh = dt_util.utcnow().timestamp() - data.get("saved_at", 0) <= MARKS_MAX_GAP
         for load_id, saved in data.get("loads", {}).items():
             if load_id not in self.memory:
@@ -690,6 +714,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             "label_id": self.label_id,
             "surplus": self.profile.days,
             "base": self.base.days,
+            "grid": {"day": self._backup_day, "backup_switches": self.backup_switches},
             "loads": {load_id: asdict(memory) for load_id, memory in self.memory.items()},
         }
 
@@ -765,6 +790,50 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         return sum(s[1] for s in self._samples) / n, sum(s[2] for s in self._samples) / n, averages
 
     def _grid(self, now: float) -> tuple[float, float] | None:
+        """Raw export and import in W from the main sensors or, while they give nothing, the backup one.
+
+        None only when neither gives a usable reading. It goes back to the main sensors as
+        soon as they report again. When the reading moves from one source to the other the
+        smoothing starts again, and nothing is switched for one smoothing window
+        (`_source_hold`): two meters never agree to the watt.
+        """
+        if self._backup_day != self._today:
+            self._backup_day, self.backup_switches = self._today, 0
+        reading, source = self._primary_grid(now), GRID_SOURCE_PRIMARY
+        if reading is None and (backup := self.settings[CONF_BACKUP_GRID_SENSOR]) is not None:
+            reading, source = self._signed_grid(now, backup, self.settings[CONF_BACKUP_GRID_SIGN]), GRID_SOURCE_BACKUP
+        if reading is None:
+            self.grid_source = GRID_SOURCE_NONE
+            return None
+        if source == GRID_SOURCE_BACKUP and self.grid_source != GRID_SOURCE_BACKUP and self._grid_used is not None:
+            self.backup_switches += 1  # not the first reading after a start: nothing was left behind
+        if self._grid_used is not None and source != self._grid_used:
+            self._samples.clear()
+            self._source_changed = now
+            _LOGGER.debug("Grid reading now from the %s sensor", source)
+        self.grid_source = self._grid_used = source
+        return reading
+
+    def _source_hold(self, now: float) -> bool:
+        """Whether the grid reading changed of source less than one smoothing window ago."""
+        return (
+            self._source_changed is not None
+            and now - self._source_changed < self.settings[CONF_SMOOTHING_WINDOW]
+        )
+
+    def _signed_grid(self, now: float, entity_id: str, sign: str) -> tuple[float, float] | None:
+        """Export and import from one signed sensor; None if missing or not reported within the timeout."""
+        timeout = self.settings[CONF_STALE_TIMEOUT]
+        state = self._state(entity_id)
+        if (value := read_watts(state)) is None:
+            return None
+        if timeout and now - state.last_reported.timestamp() > timeout:
+            return None
+        if sign == GRID_SIGN_EXPORT_NEGATIVE:
+            value = -value
+        return max(value, 0.0), max(-value, 0.0)
+
+    def _primary_grid(self, now: float) -> tuple[float, float] | None:
         """Raw export and import in W, or None if a reading is missing or frozen.
 
         One signed sensor is frozen when it has not been reported within the timeout.
@@ -775,14 +844,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         """
         timeout = self.settings[CONF_STALE_TIMEOUT]
         if (signed := self.settings[CONF_GRID_SENSOR]) is not None:
-            state = self._state(signed)
-            if (value := read_watts(state)) is None:
-                return None
-            if timeout and now - state.last_reported.timestamp() > timeout:
-                return None
-            if self.settings[CONF_GRID_SIGN] == GRID_SIGN_EXPORT_NEGATIVE:
-                value = -value
-            return max(value, 0.0), max(-value, 0.0)
+            return self._signed_grid(now, signed, self.settings[CONF_GRID_SIGN])
         readings: list[tuple[float, bool]] = []
         for key in (CONF_EXPORT_SENSOR, CONF_IMPORT_SENSOR):
             state = self._state(self.settings[key])
@@ -882,25 +944,45 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             readings[name] = Device(available, uptime, kind)
         return self.maintenance.update(now, entity_on, readings)
 
-    def _solar_production(self) -> bool:
-        """Whether there is solar production.
+    def _solar_reading(self) -> bool | None:
+        """What this cycle's reading says about solar production; None: unknown.
 
-        From the solar production entity (unknown: none, so nothing is switched off for
-        lack of surplus), or else from the PV sensor: on above the threshold, off below it
-        less the hysteresis. Without either the rule does not apply: always production.
+        From the solar production entity, or else from the PV sensor: on above the
+        threshold, off below it less the hysteresis. Without either the rule does not
+        apply: always production.
         """
         if (entity := self.settings[CONF_SOLAR_ENTITY]) is not None:
-            return entity_is_on(self._state(entity)) is True
+            return entity_is_on(self._state(entity))
         if (pv_sensor := self.settings[CONF_PV_SENSOR]) is None:
             return True
         if (pv := read_watts(self._state(pv_sensor))) is None:
-            return False
+            return None
         threshold = self.settings[CONF_SOLAR_THRESHOLD]
         if pv > threshold:
-            return True
-        if pv < threshold - SOLAR_HYSTERESIS:
-            return False
-        return self.solar
+            self._pv_above = True
+        elif pv < threshold - SOLAR_HYSTERESIS:
+            self._pv_above = False
+        return self._pv_above
+
+    def _solar_production(self, now: float) -> bool:
+        """Whether there is solar production.
+
+        The reading must hold for the solar delays before the mode changes, so one odd
+        cycle (a sensor that blinks, a reading of 0 W) changes nothing. Unknown counts as
+        no production, so nothing is switched off for lack of surplus.
+        """
+        return self._solar_tracker.update(now, self._solar_reading())
+
+    def _assigned_power(self, states: list[LoadState]) -> float:
+        """Power of the managed loads that are on, in whole W, as published.
+
+        A load that is off assigns nothing, whatever its meter reads at rest. A change
+        below ASSIGNED_STEP is not published, except going back to 0 W.
+        """
+        value = round(sum(state.consumption for state in states if state.controlled and state.is_on))
+        if value == 0 or abs(value - self._assigned) >= ASSIGNED_STEP:
+            self._assigned = value
+        return float(self._assigned)
 
     def _season(self) -> str | None:
         """The current season (an option of the season entity), or None if it is not usable."""
@@ -1175,7 +1257,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             mode = MODE_ZERO_INJECTION  # probing is not implemented yet: the engine stays paused
         else:
             mode = MODE_NORMAL
-        self.solar = self._solar_production()
+        self.solar = self._solar_production(now)
         if mode == MODE_NORMAL and not self.solar:
             mode = MODE_NO_SOLAR
 
@@ -1199,9 +1281,17 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         self._plan(now, states)
         states = [self._fill(state, now) for state in states]
         self._update_reserve(now, states)
+        # No load is switched while the maintenance entity is on or within its margin, nor
+        # right after the grid reading changed of sensor; the delays start again afterwards.
+        hold = None
+        if self.window is not None and self.window.blocking:
+            hold = Reason.MAINTENANCE
+        elif self._source_hold(now):
+            hold = Reason.SOURCE_CHANGE
         decision = decide(
             now, meas, states, self.engine_config,
             self.last_action, active=mode in (MODE_NORMAL, MODE_NO_SOLAR), pause_reason=pause_reason,
+            hold=hold,
         )
         for load in self.loads:
             memory = self.memory[load.id]
@@ -1239,9 +1329,11 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         return CycleResult(
             time=now, mode=mode, shadow=self.shadow,
             export_w=meas.export_w if meas else None, import_w=meas.import_w if meas else None,
-            assigned_w=sum(s.consumption for s in states if s.controlled),
+            assigned_w=self._assigned_power(states),
             decision=decision,
             maintenance=self.window,
+            grid_source=self.grid_source,
+            backup_switches=self.backup_switches,
             loads={
                 s.id: self._view(
                     s, decision, self.memory[s.id].on_time(now, self._midnight) / 3600,
@@ -1412,6 +1504,8 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             "surplus_profile": self.profile.days,
             "base_profile": self.base.days,
             "forecast": self.forecast,
+            "grid_source": self.grid_source,
+            "backup_switches_today": self.backup_switches,
         }
 
 

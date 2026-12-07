@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.0
+
+Three fixes from days of real use without shadow mode.
+
+- **Backup grid sensor.** New optional settings *Backup grid sensor* and *Sign of the backup grid sensor*: one signed sensor of another meter, with its own sign. While the main grid reading is unavailable, unknown or frozen (not reported within the stale data timeout) SolarSplit reads the backup one, and goes back to the main sensors as soon as they report again. The grid is unknown (`grid_unknown`) only when both fail, and then nothing changes from before. After every change of sensor the smoothing starts again and no load is switched on or off for one smoothing window (new reason `source_change`); the switch-on and switch-off delays start again too. New diagnostic sensor *Grid source* (`primary`, `backup` or `none`) with the attribute `backup_switches_today`.
+- **No decision during maintenance.** Until now the maintenance window only stopped the learning: decisions went on, so a load could be switched while its device was being updated (a pool pump was switched on two minutes into the update script, its switch-on delay met with the script already running). Now, from the first cycle that sees the *Maintenance entity* on and until its margin ends, no load is switched on or off, whatever the cause (surplus, lack of it, grid fill, a daily objective, the season, the global condition): the loads stay as they are, with the new reason `maintenance`. The delays in progress are reset and must be met again afterwards. A minimum still missing stays pending and is planned again. A window opened only by a device that went unavailable or restarted still stops the learning but not the decisions. The *Maintenance in progress* sensor has a new attribute `blocking`. The limit of a regulable load is still written.
+- **The mode no longer changes on one odd reading.** A PV sensor that read 24 W for one cycle, between readings of about 190 W, put the loop in `no_solar` for 5 s, and the loads' reasons with it. Two new settings: *Delay to detect solar production* (120 s) and *Delay to detect no solar production* (300 s). The reading must hold for that long, without a break, before the mode changes; an unknown reading counts as no production but must last as long. Leaving `no_solar` is quicker than entering it: with production the loads are managed again, and a wrong `no_solar` is the one that leaves loads unmanaged. The first reading after a start is taken as it is. Tested on a real cloudy dawn and dusk: the mode changes once in each.
+- **Assigned power without noise.** The *Assigned power* sensor added what every managed load drew, also the loads that were off, so a meter reading a fraction of a watt at rest made it jump between 0 and 1 W. A load that is off adds nothing now; the value is in whole watts, and a change of less than 5 W is not published (going back to 0 W always is). The budget is worked out as before.
+
+### When updating
+
+Nothing changes until you set it up, except that the mode now waits for the solar delays and that the maintenance entity, if you have one, stops the switching. To use the backup: choose the *Backup grid sensor* and its sign in the integration's options, and watch *Grid source* for a few days. The entities and the memory are kept; the *Grid source* sensor is added.
+
 ## 0.7.0
 
 - **Cooperative mode with TankWise, phase 3: the data messages.** In a cooperative session SolarSplit and TankWise now exchange the data messages defined in [docs/coordination-protocol.md](docs/coordination-protocol.md). Both announce them in their hello and only send them to a peer that announced them, so a TankWise of the previous version gets none.

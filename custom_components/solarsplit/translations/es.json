@@ -23,6 +23,8 @@
           "stale_timeout": "Tiempo de datos congelados",
           "grid_sensor": "Sensor de potencia de red con signo",
           "grid_sign": "Signo del sensor de red",
+          "backup_grid_sensor": "Sensor de red de respaldo",
+          "backup_grid_sign": "Signo del sensor de red de respaldo",
           "season_entity": "Entidad de temporada",
           "buy_price_sensor": "Sensor de precio de compra",
           "sell_price_sensor": "Sensor de precio de venta",
@@ -32,6 +34,8 @@
           "base_load": "Consumo base",
           "solar_entity": "Entidad de producción solar",
           "solar_threshold": "Umbral de producción solar",
+          "solar_on_delay": "Retardo para detectar producción solar",
+          "solar_off_delay": "Retardo para detectar que no hay producción solar",
           "maintenance_entity": "Entidad de mantenimiento",
           "maintenance_margin": "Margen tras mantenimiento",
           "cooperative_mode": "Modo cooperativo con TankWise"
@@ -52,6 +56,8 @@
           "stale_timeout": "Una lectura de red distinta de cero que no se informa durante más de este tiempo, o ambos sensores de red sin informar, cuenta como desconocida y el bucle no decide. 0 desactiva la comprobación.",
           "grid_sensor": "Un solo sensor con la potencia de red, exportación e importación con signos opuestos. Usa este o los dos sensores de exportación e importación. Con un solo sensor, una lectura que no se informa en el tiempo de datos congelados es desconocida.",
           "grid_sign": "Solo para el sensor de red con signo: si la exportación es negativa o positiva.",
+          "backup_grid_sensor": "Opcional. Un solo sensor con signo de la potencia de red, de otro medidor, que se usa mientras la lectura de red principal está no disponible, desconocida o congelada (sin informar durante el tiempo de datos congelados). SolarSplit vuelve a los sensores principales en cuanto informan de nuevo, y la red solo es desconocida si fallan los dos. Tras cada cambio de sensor no se enciende ni se apaga nada durante una ventana de suavizado, y los retardos de encendido y apagado empiezan de nuevo.",
+          "backup_grid_sign": "Si la exportación es negativa o positiva en el sensor de respaldo. Puede ser distinto del signo del sensor principal.",
           "season_entity": "Opcional. input_select o select con la temporada actual. Las cargas pueden limitarse a algunas de sus opciones.",
           "buy_price_sensor": "Precio de la energía comprada, en €/kWh, con los atributos price_00h…price_23h (por ejemplo el sensor PVPC de la integración ESIOS). Los precios de mañana se leen de price_next_day_00h… cuando se publican; hasta entonces se estima con la misma hora de hoy. Vacío: sin precios, y el llenado con red usa las últimas horas antes de cada hora límite.",
           "sell_price_sensor": "Precio de la energía exportada, en €/kWh, con los mismos atributos. Una hora con excedente esperado cuesta este precio; vacío: no cuesta nada.",
@@ -60,15 +66,18 @@
           "solar_forecast_entries": "Entradas de Forecast.Solar (u otras integraciones con previsión solar para el panel de Energía), sumadas: por ejemplo una por string. El excedente esperado de una hora es la previsión menos el consumo base de la casa en esa hora. Vacío, o sin datos para una hora: el excedente observado a esa hora en los últimos días.",
           "base_load": "Consumo de la casa sin las cargas de SolarSplit que se usa en una hora con previsión antes de haberla aprendido. Se aprende por hora (mediana de los últimos 7 días) con el sensor de potencia FV y las lecturas de red, menos la potencia de todas las cargas.",
           "solar_entity": "Sensor binario encendido mientras hay producción solar, por ejemplo un ayudante de umbral sobre la potencia FV. Sin producción la gestión de excedentes no aplica: SolarSplit no enciende nada por excedente, deja en paz las cargas que no encendió él (peticiones bajo demanda, cargas encendidas a mano o por automatizaciones) y devuelve su máximo a las regulables; solo apaga las cargas que encendió él por excedente cuando este se acaba, y el llenado con red sigue su plan. Desconocida o no disponible: sin producción.",
-          "solar_threshold": "Sin entidad de producción solar decide el sensor de potencia FV: hay producción por encima de esta potencia, y no la hay por debajo de ella menos 50 W. Sin ninguno de los dos, la regla no se aplica.",
-          "maintenance_entity": "Script, input boolean, sensor binario o interruptor encendido mientras se actualizan dispositivos (por ejemplo el script que actualiza todos los dispositivos ESPHome). Mientras está encendida, y durante el margen posterior, SolarSplit no aprende de las lecturas (consumo base y excedente por hora, potencia por circuito, saturación de las regulables). Sin ella, un dispositivo de una carga que pasa a no disponible y vuelve en menos de 15 minutos, o se reinicia, abre la misma ventana. Las decisiones de seguridad no cambian.",
-          "maintenance_margin": "Minutos que dura la ventana de mantenimiento después de que la entidad se apague, un dispositivo vuelva o se reinicie: los dispositivos se reinician tras actualizarse.",
+          "solar_threshold": "Sin entidad de producción solar decide el sensor de potencia FV: hay producción por encima de esta potencia, y no la hay por debajo de ella menos 50 W. Cualquiera de las dos lecturas debe mantenerse durante los retardos siguientes. Sin ninguno de los dos, la regla no se aplica.",
+          "solar_on_delay": "Segundos seguidos que la lectura debe indicar producción antes de que SolarSplit salga del modo sin sol. 0: al instante.",
+          "solar_off_delay": "Segundos seguidos que la lectura debe indicar que no hay producción (FV por debajo del umbral, entidad apagada o desconocida) antes de que SolarSplit entre en el modo sin sol. Una lectura que parpadea durante un ciclo no cambia nada. 0: al instante.",
+          "maintenance_entity": "Script, input boolean, sensor binario o interruptor encendido mientras se actualizan dispositivos (por ejemplo el script que actualiza todos los dispositivos ESPHome). Desde que se enciende, y durante el margen posterior a que se apague, SolarSplit no enciende ni apaga ninguna carga (ni por excedente, ni por llenado con red, ni por objetivo diario, ni por la condición global): las cargas se quedan como estén, y los retardos de encendido y apagado empiezan de nuevo al acabar. Tampoco aprende de las lecturas (consumo base y excedente por hora, potencia por circuito, saturación de las regulables). Sin ella, un dispositivo de una carga que pasa a no disponible y vuelve en menos de 15 minutos, o se reinicia, abre la misma ventana solo para el aprendizaje: las decisiones siguen.",
+          "maintenance_margin": "Minutos que dura la ventana de mantenimiento después de que la entidad se apague, un dispositivo vuelva o se reinicie: los dispositivos se reinician tras actualizarse. Con la entidad de mantenimiento, durante el margen tampoco se enciende ni se apaga ninguna carga.",
           "cooperative_mode": "Desactivado por defecto. Cuando TankWise gestiona el mismo termo, las dos integraciones intercambian un saludo y un latido por el bus de Home Assistant (ver docs/coordination-protocol.md). En esta versión solo comprueban que la otra está y está sana: no cambia ninguna decisión."
         }
       }
     },
     "error": {
-      "grid_sensors": "Elige el sensor de red con signo, o bien los sensores de exportación e importación."
+      "grid_sensors": "Elige el sensor de red con signo, o bien los sensores de exportación e importación.",
+      "backup_grid_sensor": "El sensor de red de respaldo debe ser distinto de los sensores de red principales."
     }
   },
   "options": {
@@ -91,6 +100,8 @@
           "stale_timeout": "Tiempo de datos congelados",
           "grid_sensor": "Sensor de potencia de red con signo",
           "grid_sign": "Signo del sensor de red",
+          "backup_grid_sensor": "Sensor de red de respaldo",
+          "backup_grid_sign": "Signo del sensor de red de respaldo",
           "season_entity": "Entidad de temporada",
           "buy_price_sensor": "Sensor de precio de compra",
           "sell_price_sensor": "Sensor de precio de venta",
@@ -100,6 +111,8 @@
           "base_load": "Consumo base",
           "solar_entity": "Entidad de producción solar",
           "solar_threshold": "Umbral de producción solar",
+          "solar_on_delay": "Retardo para detectar producción solar",
+          "solar_off_delay": "Retardo para detectar que no hay producción solar",
           "maintenance_entity": "Entidad de mantenimiento",
           "maintenance_margin": "Margen tras mantenimiento",
           "cooperative_mode": "Modo cooperativo con TankWise"
@@ -120,6 +133,8 @@
           "stale_timeout": "Una lectura de red distinta de cero que no se informa durante más de este tiempo, o ambos sensores de red sin informar, cuenta como desconocida y el bucle no decide. 0 desactiva la comprobación.",
           "grid_sensor": "Un solo sensor con la potencia de red, exportación e importación con signos opuestos. Usa este o los dos sensores de exportación e importación. Con un solo sensor, una lectura que no se informa en el tiempo de datos congelados es desconocida.",
           "grid_sign": "Solo para el sensor de red con signo: si la exportación es negativa o positiva.",
+          "backup_grid_sensor": "Opcional. Un solo sensor con signo de la potencia de red, de otro medidor, que se usa mientras la lectura de red principal está no disponible, desconocida o congelada (sin informar durante el tiempo de datos congelados). SolarSplit vuelve a los sensores principales en cuanto informan de nuevo, y la red solo es desconocida si fallan los dos. Tras cada cambio de sensor no se enciende ni se apaga nada durante una ventana de suavizado, y los retardos de encendido y apagado empiezan de nuevo.",
+          "backup_grid_sign": "Si la exportación es negativa o positiva en el sensor de respaldo. Puede ser distinto del signo del sensor principal.",
           "season_entity": "Opcional. input_select o select con la temporada actual. Las cargas pueden limitarse a algunas de sus opciones.",
           "buy_price_sensor": "Precio de la energía comprada, en €/kWh, con los atributos price_00h…price_23h (por ejemplo el sensor PVPC de la integración ESIOS). Los precios de mañana se leen de price_next_day_00h… cuando se publican; hasta entonces se estima con la misma hora de hoy. Vacío: sin precios, y el llenado con red usa las últimas horas antes de cada hora límite.",
           "sell_price_sensor": "Precio de la energía exportada, en €/kWh, con los mismos atributos. Una hora con excedente esperado cuesta este precio; vacío: no cuesta nada.",
@@ -128,15 +143,18 @@
           "solar_forecast_entries": "Entradas de Forecast.Solar (u otras integraciones con previsión solar para el panel de Energía), sumadas: por ejemplo una por string. El excedente esperado de una hora es la previsión menos el consumo base de la casa en esa hora. Vacío, o sin datos para una hora: el excedente observado a esa hora en los últimos días.",
           "base_load": "Consumo de la casa sin las cargas de SolarSplit que se usa en una hora con previsión antes de haberla aprendido. Se aprende por hora (mediana de los últimos 7 días) con el sensor de potencia FV y las lecturas de red, menos la potencia de todas las cargas.",
           "solar_entity": "Sensor binario encendido mientras hay producción solar, por ejemplo un ayudante de umbral sobre la potencia FV. Sin producción la gestión de excedentes no aplica: SolarSplit no enciende nada por excedente, deja en paz las cargas que no encendió él (peticiones bajo demanda, cargas encendidas a mano o por automatizaciones) y devuelve su máximo a las regulables; solo apaga las cargas que encendió él por excedente cuando este se acaba, y el llenado con red sigue su plan. Desconocida o no disponible: sin producción.",
-          "solar_threshold": "Sin entidad de producción solar decide el sensor de potencia FV: hay producción por encima de esta potencia, y no la hay por debajo de ella menos 50 W. Sin ninguno de los dos, la regla no se aplica.",
-          "maintenance_entity": "Script, input boolean, sensor binario o interruptor encendido mientras se actualizan dispositivos (por ejemplo el script que actualiza todos los dispositivos ESPHome). Mientras está encendida, y durante el margen posterior, SolarSplit no aprende de las lecturas (consumo base y excedente por hora, potencia por circuito, saturación de las regulables). Sin ella, un dispositivo de una carga que pasa a no disponible y vuelve en menos de 15 minutos, o se reinicia, abre la misma ventana. Las decisiones de seguridad no cambian.",
-          "maintenance_margin": "Minutos que dura la ventana de mantenimiento después de que la entidad se apague, un dispositivo vuelva o se reinicie: los dispositivos se reinician tras actualizarse.",
+          "solar_threshold": "Sin entidad de producción solar decide el sensor de potencia FV: hay producción por encima de esta potencia, y no la hay por debajo de ella menos 50 W. Cualquiera de las dos lecturas debe mantenerse durante los retardos siguientes. Sin ninguno de los dos, la regla no se aplica.",
+          "solar_on_delay": "Segundos seguidos que la lectura debe indicar producción antes de que SolarSplit salga del modo sin sol. 0: al instante.",
+          "solar_off_delay": "Segundos seguidos que la lectura debe indicar que no hay producción (FV por debajo del umbral, entidad apagada o desconocida) antes de que SolarSplit entre en el modo sin sol. Una lectura que parpadea durante un ciclo no cambia nada. 0: al instante.",
+          "maintenance_entity": "Script, input boolean, sensor binario o interruptor encendido mientras se actualizan dispositivos (por ejemplo el script que actualiza todos los dispositivos ESPHome). Desde que se enciende, y durante el margen posterior a que se apague, SolarSplit no enciende ni apaga ninguna carga (ni por excedente, ni por llenado con red, ni por objetivo diario, ni por la condición global): las cargas se quedan como estén, y los retardos de encendido y apagado empiezan de nuevo al acabar. Tampoco aprende de las lecturas (consumo base y excedente por hora, potencia por circuito, saturación de las regulables). Sin ella, un dispositivo de una carga que pasa a no disponible y vuelve en menos de 15 minutos, o se reinicia, abre la misma ventana solo para el aprendizaje: las decisiones siguen.",
+          "maintenance_margin": "Minutos que dura la ventana de mantenimiento después de que la entidad se apague, un dispositivo vuelva o se reinicie: los dispositivos se reinician tras actualizarse. Con la entidad de mantenimiento, durante el margen tampoco se enciende ni se apaga ninguna carga.",
           "cooperative_mode": "Desactivado por defecto. Cuando TankWise gestiona el mismo termo, las dos integraciones intercambian un saludo y un latido por el bus de Home Assistant (ver docs/coordination-protocol.md). En esta versión solo comprueban que la otra está y está sana: no cambia ninguna decisión."
         }
       }
     },
     "error": {
-      "grid_sensors": "Elige el sensor de red con signo, o bien los sensores de exportación e importación."
+      "grid_sensors": "Elige el sensor de red con signo, o bien los sensores de exportación e importación.",
+      "backup_grid_sensor": "El sensor de red de respaldo debe ser distinto de los sensores de red principales."
     }
   },
   "config_subentries": {
@@ -459,6 +477,19 @@
           "no_solar": "Sin sol"
         }
       },
+      "grid_source": {
+        "name": "Fuente de red",
+        "state": {
+          "primary": "Sensores principales",
+          "backup": "Sensor de respaldo",
+          "none": "Ninguna"
+        },
+        "state_attributes": {
+          "backup_switches_today": {
+            "name": "Cambios a respaldo hoy"
+          }
+        }
+      },
       "last_decision": {
         "name": "Última decisión",
         "state": {
@@ -505,7 +536,9 @@
               "grid_fill": "Completando el mínimo con red (horas más baratas)",
               "grid_fill_no_price": "Completando el mínimo con red (sin precios: últimas horas)",
               "grid_limit": "El llenado con red superaría la potencia contratada",
-              "no_solar": "Sin producción solar: se deja como está"
+              "no_solar": "Sin producción solar: se deja como está",
+              "maintenance": "Mantenimiento: no se enciende ni se apaga nada",
+              "source_change": "Cambio de sensor de red: esperando la ventana de suavizado"
             }
           },
           "budget": {
@@ -618,7 +651,9 @@
           "grid_fill": "Completando el mínimo con red (horas más baratas)",
           "grid_fill_no_price": "Completando el mínimo con red (sin precios: últimas horas)",
           "grid_limit": "El llenado con red superaría la potencia contratada",
-          "no_solar": "Sin producción solar: se deja como está"
+          "no_solar": "Sin producción solar: se deja como está",
+          "maintenance": "Mantenimiento: no se enciende ni se apaga nada",
+          "source_change": "Cambio de sensor de red: esperando la ventana de suavizado"
         }
       },
       "on_today": {
@@ -731,6 +766,9 @@
           },
           "devices": {
             "name": "Dispositivos"
+          },
+          "blocking": {
+            "name": "Decisiones en espera"
           }
         }
       }

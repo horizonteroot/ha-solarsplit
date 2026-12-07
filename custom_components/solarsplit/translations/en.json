@@ -23,6 +23,8 @@
           "stale_timeout": "Stale data timeout",
           "grid_sensor": "Signed grid power sensor",
           "grid_sign": "Sign of the grid sensor",
+          "backup_grid_sensor": "Backup grid sensor",
+          "backup_grid_sign": "Sign of the backup grid sensor",
           "season_entity": "Season entity",
           "buy_price_sensor": "Buy price sensor",
           "sell_price_sensor": "Sell price sensor",
@@ -32,6 +34,8 @@
           "base_load": "Base load",
           "solar_entity": "Solar production entity",
           "solar_threshold": "Solar production threshold",
+          "solar_on_delay": "Delay to detect solar production",
+          "solar_off_delay": "Delay to detect no solar production",
           "maintenance_entity": "Maintenance entity",
           "maintenance_margin": "Margin after maintenance",
           "cooperative_mode": "Cooperative mode with TankWise"
@@ -52,6 +56,8 @@
           "stale_timeout": "A non-zero grid reading not reported for longer than this, or both grid sensors quiet, counts as unknown and the loop decides nothing. 0 disables the check.",
           "grid_sensor": "One sensor with the grid power, export and import with opposite signs. Use either this one or both the export and import sensors. With one sensor, a reading not reported within the stale data timeout is unknown.",
           "grid_sign": "Only for the signed grid sensor: whether export is negative or positive.",
+          "backup_grid_sensor": "Optional. One signed sensor with the grid power, from another meter, used while the main grid reading is unavailable, unknown or frozen (not reported within the stale data timeout). SolarSplit goes back to the main sensors as soon as they report again, and the grid is unknown only when both fail. After every change of sensor nothing is switched for one smoothing window, and the switch-on and switch-off delays start again.",
+          "backup_grid_sign": "Whether export is negative or positive on the backup sensor. It can differ from the main sensor's.",
           "season_entity": "Optional input select or select with the current season. Loads can be limited to some of its options.",
           "buy_price_sensor": "Price of the energy bought, in €/kWh, with the attributes price_00h…price_23h (for example the PVPC sensor of the ESIOS integration). Tomorrow's prices are read from price_next_day_00h… when published; until then the same hour of today is the estimate. Empty: no prices, and grid fill uses the last hours before each deadline.",
           "sell_price_sensor": "Price of the energy exported, in €/kWh, with the same attributes. An hour with expected surplus costs this price; empty: it costs nothing.",
@@ -60,15 +66,18 @@
           "solar_forecast_entries": "Forecast.Solar entries (or other integrations with a solar forecast for the Energy dashboard), summed: for example one per string. The expected surplus of an hour is the forecast less the house's base load at that hour. Empty, or without data for an hour: the surplus seen at that hour on the last days.",
           "base_load": "House consumption without SolarSplit's loads used at an hour with a forecast before that hour has been learned. It is learned per hour (median of the last 7 days) from the PV power sensor and the grid readings, less the power of every load.",
           "solar_entity": "Binary sensor that is on while there is solar production, for example a threshold helper on the PV power. Without production surplus management does not apply: SolarSplit switches nothing on by surplus, leaves loads it did not switch on alone (on-demand requests, loads switched on by hand or by automations) and gives regulable loads their maximum back; it only switches off the loads it switched on by surplus when the surplus is gone, and grid fill follows its plan. Unknown or unavailable: no production.",
-          "solar_threshold": "Without a solar production entity, the PV power sensor decides: production above this power, and none below it less 50 W. Without either, the rule does not apply.",
-          "maintenance_entity": "Script, input boolean, binary sensor or switch that is on while devices are being updated (for example the script that updates every ESPHome device). While it is on, and for the margin after, SolarSplit does not learn from the readings (base load and surplus per hour, power from the circuit, saturation of regulable loads). Without it, a device of a load that goes unavailable and comes back within 15 minutes, or restarts, opens the same window. Safety decisions do not change.",
-          "maintenance_margin": "Minutes the maintenance window lasts after the entity goes off, a device comes back or restarts: devices restart after their update.",
+          "solar_threshold": "Without a solar production entity, the PV power sensor decides: production above this power, and none below it less 50 W. Either reading must hold for the delays below. Without either, the rule does not apply.",
+          "solar_on_delay": "Seconds the reading must show production, without a break, before SolarSplit leaves the mode without solar production. 0: at once.",
+          "solar_off_delay": "Seconds the reading must show no production (PV below the threshold, entity off or unknown), without a break, before SolarSplit enters the mode without solar production. A reading that blinks for one cycle changes nothing. 0: at once.",
+          "maintenance_entity": "Script, input boolean, binary sensor or switch that is on while devices are being updated (for example the script that updates every ESPHome device). From the moment it is on, and for the margin after it goes off, SolarSplit switches no load on or off (not for surplus, grid fill, a daily objective or the global condition): the loads stay as they are, and the switch-on and switch-off delays start again afterwards. It does not learn from the readings either (base load and surplus per hour, power from the circuit, saturation of regulable loads). Without it, a device of a load that goes unavailable and comes back within 15 minutes, or restarts, opens the same window for learning only: decisions go on.",
+          "maintenance_margin": "Minutes the maintenance window lasts after the entity goes off, a device comes back or restarts: devices restart after their update. With the maintenance entity, no load is switched during the margin either.",
           "cooperative_mode": "Off by default. When TankWise manages the same water heater, both integrations exchange a hello and a heartbeat on the Home Assistant bus (see docs/coordination-protocol.md). In this version they only check that the other one is there and healthy: no decision changes."
         }
       }
     },
     "error": {
-      "grid_sensors": "Choose either the signed grid sensor, or both the export and the import sensors."
+      "grid_sensors": "Choose either the signed grid sensor, or both the export and the import sensors.",
+      "backup_grid_sensor": "The backup grid sensor must be different from the main grid sensors."
     }
   },
   "options": {
@@ -91,6 +100,8 @@
           "stale_timeout": "Stale data timeout",
           "grid_sensor": "Signed grid power sensor",
           "grid_sign": "Sign of the grid sensor",
+          "backup_grid_sensor": "Backup grid sensor",
+          "backup_grid_sign": "Sign of the backup grid sensor",
           "season_entity": "Season entity",
           "buy_price_sensor": "Buy price sensor",
           "sell_price_sensor": "Sell price sensor",
@@ -100,6 +111,8 @@
           "base_load": "Base load",
           "solar_entity": "Solar production entity",
           "solar_threshold": "Solar production threshold",
+          "solar_on_delay": "Delay to detect solar production",
+          "solar_off_delay": "Delay to detect no solar production",
           "maintenance_entity": "Maintenance entity",
           "maintenance_margin": "Margin after maintenance",
           "cooperative_mode": "Cooperative mode with TankWise"
@@ -120,6 +133,8 @@
           "stale_timeout": "A non-zero grid reading not reported for longer than this, or both grid sensors quiet, counts as unknown and the loop decides nothing. 0 disables the check.",
           "grid_sensor": "One sensor with the grid power, export and import with opposite signs. Use either this one or both the export and import sensors. With one sensor, a reading not reported within the stale data timeout is unknown.",
           "grid_sign": "Only for the signed grid sensor: whether export is negative or positive.",
+          "backup_grid_sensor": "Optional. One signed sensor with the grid power, from another meter, used while the main grid reading is unavailable, unknown or frozen (not reported within the stale data timeout). SolarSplit goes back to the main sensors as soon as they report again, and the grid is unknown only when both fail. After every change of sensor nothing is switched for one smoothing window, and the switch-on and switch-off delays start again.",
+          "backup_grid_sign": "Whether export is negative or positive on the backup sensor. It can differ from the main sensor's.",
           "season_entity": "Optional input select or select with the current season. Loads can be limited to some of its options.",
           "buy_price_sensor": "Price of the energy bought, in €/kWh, with the attributes price_00h…price_23h (for example the PVPC sensor of the ESIOS integration). Tomorrow's prices are read from price_next_day_00h… when published; until then the same hour of today is the estimate. Empty: no prices, and grid fill uses the last hours before each deadline.",
           "sell_price_sensor": "Price of the energy exported, in €/kWh, with the same attributes. An hour with expected surplus costs this price; empty: it costs nothing.",
@@ -128,15 +143,18 @@
           "solar_forecast_entries": "Forecast.Solar entries (or other integrations with a solar forecast for the Energy dashboard), summed: for example one per string. The expected surplus of an hour is the forecast less the house's base load at that hour. Empty, or without data for an hour: the surplus seen at that hour on the last days.",
           "base_load": "House consumption without SolarSplit's loads used at an hour with a forecast before that hour has been learned. It is learned per hour (median of the last 7 days) from the PV power sensor and the grid readings, less the power of every load.",
           "solar_entity": "Binary sensor that is on while there is solar production, for example a threshold helper on the PV power. Without production surplus management does not apply: SolarSplit switches nothing on by surplus, leaves loads it did not switch on alone (on-demand requests, loads switched on by hand or by automations) and gives regulable loads their maximum back; it only switches off the loads it switched on by surplus when the surplus is gone, and grid fill follows its plan. Unknown or unavailable: no production.",
-          "solar_threshold": "Without a solar production entity, the PV power sensor decides: production above this power, and none below it less 50 W. Without either, the rule does not apply.",
-          "maintenance_entity": "Script, input boolean, binary sensor or switch that is on while devices are being updated (for example the script that updates every ESPHome device). While it is on, and for the margin after, SolarSplit does not learn from the readings (base load and surplus per hour, power from the circuit, saturation of regulable loads). Without it, a device of a load that goes unavailable and comes back within 15 minutes, or restarts, opens the same window. Safety decisions do not change.",
-          "maintenance_margin": "Minutes the maintenance window lasts after the entity goes off, a device comes back or restarts: devices restart after their update.",
+          "solar_threshold": "Without a solar production entity, the PV power sensor decides: production above this power, and none below it less 50 W. Either reading must hold for the delays below. Without either, the rule does not apply.",
+          "solar_on_delay": "Seconds the reading must show production, without a break, before SolarSplit leaves the mode without solar production. 0: at once.",
+          "solar_off_delay": "Seconds the reading must show no production (PV below the threshold, entity off or unknown), without a break, before SolarSplit enters the mode without solar production. A reading that blinks for one cycle changes nothing. 0: at once.",
+          "maintenance_entity": "Script, input boolean, binary sensor or switch that is on while devices are being updated (for example the script that updates every ESPHome device). From the moment it is on, and for the margin after it goes off, SolarSplit switches no load on or off (not for surplus, grid fill, a daily objective or the global condition): the loads stay as they are, and the switch-on and switch-off delays start again afterwards. It does not learn from the readings either (base load and surplus per hour, power from the circuit, saturation of regulable loads). Without it, a device of a load that goes unavailable and comes back within 15 minutes, or restarts, opens the same window for learning only: decisions go on.",
+          "maintenance_margin": "Minutes the maintenance window lasts after the entity goes off, a device comes back or restarts: devices restart after their update. With the maintenance entity, no load is switched during the margin either.",
           "cooperative_mode": "Off by default. When TankWise manages the same water heater, both integrations exchange a hello and a heartbeat on the Home Assistant bus (see docs/coordination-protocol.md). In this version they only check that the other one is there and healthy: no decision changes."
         }
       }
     },
     "error": {
-      "grid_sensors": "Choose either the signed grid sensor, or both the export and the import sensors."
+      "grid_sensors": "Choose either the signed grid sensor, or both the export and the import sensors.",
+      "backup_grid_sensor": "The backup grid sensor must be different from the main grid sensors."
     }
   },
   "config_subentries": {
@@ -459,6 +477,19 @@
           "no_solar": "No solar production"
         }
       },
+      "grid_source": {
+        "name": "Grid source",
+        "state": {
+          "primary": "Main sensors",
+          "backup": "Backup sensor",
+          "none": "None"
+        },
+        "state_attributes": {
+          "backup_switches_today": {
+            "name": "Switches to backup today"
+          }
+        }
+      },
       "last_decision": {
         "name": "Last decision",
         "state": {
@@ -505,7 +536,9 @@
               "grid_fill": "Filling the minimum from the grid (cheapest hours)",
               "grid_fill_no_price": "Filling the minimum from the grid (no prices: last hours)",
               "grid_limit": "Grid fill would exceed the contracted power",
-              "no_solar": "No solar production: left as it is"
+              "no_solar": "No solar production: left as it is",
+              "maintenance": "Maintenance: nothing is switched",
+              "source_change": "Grid sensor changed: waiting for the smoothing window"
             }
           },
           "budget": {
@@ -618,7 +651,9 @@
           "grid_fill": "Filling the minimum from the grid (cheapest hours)",
           "grid_fill_no_price": "Filling the minimum from the grid (no prices: last hours)",
           "grid_limit": "Grid fill would exceed the contracted power",
-          "no_solar": "No solar production: left as it is"
+          "no_solar": "No solar production: left as it is",
+          "maintenance": "Maintenance: nothing is switched",
+          "source_change": "Grid sensor changed: waiting for the smoothing window"
         }
       },
       "on_today": {
@@ -731,6 +766,9 @@
           },
           "devices": {
             "name": "Devices"
+          },
+          "blocking": {
+            "name": "Decisions on hold"
           }
         }
       }
