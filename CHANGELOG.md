@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.8.0
+## 0.8.0 (2026-12-07)
 
 Three fixes from days of real use without shadow mode.
 
@@ -13,7 +13,7 @@ Three fixes from days of real use without shadow mode.
 
 Nothing changes until you set it up, except that the mode now waits for the solar delays and that the maintenance entity, if you have one, stops the switching. To use the backup: choose the *Backup grid sensor* and its sign in the integration's options, and watch *Grid source* for a few days. The entities and the memory are kept; the *Grid source* sensor is added.
 
-## 0.7.0
+## 0.7.0 (2026-12-06)
 
 - **Cooperative mode with TankWise, phase 3: the data messages.** In a cooperative session SolarSplit and TankWise now exchange the data messages defined in [docs/coordination-protocol.md](docs/coordination-protocol.md). Both announce them in their hello and only send them to a peer that announced them, so a TankWise of the previous version gets none.
 - SolarSplit sends `solar_state` (production, mode, shadow), `power_margin` (import left before the contracted power less the margin, and the grid fill), `solar_allocation` (only with solar production: the sun the water heater takes now, the kWh it took today and its place in the priority walk) and `surplus_forecast` (the expected surplus of every hour until the end of tomorrow, the reserve and the reserve if the heater were not urgent). **TankWise plans with this reserve instead of reading the *Reserved surplus* sensor.**
@@ -28,7 +28,7 @@ Nothing changes until you set it up, except that the mode now waits for the sola
 
 Nothing to do: the settings and the entities do not change, and the new load option is off. Update TankWise to 0.19.0 too so that the data messages flow; with an older TankWise the session works as in 0.6.0. The *Reserved surplus* sensor stays: TankWise uses it when the session is not cooperative.
 
-## 0.6.0
+## 0.6.0 (2026-12-03)
 
 - **Cooperative mode with TankWise, phases 1 and 2.** The contract between the two integrations is the new [docs/coordination-protocol.md](docs/coordination-protocol.md), the same file in both repositories: detection, the `energy_coordination` events on the Home Assistant bus, the hello with the protocol version (1), the heartbeat every 60 s, the mode states and the behaviour in every situation, and the data messages of the next phases (defined, not implemented).
 - SolarSplit detects a loaded TankWise entry that manages the same water heater (an entity of a regulable load's regulator in common, or entities of the same regulator device), greets it and sends it a heartbeat every 60 s. Without a heartbeat for 5 minutes the mode is `degraded` and SolarSplit goes on alone; a reload or a restart of either one recovers by itself. With only SolarSplit installed nothing is sent and the mode stays `independent`.
