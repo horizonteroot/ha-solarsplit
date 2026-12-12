@@ -12,12 +12,14 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any
 
+import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.const import CONF_NAME, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
@@ -39,6 +41,17 @@ from .const import (
     CONF_DEADLINE,
     CONF_DEADLINE_ENTITY,
     CONF_EXPORT_SENSOR,
+    CONF_FEED_AVAILABLE_ENTITY,
+    CONF_FEED_AVAILABLE_STATE,
+    CONF_FEED_INTERVAL,
+    CONF_FEED_MAX_CURRENT,
+    CONF_FEED_MAX_POWER,
+    CONF_FEED_MIN_CURRENT,
+    CONF_FEED_MIN_POWER,
+    CONF_FEED_RETAIN,
+    CONF_FEED_TOPIC,
+    CONF_FEED_VOLTAGE,
+    CONF_FEED_VOLTAGE_SENSOR,
     CONF_FORECAST_ENTRIES,
     CONF_GLOBAL_CONDITION,
     CONF_GRID_MARGIN,
@@ -102,7 +115,10 @@ from .const import (
     GRID_SOURCE_BACKUP,
     GRID_SOURCE_NONE,
     GRID_SOURCE_PRIMARY,
+    LOAD_TYPE_GRID_FEED,
     LOAD_TYPE_REGULABLE,
+    LOAD_TYPE_RELAY,
+    MQTT_DOMAIN,
     PEER_DOMAIN,
     SOLAR_HYSTERESIS,
 )
@@ -121,6 +137,7 @@ from .engine import (
     Action,
     Decision,
     EngineConfig,
+    GridFeed,
     LoadKind,
     LoadState,
     Measurements,
@@ -172,6 +189,8 @@ ALLOCATION_CHANGE = 50  # W
 FORECAST_CHANGE = 100  # W in any hour
 MARGIN_CHANGE = 200  # W
 ASSIGNED_STEP = 5  # W: smaller changes of the assigned power are not published (0 W always is)
+FEED_SLACK = 0.5  # s a virtual grid may go out early, so a cycle that runs a little soon still publishes
+ISSUE_MQTT = "mqtt_missing"  # a grid-feed load cannot publish: the MQTT integration is not set up
 
 MODE_NORMAL = "normal"
 MODE_ZERO_INJECTION = "zero_injection"
@@ -312,16 +331,31 @@ class LoadConfig:
     min_priority: int = 0  # priority while the minimum is not met; 0 = the normal one
     window_start: str | None = None  # preferred window for grid fill
     window_end: str | None = None
+    grid_feed: bool = False  # it regulates itself from the grid power SolarSplit publishes for it
+    feed_topic: str = ""  # MQTT topic of that grid power
+    feed_retain: bool = False
+    feed_interval: float = 0  # s between two publications
+    feed_min_power: float = 0  # W below which it does not start; 0: from the current
+    feed_min_current: float = 0  # A
+    feed_max_power: float = 0  # W; 0: from the current
+    feed_max_current: float = 0  # A
+    feed_voltage: float = 0  # V
+    feed_voltage_sensor: str | None = None
+    available_entity: str | None = None  # it can take surplus while this entity has the state below
+    available_state: str = ""
 
     @classmethod
     def from_subentry(cls, subentry: ConfigSubentry) -> LoadConfig:
         """Build from a load subentry."""
         s = load_settings(subentry)
+        relay = s[CONF_LOAD_TYPE] == LOAD_TYPE_RELAY
+        feed = s[CONF_LOAD_TYPE] == LOAD_TYPE_GRID_FEED
         return cls(
             id=subentry.subentry_id,
             name=s.get(CONF_NAME) or subentry.title,
-            entity_id=s[CONF_LOAD_ENTITY],
-            nominal_w=float(s[CONF_NOMINAL_POWER]),
+            # A grid-feed load has nothing to switch: no entity, and no nominal power.
+            entity_id="" if feed else s[CONF_LOAD_ENTITY],
+            nominal_w=float(s[CONF_NOMINAL_POWER] or 0),
             power_sensor=s[CONF_POWER_SENSOR],
             priority=int(s[CONF_PRIORITY]),
             no_skip=s[CONF_NO_SKIP],
@@ -334,7 +368,7 @@ class LoadConfig:
             condition_state=s[CONF_CONDITION_STATE],
             respect_manual=s[CONF_RESPECT_MANUAL],
             hvac_mode=s[CONF_HVAC_MODE],
-            variable_entity=s[CONF_VARIABLE_ENTITY],
+            variable_entity=None if feed else s[CONF_VARIABLE_ENTITY],
             regulable=s[CONF_LOAD_TYPE] == LOAD_TYPE_REGULABLE,
             limit_entity=s[CONF_LIMIT_ENTITY],
             mode_entity=s[CONF_MODE_ENTITY],
@@ -345,26 +379,39 @@ class LoadConfig:
             limit_interval=float(s[CONF_LIMIT_INTERVAL]),
             output_entity=s[CONF_OUTPUT_ENTITY],
             hours_sensor=s[CONF_HOURS_SENSOR],
-            target_entity=s[CONF_TARGET_ENTITY],
-            target_hours=float(s[CONF_TARGET_HOURS]),
-            # A regulable load is never switched: requests make no sense for it.
-            on_demand=bool(s[CONF_ON_DEMAND]) and s[CONF_LOAD_TYPE] != LOAD_TYPE_REGULABLE,
+            # A grid-feed load cannot be stopped: a maximum of hours makes no sense for it.
+            target_entity=None if feed else s[CONF_TARGET_ENTITY],
+            target_hours=0 if feed else float(s[CONF_TARGET_HOURS]),
+            # Only a relay load is switched: requests make no sense for the others.
+            on_demand=bool(s[CONF_ON_DEMAND]) and relay,
             auto_manage=bool(s[CONF_AUTO_MANAGE]),
-            request_first=bool(s[CONF_REQUEST_FIRST]) and bool(s[CONF_ON_DEMAND]),
+            request_first=bool(s[CONF_REQUEST_FIRST]) and bool(s[CONF_ON_DEMAND]) and relay,
             manage_at=s[CONF_MANAGE_AT] or "00:00:00",
             seasons=tuple(s[CONF_SEASONS] or ()),
-            circuit_sensor=s[CONF_CIRCUIT_SENSOR],
+            circuit_sensor=None if feed else s[CONF_CIRCUIT_SENSOR],
             urgency_entity=s[CONF_URGENCY_ENTITY],
             urgency_priority=int(s[CONF_URGENCY_PRIORITY]),
-            # A regulable load is never switched: SolarSplit cannot guarantee it hours.
-            min_hours=0 if s[CONF_LOAD_TYPE] == LOAD_TYPE_REGULABLE else float(s[CONF_MIN_HOURS] or 0),
-            min_entity=None if s[CONF_LOAD_TYPE] == LOAD_TYPE_REGULABLE else s[CONF_MIN_ENTITY],
+            # Only a relay load is switched: SolarSplit cannot guarantee the others hours.
+            min_hours=float(s[CONF_MIN_HOURS] or 0) if relay else 0,
+            min_entity=s[CONF_MIN_ENTITY] if relay else None,
             day_start=s[CONF_DAY_START] or "00:00:00",
             deadline=s[CONF_DEADLINE] or None,
             deadline_entity=s[CONF_DEADLINE_ENTITY],
             min_priority=int(s[CONF_MIN_PRIORITY] or 0),
             window_start=s[CONF_WINDOW_START] or None,
             window_end=s[CONF_WINDOW_END] or None,
+            grid_feed=feed,
+            feed_topic=s[CONF_FEED_TOPIC] or "",
+            feed_retain=bool(s[CONF_FEED_RETAIN]),
+            feed_interval=float(s[CONF_FEED_INTERVAL]),
+            feed_min_power=float(s[CONF_FEED_MIN_POWER] or 0),
+            feed_min_current=float(s[CONF_FEED_MIN_CURRENT] or 0),
+            feed_max_power=float(s[CONF_FEED_MAX_POWER] or 0),
+            feed_max_current=float(s[CONF_FEED_MAX_CURRENT] or 0),
+            feed_voltage=float(s[CONF_FEED_VOLTAGE] or 0),
+            feed_voltage_sensor=s[CONF_FEED_VOLTAGE_SENSOR],
+            available_entity=s[CONF_FEED_AVAILABLE_ENTITY],
+            available_state=s[CONF_FEED_AVAILABLE_STATE],
         )
 
     @property
@@ -409,7 +456,8 @@ class LoadMemory:
     rearm_at: float | None = None  # Manage switches back on at this time (auto manage)
     learned: list[float] = field(default_factory=list)  # W, last jumps of its circuit when it switched
     learned_at: float | None = None  # time of the change of the last valid measurement
-    saturated_since: float | None = None  # regulable: since when it cannot take more
+    saturated_since: float | None = None  # regulable or grid feed: since when it cannot take more
+    saturated_w: float | None = None  # grid feed: the power it settled at once saturated
     solar_today: float = 0  # kWh of surplus it took today (regulable: told to TankWise)
 
     def new_day(self, today: str, day_start: float | None = None, midnight: float | None = None) -> None:
@@ -514,6 +562,19 @@ class Objective:
 
 
 @dataclass(frozen=True)
+class FeedView:
+    """The grid a grid-feed load is told in a cycle. W; positive is import, negative is export."""
+
+    real: float | None  # the grid reading now; None: unknown, nothing is published
+    reserve: float  # what the loads ahead of it still take or need
+    sources: dict[str, float]  # load name: W of that reserve
+    virtual: float | None  # the real grid plus the reserve
+    publishing: bool  # it goes out to the MQTT topic (not in shadow mode, nor without MQTT)
+    minimum: float  # W below which the load does not start
+    available: bool  # the load can take surplus now
+
+
+@dataclass(frozen=True)
 class LoadView:
     """A load as the entities show it after a cycle."""
 
@@ -527,6 +588,7 @@ class LoadView:
     saturated: bool = False  # regulable: it cannot take more surplus
     objective: Objective | None = None
     plan: Plan | None = None
+    feed: FeedView | None = None  # grid feed: the grid it is told
 
 
 @dataclass(frozen=True)
@@ -623,6 +685,8 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         )
         self.heater_ids: set[str] = set()  # regulable loads on TankWise's heater, in this cycle
         self._last_cycle: float | None = None  # time of the previous cycle
+        self._feed_sent: dict[str, float] = {}  # time each grid-feed load's grid was last published
+        self._feed_failed: set[str] = set()  # grid-feed loads whose last publication failed (logged once)
 
     def _regulator_entities(self) -> list[str]:
         """Entities of the regulable loads' regulators, announced to TankWise to tell the same heater."""
@@ -703,7 +767,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
                 continue  # load deleted since
             memory = LoadMemory(**{k: v for k, v in saved.items() if k in LoadMemory.__dataclass_fields__})
             if not fresh:
-                memory.on_since = memory.off_since = memory.saturated_since = None
+                memory.on_since = memory.off_since = memory.saturated_since = memory.saturated_w = None
             self.memory[load_id] = memory
 
     def _memory_data(self) -> dict[str, Any]:
@@ -1001,6 +1065,8 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         self, load: LoadConfig, global_on: bool | None, now: float, season: str | None = None
     ) -> LoadState:
         """Engine input for one load."""
+        if load.grid_feed:
+            return self._feed_state(load, global_on, now, season)
         memory = self.memory[load.id]
         state = self._state(load.entity_id)
         is_on = load_is_on(state)
@@ -1122,6 +1188,125 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             urgency_priority=urgency_priority,
             saturated_since=saturated_since,
         )
+
+    def _feed_state(self, load: LoadConfig, global_on: bool | None, now: float, season: str | None) -> LoadState:
+        """Engine input for a grid-feed load: never switched, known only by the power it draws."""
+        memory = self.memory[load.id]
+        meter = self._state(load.power_sensor)
+        actual_w = read_watts(meter)
+        # "On" is drawing power: it counts its time on today, like any other load.
+        drawing = None if actual_w is None else actual_w > self.engine_config.feed_idle
+        day_start = _occurrence(load.day_start, dt_util.utc_from_timestamp(now), after=False).timestamp()
+        memory.new_day(self._today, day_start, self._midnight)
+        was_drawing = memory.last_seen
+        memory.observe(drawing, meter, detect_off=False, midnight=self._midnight, solar=self.solar, now=now)
+        if load.auto_manage and not memory.managed and (
+            (was_drawing and drawing is False) or (memory.rearm_at is not None and now >= memory.rearm_at)
+        ):
+            self.set_managed(load.id, True)
+        self.objectives[load.id] = self._objective(load, memory, now)
+        # Available for surplus: the usage condition and the availability entity (the car is
+        # plugged in, the charger is in its eco mode). Unknown is unknown: nothing is reserved.
+        conditions = [
+            entity_has_state(self._state(entity), state)
+            for entity, state in (
+                (load.condition_entity, load.condition_state), (load.available_entity, load.available_state),
+            ) if entity is not None
+        ]
+        eligible = False if False in conditions else None if None in conditions else True
+        # The voltage sensor turns the currents into power; while it is unknown the fixed voltage does.
+        volts = read_number(self._state(load.feed_voltage_sensor)) or load.feed_voltage
+        minimum = load.feed_min_power or load.feed_min_current * volts
+        maximum = max(load.feed_max_power or load.feed_max_current * volts, minimum)
+        return LoadState(
+            id=load.id,
+            priority=load.priority,
+            nominal_w=maximum,
+            is_on=bool(drawing),
+            actual_w=actual_w,
+            kind=LoadKind.GRID_FEED,
+            managed=memory.managed,
+            # Unknown data is unknown, never 0 W; and without MQTT it cannot be told anything.
+            available=actual_w is not None and self._mqtt_ready(),
+            global_ok=True if not load.respect_global else global_on,
+            eligible=eligible,
+            last_change=memory.last_change,
+            in_season=self._in_season(load, season),
+            solar=self.solar,
+            # Unknown urgency is not urgency: the normal order is the safe one.
+            urgent=load.urgency_entity is not None and entity_is_on(self._state(load.urgency_entity)) is True,
+            urgency_priority=load.urgency_priority if load.urgency_entity else None,
+            saturated_since=memory.saturated_since,
+            saturated_w=memory.saturated_w,
+            feed=GridFeed(minimum, maximum),
+        )
+
+    def _mqtt_ready(self) -> bool:
+        """Whether Home Assistant's MQTT integration is set up: its publish service exists."""
+        return self.hass.services.has_service(MQTT_DOMAIN, "publish")
+
+    async def _async_publish_feeds(
+        self, now: float, mode: str, meas: Measurements | None, decision: Decision, states: list[LoadState]
+    ) -> dict[str, FeedView]:
+        """Publish the grid every grid-feed load is told: the real one plus what the loads ahead still claim.
+
+        Only the real grid, with nothing reserved, while the load is not walked by the engine
+        (not available, not managed, no solar production, loop paused) and in a maintenance
+        window: the load then behaves as it would alone. Nothing at all while the grid is
+        unknown, so the load's own watchdog acts, nor in shadow mode, nor without MQTT.
+        """
+        names = {load.id: load.name for load in self.loads}
+        views: dict[str, FeedView] = {}
+        for load, state in zip(self.loads, states, strict=True):
+            if not load.grid_feed:
+                continue
+            mqtt = self._mqtt_ready()
+            self._mqtt_issue(load, missing=not mqtt)
+            grid = decision.feeds.get(load.id)
+            reserved = grid is not None and self.window is None and mode == MODE_NORMAL
+            real = None if meas is None else -meas.net_now
+            reserve = grid.reserve if reserved else 0.0
+            virtual = None if real is None else real + reserve
+            publishing = virtual is not None and mqtt and not self.shadow and bool(load.feed_topic)
+            views[load.id] = FeedView(
+                real, reserve, {names[i]: round(watts) for i, watts in grid.sources} if reserved else {},
+                virtual, publishing, state.feed.minimum, state.available and state.eligible is True,
+            )
+            sent = self._feed_sent.get(load.id)
+            interval = max(load.feed_interval, self.settings[CONF_CYCLE_INTERVAL])
+            if not publishing or (sent is not None and now - sent < interval - FEED_SLACK):
+                continue
+            try:
+                await self.hass.services.async_call(
+                    MQTT_DOMAIN, "publish",
+                    {"topic": load.feed_topic, "payload": str(round(virtual)), "retain": load.feed_retain},
+                    blocking=True,
+                )
+            except (HomeAssistantError, vol.Invalid) as err:
+                if load.id not in self._feed_failed:
+                    _LOGGER.warning("Could not publish the grid of %s to %s: %s", load.name, load.feed_topic, err)
+                self._feed_failed.add(load.id)
+                continue
+            self._feed_failed.discard(load.id)
+            self._feed_sent[load.id] = now
+        return views
+
+    def _mqtt_issue(self, load: LoadConfig, missing: bool) -> None:
+        """A repair issue while a grid-feed load cannot publish because MQTT is not set up."""
+        issue_id = f"{ISSUE_MQTT}_{load.id}"
+        if not missing:
+            ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+            return
+        ir.async_create_issue(
+            self.hass, DOMAIN, issue_id, is_fixable=False, severity=ir.IssueSeverity.WARNING,
+            translation_key=ISSUE_MQTT, translation_placeholders={"load": load.name},
+        )
+
+    def clear_issues(self) -> None:
+        """Remove the repair issues of the loads (on unload)."""
+        for load in self.loads:
+            if load.grid_feed:
+                ir.async_delete_issue(self.hass, DOMAIN, f"{ISSUE_MQTT}_{load.id}")
 
     async def _async_update_forecast(self, now: float) -> None:
         """Read the solar forecast of the chosen entries every few minutes; None without one."""
@@ -1299,6 +1484,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             memory.off_since = decision.off_since.get(load.id)
             # In a maintenance window a regulable load's draw is not trusted: never saturated.
             memory.saturated_since = None if self.window else decision.saturated_since.get(load.id)
+            memory.saturated_w = None if self.window else decision.saturated_w.get(load.id)
             if load.id in decision.target_reached:
                 memory.target_done = self.objectives[load.id].key
         elapsed = 0.0 if self._last_cycle is None else min(max(now - self._last_cycle, 0.0), 120.0)
@@ -1320,6 +1506,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             await self._async_write_limit(self.load(load_id), value, now)
         if decision.action is not Action.NONE and not self.shadow:
             await self._async_execute(decision, now)
+        feeds = await self._async_publish_feeds(now, mode, meas, decision, states)
         self.save_memory()
         try:
             self._publish_coordination(now, mode, meas, states)
@@ -1337,7 +1524,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             loads={
                 s.id: self._view(
                     s, decision, self.memory[s.id].on_time(now, self._midnight) / 3600,
-                    self.objectives.get(s.id), self.plans.get(s.id),
+                    self.objectives.get(s.id), self.plans.get(s.id), feeds.get(s.id),
                 )
                 for s in states
             },
@@ -1470,7 +1657,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
     @staticmethod
     def _view(
         state: LoadState, decision: Decision, on_today: float,
-        objective: Objective | None = None, current: Plan | None = None,
+        objective: Objective | None = None, current: Plan | None = None, feed: FeedView | None = None,
     ) -> LoadView:
         """Summarise a load for its state and reason entities."""
         reason = decision.reasons.get(state.id, decision.reason)
@@ -1487,7 +1674,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         return LoadView(
             shown, reason, state.is_on if state.available else None, state.consumption,
             decision.limits.get(state.id), on_today, state.effective_priority,
-            state.id in decision.saturated, objective, current,
+            state.id in decision.saturated, objective, current, feed,
         )
 
     def diagnostics(self) -> dict[str, Any]:

@@ -40,9 +40,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: SolarSplitConfigEntry) -
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: SolarSplitConfigEntry) -> bool:
-    """Unload a config entry: give regulable loads their maximum back and save the loop's memory."""
+    """Unload a config entry: give regulable loads their maximum back and save the loop's memory.
+
+    Nothing is published to a grid-feed load from here on: its own watchdog takes over.
+    """
     await entry.runtime_data.coordination.async_stop()
     await entry.runtime_data.async_release_limits()
+    entry.runtime_data.clear_issues()
     await entry.runtime_data.async_save_memory()
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 

@@ -105,6 +105,21 @@ CONF_LIMIT_THRESHOLD = "limit_threshold"
 CONF_LIMIT_INTERVAL = "limit_interval"
 CONF_OUTPUT_ENTITY = "output_entity"  # % of its output in use: at the top, it cannot take more
 
+# Grid-feed loads (an EV charger that follows the grid power it reads from MQTT): section of
+# the load form, flattened when stored
+SECTION_GRID_FEED = "grid_feed"
+CONF_FEED_TOPIC = "feed_topic"  # MQTT topic of the virtual grid: W, positive = import, negative = export
+CONF_FEED_RETAIN = "feed_retain"
+CONF_FEED_INTERVAL = "feed_interval"  # s between two publications; never faster than the cycle
+CONF_FEED_MIN_POWER = "feed_min_power"  # W below which the load does not start; 0 = from the current
+CONF_FEED_MIN_CURRENT = "feed_min_current"  # A
+CONF_FEED_MAX_POWER = "feed_max_power"  # W; 0 = from the current
+CONF_FEED_MAX_CURRENT = "feed_max_current"  # A
+CONF_FEED_VOLTAGE = "feed_voltage"  # V, turns the currents into power
+CONF_FEED_VOLTAGE_SENSOR = "feed_voltage_sensor"  # measured voltage; the fixed one stands in while unknown
+CONF_FEED_AVAILABLE_ENTITY = "feed_available_entity"  # the load can take surplus while it has the state below
+CONF_FEED_AVAILABLE_STATE = "feed_available_state"
+
 # Manual control and season: section of the load form, flattened when stored
 SECTION_CONTROL = "control"
 CONF_ON_DEMAND = "on_demand"  # eligible only while someone else has switched it on
@@ -132,7 +147,8 @@ CONF_WINDOW_END = "window_end"
 
 LOAD_TYPE_RELAY = "relay"  # switched on and off (regulated externally while its variable entity is on)
 LOAD_TYPE_REGULABLE = "regulable"  # regulates itself; SolarSplit only writes its power limit
-LOAD_TYPES = [LOAD_TYPE_RELAY, LOAD_TYPE_REGULABLE]
+LOAD_TYPE_GRID_FEED = "grid_feed"  # regulates itself from the grid power SolarSplit publishes for it
+LOAD_TYPES = [LOAD_TYPE_RELAY, LOAD_TYPE_REGULABLE, LOAD_TYPE_GRID_FEED]
 
 DEFAULT_PRIORITY = 10
 DEFAULT_MIN_ON = 5  # min
@@ -148,6 +164,15 @@ DEFAULT_LIMIT_MIN = 0  # W
 DEFAULT_LIMIT_MAX = 2000  # W
 DEFAULT_LIMIT_THRESHOLD = 100  # W, smallest change of the limit worth writing
 DEFAULT_LIMIT_INTERVAL = 30  # s, minimum time between two writes of the limit
+DEFAULT_FEED_INTERVAL = 5  # s
+DEFAULT_FEED_MIN_POWER = 0  # W, 0 = minimum current x voltage
+DEFAULT_FEED_MIN_CURRENT = 6  # A
+DEFAULT_FEED_MAX_POWER = 0  # W, 0 = maximum current x voltage
+DEFAULT_FEED_MAX_CURRENT = 16  # A
+DEFAULT_FEED_VOLTAGE = 230  # V
+DEFAULT_FEED_AVAILABLE_STATE = "on"
+FEED_AVAILABLE_DOMAINS = ["binary_sensor", "sensor", "input_boolean"]
+MQTT_DOMAIN = "mqtt"
 DEFAULT_MANAGE_AT = "00:00:00"
 DEFAULT_DAY_START = "00:00:00"
 DEFAULT_MIN_HOURS = 0  # h, 0 = no minimum

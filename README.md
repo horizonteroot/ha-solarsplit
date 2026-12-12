@@ -21,7 +21,7 @@ budget = export − import + power of the managed loads that are on − safety m
 
 Power already used by managed loads is added back, because it can be reassigned. The grid readings and each load's consumption are sampled together every cycle and averaged over the same smoothing window, so the budget is the whole surplus smoothed: when a load changes its draw the grid moves the other way, and the two cancel out instead of making the budget jump. Loads are then walked in priority order: each one enters if it fits in what is left of the budget. The engine compares the desired and the real states and makes a single change: switch-offs first (lowest priority first), then switch-ons (highest priority first), always respecting the settle time and each load's minimum on and off times.
 
-A load only switches on after the surplus has covered it for its switch-on delay, and only switches off after the deficit has lasted its switch-off delay. Loads regulated elsewhere are never switched but their power counts; [regulable loads](#regulable-loads), such as a water heater behind a diverter, get a power limit instead. If someone else switches a load, SolarSplit stops controlling it until it returns to the state SolarSplit set. A load that something else switches **off** (a safety cut, a person, an automation) is `blocked` with reason `switched_off`: SolarSplit never switches it back on, whatever *Respect manual changes* says, until it is on again or its **Manage** switch is turned off and on. This is not detected in shadow mode, where every switch-off comes from your automations.
+A load only switches on after the surplus has covered it for its switch-on delay, and only switches off after the deficit has lasted its switch-off delay. Loads regulated elsewhere are never switched but their power counts; [regulable loads](#regulable-loads), such as a water heater behind a diverter, get a power limit instead. If someone else switches a load, SolarSplit stops controlling it until it returns to the state SolarSplit set. A load that something else switches **off** (a safety cut, a person, an automation) is `blocked` with reason `switched_off`: SolarSplit never switches it back on, whatever *Respect manual changes* says, until it is on again or its **Manage** switch is turned off and on. This is not detected in shadow mode, where every switch-off comes from your automations. A load that regulates itself from the grid power it reads over MQTT, such as an EV charger that follows the surplus, is told a virtual grid instead, so it only sees the surplus that is its own: see [Grid-feed loads](#grid-feed-loads).
 
 A load can have a **daily objective**: a minimum of hours guaranteed before a deadline, completed from the grid in the cheapest hours when the expected surplus is not enough, and a maximum used only with surplus (see [Objectives and grid fill](#objectives-and-grid-fill)). An **urgency entity** can put a load first for a while: for example the water heater while TankWise says its plan is at risk.
 
@@ -35,6 +35,7 @@ The mode does not change on one odd reading. Production must be seen without a b
 - Loads SolarSplit switched on by surplus are switched off when the surplus is gone, as during the day (delays and minimum on time), so nothing stays on all night because of a decision of the integration.
 - Nothing is switched on by surplus. A load in grid fill follows its plan, and goes off when its planned hour ends or its minimum is met.
 - Regulable loads get their maximum back, if SolarSplit lowered it, and nothing else is written: the water heater is TankWise's at night.
+- A [grid-feed load](#grid-feed-loads) is told the real grid, with nothing reserved: a charge scheduled at night is the charger's own business, and its power is not reassigned.
 - When production returns, management resumes with the normal delays. A load someone switched on at night and still on is a request (on-demand loads) or manual (with *Respect manual changes*).
 - In shadow mode SolarSplit cannot know who switched a load on: it assumes it switched on the loads that went on with solar production, not those switched on at night.
 
@@ -42,7 +43,7 @@ The mode does not change on one odd reading. Production must be seen without a b
 
 Firmware updates make devices restart or go unavailable for a few minutes, and their readings are not trustworthy meanwhile. While the *Maintenance entity* is on (for example `script.update_esphome_devices`, which is on while it runs) and for the *Margin after maintenance* (10 min) after it goes off, SolarSplit does not learn from the readings: neither the base load nor the surplus of each hour, nor a load's power from its circuit (a jump whose window touches the maintenance window is discarded), nor the saturation of regulable loads.
 
-**While the maintenance entity is on, and during its margin, no load is switched on or off.** It holds from the first cycle that sees the entity on, without waiting for a device to fail, whatever the cause of the change: surplus, lack of it, grid fill, a daily objective, the season or the global condition. The loads stay as they are, the last decision is `none` with reason `maintenance`, and a load that would have changed shows `waiting` with that reason. The switch-on and switch-off delays in progress are reset, so they must be met again, from scratch, once the window ends. The hours of the window are not a failure of anything: nothing is learned from them, and a minimum that is still missing stays pending and is planned again afterwards. A regulable load is never switched, so its limit is still worked out and written.
+**While the maintenance entity is on, and during its margin, no load is switched on or off.** It holds from the first cycle that sees the entity on, without waiting for a device to fail, whatever the cause of the change: surplus, lack of it, grid fill, a daily objective, the season or the global condition. The loads stay as they are, the last decision is `none` with reason `maintenance`, and a load that would have changed shows `waiting` with that reason. The switch-on and switch-off delays in progress are reset, so they must be met again, from scratch, once the window ends. The hours of the window are not a failure of anything: nothing is learned from them, and a minimum that is still missing stays pending and is planned again afterwards. A regulable load is never switched, so its limit is still worked out and written. A [grid-feed load](#grid-feed-loads) is told the real grid, with nothing reserved, during any maintenance window.
 
 Without an entity, a device of a load (any device of the load's entities) that goes unavailable and comes back within 15 minutes, or restarts (its uptime sensor goes back, or its boot time forward), opens the same window for learning only: it does not stop decisions, because a device that drops off the network now and then must not stop the loop. A longer outage is unknown data, as always: a missing or frozen grid reading is unknown after the stale data timeout. The binary sensor **Maintenance in progress** shows the window (`source`: `entity`, `unavailable` or `restart`; `until`; `devices`; `blocking`: true while nothing is switched); *Last decision* and the plan carry a `maintenance` attribute.
 
@@ -59,6 +60,7 @@ Unavailable or unknown entities are unknown data, never 0 W:
 - An unknown zero-injection entity pauses the loop (`mode_unknown`).
 - An unknown global condition or usage condition leaves the loads that depend on it as they are (`global_unknown`, `condition_unknown`): no switch-off, and their power is not reassigned.
 - A load regulated externally whose power sensor or regulation entity cannot be read is `unavailable` and left as it is.
+- While the grid is unknown nothing is published to a [grid-feed load](#grid-feed-loads): a made-up value would be worse than none, and the device's own watchdog takes over. A grid-feed load whose power sensor cannot be read is `unavailable` and is told the real grid.
 
 The loop's memory (what it switched, the time of each load's last change and the delay marks) is saved, so a reload or a restart of Home Assistant does not turn its loads into manual ones. A load changed while Home Assistant was stopped is detected as manual. Delay marks older than two minutes are dropped on restart.
 
@@ -66,7 +68,7 @@ All SolarSplit entities get the label **Surplus management**, created if it does
 
 ### Shadow mode
 
-Shadow mode is **on by default**. The loop runs every cycle and updates all its entities, but never calls a service on a load. Compare its decisions with your current automations for a while, then turn shadow mode off in the integration's settings. Turning a load's **Manage** switch off, or the master switch off, hands the load back to your automations at any time.
+Shadow mode is **on by default**. The loop runs every cycle and updates all its entities, but never calls a service on a load. Compare its decisions with your current automations for a while, then turn shadow mode off in the integration's settings. Turning a load's **Manage** switch off, or the master switch off, hands the load back to your automations at any time. Nothing is published to a [grid-feed load](#grid-feed-loads) either: keep whatever publishes its grid today until you leave shadow mode.
 
 ### Objectives and grid fill
 
@@ -82,6 +84,31 @@ A relay load (such as the pool pump) can have a minimum of hours per day, to be 
 - In shadow mode the plan is published (hours, kWh and estimated cost) and nothing is switched.
 
 The water heater is not planned by SolarSplit: TankWise plans it and heats from the grid by putting the diverter in Manual mode. A minimum is only for relay loads.
+
+### Priority order
+
+Every cycle the loads are walked in order, and each one takes its share of the budget before the next. A load's place in the walk is its **effective priority** (1 is first), which is the first of these that applies:
+
+1. Its **urgency priority**, while its urgency entity is on (see [Urgency](#urgency)). It wins over everything else, even over another load that has not met its minimum.
+2. Its **priority until the minimum**, while its minimum is missing and its deadline has not passed (see [Objectives and grid fill](#objectives-and-grid-fill)), if one is set.
+3. Its normal **priority**.
+
+When two loads have the same effective priority, the tie is broken in this order:
+
+1. An on-demand load with *Before urgent loads while requested* whose request is active: somebody switched it on and wants it now.
+2. **The urgent load.** A load that is urgent goes ahead of one that merely has the same number.
+3. The lower normal priority.
+
+For example, with a pool pump (priority 3, priority until the minimum 1), a water heater (priority 2, urgency priority 1) and an EV charger (priority 4):
+
+| Situation | Order |
+| --- | --- |
+| The pump has not met its minimum | pump (1), heater (2), charger (4) |
+| The pump's minimum is met | heater (2), pump (3), charger (4) |
+| The heater is urgent and the pump has not met its minimum | heater (1, urgent: wins the tie), pump (1), charger (4) |
+| The heater is urgent and the pump's minimum is met | heater (1), pump (3), charger (4) |
+
+The State sensor of every load shows its `effective_priority`.
 
 ### Urgency
 
@@ -134,7 +161,7 @@ One device per load:
 | Entity | Description |
 | --- | --- |
 | Manage (switch) | Include or exclude the load without deleting it. |
-| State (sensor) | `on`, `off` (also when there is not enough surplus), `waiting` (a change is wanted and a delay or minimum time holds it), `blocked` (off and not allowed to start even with surplus: switched off by something else, usage or global condition off or unknown, maximum reached, out of season, no request), `manual`, `unmanaged` or `unavailable`; attributes `power`, `effective_priority` and, for a regulable load, `limit` and `saturated`. |
+| State (sensor) | `on`, `off` (also when there is not enough surplus), `waiting` (a change is wanted and a delay or minimum time holds it), `blocked` (off and not allowed to start even with surplus: switched off by something else, usage or global condition off or unknown, maximum reached, out of season, no request), `manual`, `unmanaged` or `unavailable`; attributes `power`, `effective_priority` and, for a regulable load, `limit` and `saturated`. A [grid-feed load](#grid-feed-loads) is `on` while it draws power, and has the attributes `grid`, `reserve_ahead`, `reserve_loads`, `virtual_grid`, `publishing`, `min_start_power`, `available` and `saturated`. |
 | Reason (sensor) | Why, for example `no_budget`, `on_delay`, `min_on_time` or `not_eligible`. |
 | Priority (number) | Applied on the fly, without reloading; also stored in the load's settings. |
 | Time on today (sensor, h) | Hours the load has been on today, counted by SolarSplit from the load's state (whoever switched it). Resets at local midnight and survives restarts. |
@@ -231,6 +258,29 @@ Leave `switch.diverter_manual_mode` and the grid target to the diverter, and gri
 
 > **Safety.** The heater's protection (the relay cutting `switch.water_heater`) is independent of SolarSplit and must stay that way: SolarSplit never implements it, never switches `switch.water_heater`, and while it is off the heater is `blocked`. SolarSplit can only lower the diverter's maximum power, and it gives it back when it stops managing the heater.
 
+#### An EV charger that follows the surplus (OpenEVSE)
+
+An OpenEVSE charger in its *Grid excess* mode (Eco) regulates itself: it reads the grid power in W from an MQTT topic (positive: import, negative: export), works out the current available, starts at its minimum current, goes up to its maximum, and smooths the changes. Fed with the real grid it competes with every other load for the same surplus, and whichever reacts first takes it. SolarSplit publishes a [virtual grid](#grid-feed-loads) to that topic instead:
+
+| Field | Value |
+| --- | --- |
+| **Name** | Charger |
+| **Load type** | Regulable via grid feed |
+| **Entity** / **Nominal power** | Empty: there is nothing to switch. |
+| **Power sensor** | `sensor.charger_power`: what the charger really draws (a meter on its circuit, or the charger's own power sensor). Required. |
+| **Priority** | After the loads that go first, for example 4, behind the water heater and the pool pump. |
+| ***Load regulable via grid feed* section** | |
+| MQTT topic of the virtual grid | The topic set as *Grid (+I/-E)* in the charger's *Self production* settings, for example `ha/openevse/grid_status`. |
+| Retain | Off |
+| Publication interval | 5 s |
+| Minimum / maximum current | 6 A / 16 A (the charger's own limits) |
+| Voltage | 230 V, or a *Voltage sensor* |
+| Availability entity / state | A binary sensor that is on while the car is plugged in and the charger is in Eco mode, for example a template over the charger's entities / `on` |
+
+In the charger, leave Eco mode as it is: its minimum current, its smoothing and its minimum charge time keep working. Check that its **watchdog** is on (the fallback it uses when the grid topic goes quiet): SolarSplit stops publishing when the grid reading is unknown and when the integration is unloaded, and the charger must then act by itself.
+
+> **Only one publisher.** Disable any automation that publishes the grid power to the same topic before you leave shadow mode: two publishers would feed the charger the real grid and the virtual one in turns.
+
 Every load gets its own device with **Manage**, **State**, **Reason** and **Priority**. To change a load later, use its **⋮ → Reconfigure** on the integration page; the integration reloads without losing its memory. Priority can also be changed from its entity, at once.
 
 ### 4. Watch it for a week or two
@@ -286,15 +336,15 @@ All settings live in the UI; there is no YAML. They can be changed later from th
 
 ## Loads
 
-Each load is a subentry: on the integration's page, use **Add load**, and edit or delete it from its menu. An entity can belong to one load only.
+Each load is a subentry: on the integration's page, use **Add load**, and edit or delete it from its menu. An entity, or the MQTT topic of a grid-feed load, can belong to one load only.
 
 | Setting | Default | Description |
 | --- | --- | --- |
 | Name | — | Shown on the load's device. |
-| Load type | relay | **Relay**: switched on and off. **Regulable**: regulates itself (a diverter); SolarSplit only writes its power limit. See [Regulable loads](#regulable-loads). |
-| Entity | — | `switch`, `input_boolean` or `climate` entity that turns the load on and off. For a regulable load, the switch in front of it: never switched by SolarSplit; while it is off the load is blocked. |
-| Nominal power | — | Power drawn when on (W). |
-| Power sensor | none | Measured power; used instead of the nominal power when set. Required for a regulable load. Belongs to this load only. |
+| Load type | relay | **Relay**: switched on and off. **Regulable**: regulates itself (a diverter); SolarSplit only writes its power limit. See [Regulable loads](#regulable-loads). **Regulable via grid feed**: regulates itself from the grid power it reads from an MQTT topic (an EV charger); SolarSplit publishes that grid. See [Grid-feed loads](#grid-feed-loads). |
+| Entity | — | `switch`, `input_boolean` or `climate` entity that turns the load on and off. For a regulable load, the switch in front of it: never switched by SolarSplit; while it is off the load is blocked. Not used for a grid-feed load. |
+| Nominal power | — | Power drawn when on (W). Not used for a grid-feed load. |
+| Power sensor | none | Measured power; used instead of the nominal power when set. Required for a regulable load and for a grid-feed load. Belongs to this load only. |
 | Circuit sensor | none | Power of the circuit the load is on, shared with other loads (for example an IoTaWatt channel with all the air conditioners). The load's power is learned from it (see *Learned power*). |
 | Priority | 10 | 1 is served first. |
 | Do not skip | off | Only switch on when every eligible load before it is on. |
@@ -361,6 +411,24 @@ The **Regulable load** section of the form (collapsed unless the type is Regulab
 | Minimum time before lowering the limit again | 30 s | So the device is not flooded with writes. A rise is written at once while surplus is exported now (the latest grid reading, not the smoothed one), since the limit is then what holds the load back; only a saturated load (a thermostat cut) waits. |
 | Output entity | none | `sensor` or `number` with the device's output in % (the diverter's duty). At 99 % or more for a minute the load is saturated. |
 
+The **Load regulable via grid feed** section of the form (collapsed unless the type is Regulable via grid feed):
+
+| Setting | Default | Description |
+| --- | --- | --- |
+| MQTT topic of the virtual grid | — | Topic the device reads the grid power from, in W: positive is import, negative is export. Needs Home Assistant's MQTT integration. |
+| Retain | off | Publish with the retain flag. Off is the safe choice: a retained value is still delivered after SolarSplit stops publishing, and the device's watchdog does not notice. |
+| Publication interval | 5 s | Time between two publications. Never faster than the cycle interval. Keep it well below the timeout of the device's watchdog. |
+| Minimum current | 6 A | Current below which the device does not start. Used, at the voltage, when the minimum power is 0. |
+| Minimum power to start | 0 W | Power below which the device does not start. 0: the minimum current at the voltage (6 A at 230 V: 1380 W). |
+| Maximum current | 16 A | Most the device takes. Used, at the voltage, when the maximum power is 0. |
+| Maximum power | 0 W | Most the device takes. 0: the maximum current at the voltage. For a three-phase device give the minimum and the maximum as powers. |
+| Voltage | 230 V | Turns the currents into power. |
+| Voltage sensor | none | Measured voltage, used instead of the fixed one while it is known. |
+| Availability entity | none | `binary_sensor`, `sensor` or `input_boolean` that says the device can take surplus (the car is plugged in and the charger is in its eco mode). While it does not have the state below, or is unknown, nothing is reserved for the load, its power is not surplus and the real grid is published. |
+| Available state | `on` | State of the availability entity that means available. |
+
+The usage condition, the global condition, the seasons, **Manage**, and the urgency entity and priority work as in any other load. A daily objective does not apply: SolarSplit cannot switch the load.
+
 ### Regulable loads
 
 A regulable load regulates its own power, like a diverter that sends the surplus to a water heater. SolarSplit never switches it; it reads its power and writes its power limit.
@@ -376,6 +444,50 @@ A regulable load regulates its own power, like a diverter that sends the surplus
 - If its power, limit or mode cannot be read, it is `unavailable` and nothing is written.
 
 The State sensor of a regulable load has a `limit` attribute with the limit it should have. In shadow mode nothing is written; the attribute shows what would be. Limit writes do not count as the cycle's one switching action.
+
+### Grid-feed loads
+
+Some devices regulate themselves from a grid power reading they are given, instead of taking a power limit: an EV charger that follows the surplus (OpenEVSE in its *Grid excess* mode) reads the grid power from an MQTT topic every few seconds and sets its current to bring it to zero. Given the real grid, such a device competes with the other loads for the same surplus, and the first to react takes it, whatever its priority.
+
+For a load of the type **Regulable via grid feed** SolarSplit publishes a **virtual grid** to that topic every cycle:
+
+```
+virtual grid = real grid + reserve ahead
+```
+
+in W, positive for import and negative for export. The real grid is the latest reading, not the smoothed one (the device smooths by itself). The **reserve ahead** is what the loads ahead of it in the [priority order](#priority-order) still claim and do not draw yet, from the same priority walk that decides everything else:
+
+- a **regulable load** ahead that is not saturated: what it could still take up to its limit (what is left of the budget when its turn comes, at most its limit, less what it draws);
+- a **relay load** ahead that is off and is going to be switched on (the surplus covers it and it is waiting for its switch-on delay, its minimum off time or the settle time): its power, so the device does not use the surplus the load needs to start;
+- a relay load ahead that is already on, a saturated regulable load, and any load that is not going to run (not eligible, maximum reached, not managed, manual, no surplus for it): nothing. What a load draws is already in the real grid.
+
+For example, with a water heater (regulable, limit 1600 W, priority 1) drawing 1000 W, a charger (priority 3) drawing 2500 W because it reacted first, and the grid at 0 W:
+
+| | W |
+| --- | --- |
+| Budget: grid 0 + heater 1000 + charger 2500 − safety margin 100 | 3400 |
+| The heater claims, up to its limit | 1600 |
+| It draws | 1000 |
+| **Reserve ahead** | **600** |
+| **Virtual grid** published: real grid 0 + 600 | **+600** (importing 600 W) |
+
+The charger lowers its charge by 600 W, the diverter takes them at once, and the split settles at 1600 W for the heater and 1900 W for the charger with the reserve back at 0. Had the pool pump (530 W, priority 2) been waiting to start, its 530 W would be reserved too until it is on.
+
+The device applies its own minimum, maximum, smoothing and minimum charge time. SolarSplit never switches it and writes nothing else to it.
+
+**The loads behind it.** The load takes its turn in the walk like a regulable load:
+
+- While it draws nothing and what is left for it is under its **minimum power to start**, nothing is kept for it (reason `no_budget`) and the loads behind it use the surplus.
+- Otherwise it keeps what it draws plus what it could still take up to its maximum, so a load behind it does not start with surplus the device can use, and a regulable load behind it is limited to the rest.
+- It is **saturated** when its virtual grid has offered it more for 3 minutes (more than 150 W exported while it draws, or its minimum while it does not) and it has not taken it: a full battery, a car that limits itself, no car. It then keeps only what it draws, and the loads behind it get the rest. It stays saturated at the power it settled at, so those loads are not switched back and forth; when it falls below that power with nothing left on offer (the surplus dropped and it gave way first, since it reads the grid), it goes ahead of them again. The mark is dropped when the surplus is under its minimum while it draws nothing. Without an availability entity SolarSplit only finds out this way that there is no car, holding the loads behind it back for those 3 minutes each time: use an availability entity.
+
+**When the real grid is published, with nothing reserved:** the load is not available (availability entity, usage or global condition, season), **Manage** is off, there is no solar production (`no_solar`), the loop is paused (master switch off, zero-injection mode), or a [maintenance window](#maintenance-window) is in force. The device then behaves as it would alone, and what it draws is not handed out to other loads.
+
+**When nothing is published:** the grid reading is unknown or frozen (the device's own watchdog must take over: SolarSplit never publishes a made-up value), in shadow mode, after the integration is unloaded or disabled, and while Home Assistant's MQTT integration is not set up. In that last case the load is `unavailable` and a repair issue says so.
+
+A regulable load ahead whose thermostat has cut is saturated, so nothing is reserved for it. While it draws nothing, what the grid-feed load behind it draws still counts as surplus it left, so it stays saturated when that load takes the surplus; as soon as the heater draws again (more than 50 W) it is first again and the reserve returns.
+
+The State sensor has the attributes `grid` (the real grid), `reserve_ahead`, `reserve_loads` (the loads that reserve and how much), `virtual_grid`, `publishing`, `min_start_power`, `available` and `saturated`. In shadow mode they show what would be published.
 
 ## License
 

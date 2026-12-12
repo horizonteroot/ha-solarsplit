@@ -80,6 +80,47 @@ its limit, for a minute: a thermostat cut), it keeps for the walk what it could 
 to its limit, so a relay load behind it does not start. Once saturated, the loads behind
 it get what it does not use.
 
+### A load that follows the grid it is told
+
+A **grid-feed** load (an EV charger that follows the surplus) regulates itself from a grid
+power reading it gets over MQTT. Given the real grid it would race the diverter and the
+relays for the same surplus, whatever its priority. SolarSplit cannot limit it, so it tells
+it a different grid:
+
+```
+virtual grid = real grid (latest reading, positive import) + reserve ahead
+```
+
+The reserve is not a second set of rules: it falls out of the walk. Every load that takes
+its turn claims part of the budget; what it claims beyond what it draws now is, by
+definition, surplus it has not taken yet: a regulable load that is not saturated (up to
+its limit), a relay that is off and going to be switched on (its power, during its
+delays). The sum of those differences over the loads walked before the grid-feed load is
+its reserve. A load that is on claims what it draws, so it adds nothing: its draw is in
+the real grid already.
+
+The load itself claims like a regulable load: what it draws plus what it could take up to
+its maximum, unless it draws nothing and what is left is under its minimum to start (then
+nothing), or it is saturated (then only what it draws). Saturation is seen in its own
+virtual grid: more than 150 W offered while it draws, or its minimum while it does not,
+for 3 minutes (longer than the device's own smoothing and start delay). Once saturated it
+stays so at the power it settled at, so the loads behind it are not switched back and
+forth with the surplus it leaves; it is released when it falls below that power with
+nothing left on offer, which means the surplus dropped and it gave way first.
+
+A heater ahead whose thermostat has cut is saturated because surplus is exported while it
+draws nothing. The grid-feed load then takes that surplus, and it is exported no more: so,
+while the heater draws nothing, what the grid-feed load behind it draws counts as surplus
+the heater left. The heater is first again as soon as it draws.
+
+The engine works the reserve out (`Decision.feeds`); the coordinator decides what goes to
+the topic. The virtual grid, when the engine walked the load in normal mode outside a
+maintenance window; the real grid, when it did not (not available, not managed, no solar
+production, paused) or in a maintenance window, so the device behaves as it would alone;
+and nothing at all when the grid is unknown, in shadow mode, or after an unload, so the
+device's watchdog acts. A made-up value is never published. A load that is not available
+for surplus is not controlled: what it draws is grid power, and is not handed out.
+
 ## Priorities
 
 A load's place in the walk is, in this order:

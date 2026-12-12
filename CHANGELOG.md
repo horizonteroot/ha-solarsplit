@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.9.0 (2026-12-12)
+
+A third type of load, for devices that regulate themselves from the grid power they are given: an EV charger that follows the surplus.
+
+### Added
+
+- **New load type *Regulable via grid feed*.** For a device that reads the grid power from an MQTT topic and regulates itself with it, such as an OpenEVSE charger in its *Grid excess* mode. Fed with the real grid it competes with the other loads for the same surplus, and the first to react takes it. SolarSplit now publishes a **virtual grid** to that topic every cycle, in W (positive: import, negative: export): the real grid plus what the loads ahead of it in the priority order still claim and do not draw yet. The device only sees the surplus that is its own, and keeps applying its own minimum, maximum, smoothing and minimum charge time. SolarSplit never switches it.
+- The reserve comes from the same priority walk that decides everything else: a regulable load ahead that is not saturated reserves what it could still take up to its limit; a relay load ahead that is off and about to be switched on (for example the pool pump during its switch-on delay) reserves its power; a load that is already on, saturated or not going to run reserves nothing. The urgency priority and the priority until the minimum count as for any load.
+- For the loads behind it: while it draws nothing and what is left is under its minimum power to start, nothing is kept for it. Otherwise it keeps what it draws and what it could still take up to its maximum, like a regulable load that is not saturated. When it leaves what it is offered for 3 minutes (a full battery, a car that limits itself, no car) it is saturated and the loads behind it get the rest.
+- New load settings, in the section *Load regulable via grid feed*: *MQTT topic of the virtual grid*, *Retain* (off), *Publication interval* (5 s, never faster than the cycle), *Minimum current* (6 A) or *Minimum power to start*, *Maximum current* (16 A) or *Maximum power*, *Voltage* (230 V) and *Voltage sensor*, and *Availability entity* with its *Available state* (`on`): for example, the car is plugged in and the charger is in its eco mode. The power sensor is required; the entity and the nominal power are not used. The urgency entity and priority work as in the other loads.
+- The real grid is published, with nothing reserved, while the load is not available, **Manage** is off, there is no solar production (a charge scheduled at night is the charger's own business), the loop is paused, or a maintenance window is in force. **Nothing is published** while the grid reading is unknown or frozen (the device's own watchdog takes over; a made-up value is never published), in shadow mode, and once the integration is unloaded.
+- Without Home Assistant's MQTT integration the load is `unavailable` and a repair issue says so; it goes away by itself.
+- The load's *State* sensor is `on` while it draws power and has the new attributes `grid`, `reserve_ahead`, `reserve_loads`, `virtual_grid`, `publishing`, `min_start_power`, `available` and `saturated`. New reasons `grid_feed` (nothing reserved ahead of it) and `grid_feed_reserved`.
+- README: the new section [Grid-feed loads](README.md#grid-feed-loads) with an OpenEVSE example, and [Priority order](README.md#priority-order): the urgency priority, the priority until the minimum, the normal priority and the ties (on a tie, the urgent load goes first).
+
+### Changed
+
+- **A water heater stays saturated when a grid-feed load uses the surplus it left.** A regulable load whose thermostat has cut is seen in the surplus that is still exported. With a grid-feed load behind it that surplus is no longer exported once the load takes it, so while the heater draws nothing (50 W or less) what the grid-feed load draws counts as surplus the heater left. As soon as the heater draws again it is first again. Without a grid-feed load nothing changes.
+- In the load form *Entity* and *Nominal power* are no longer marked as required, because a grid-feed load has neither; they are still required for relay and regulable loads, and the form says so when one is missing.
+
+### Fixed
+
+- No fixes in this version.
+
+### When updating
+
+- No migration: the settings, the memory and the entities of the existing loads are kept, and nothing changes until you add a load of the new type.
+- To hand an EV charger over: add a load of the type *Regulable via grid feed* with the topic the charger reads, its power sensor, its minimum and maximum currents and, better, an availability entity. Home Assistant's MQTT integration must be set up.
+- **Disable the automation that published the grid power to the charger's topic.** Two publishers would feed the charger the real grid and the virtual one in turns. Do it when you leave shadow mode: in shadow mode SolarSplit publishes nothing, so keep the automation until then.
+- Leave the charger's own settings as they are (minimum current, smoothing, minimum charge time), and check that its watchdog is on: SolarSplit stops publishing when the grid reading is unknown.
+
 ## 0.8.0 (2026-12-07)
 
 Three fixes from days of real use without shadow mode.

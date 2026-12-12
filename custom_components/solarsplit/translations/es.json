@@ -188,9 +188,9 @@
           },
           "data_description": {
             "name": "Se muestra en el dispositivo de la carga.",
-            "entity_id": "Interruptor, input boolean o climatización que enciende y apaga la carga. En una carga regulable, el interruptor que tiene delante: SolarSplit nunca lo conmuta y, mientras está apagado, la carga queda bloqueada.",
-            "nominal_power": "Potencia que consume la carga encendida.",
-            "power_sensor": "Potencia medida de la carga. Si se indica, se usa en lugar de la nominal. Obligatorio en una carga regulable.",
+            "entity_id": "Interruptor, input boolean o climatización que enciende y apaga la carga. En una carga regulable, el interruptor que tiene delante: SolarSplit nunca lo conmuta y, mientras está apagado, la carga queda bloqueada. No se usa en una carga regulable por red: déjalo vacío.",
+            "nominal_power": "Potencia que consume la carga encendida. No se usa en una carga regulable por red: déjalo vacío.",
+            "power_sensor": "Potencia medida de la carga. Si se indica, se usa en lugar de la nominal. Obligatorio en una carga regulable y en una carga regulable por red.",
             "circuit_sensor": "Potencia del circuito en el que está la carga, compartido con otras (por ejemplo un canal del IoTaWatt). Si la carga no tiene sensor de potencia propio, su potencia se aprende de los saltos del circuito al encenderse y apagarse y, tras 3 medidas, se usa en lugar de la nominal.",
             "priority": "La 1 se atiende primero.",
             "no_skip": "Solo se enciende si todas las cargas elegibles anteriores están encendidas.",
@@ -204,7 +204,7 @@
             "respect_manual": "Si otro cambia la carga, deja de controlarla hasta que vuelva al estado que puso SolarSplit. No se aplica a las cargas bajo demanda.",
             "hvac_mode": "Solo para entidades de climatización.",
             "variable_entity": "Solo cargas de relé. Mientras esta entidad esté encendida, la carga se regula fuera: SolarSplit no la conmuta, pero su consumo cuenta. Para un derivador, usa el tipo Regulable.",
-            "load_type": "Relé: SolarSplit la enciende y la apaga. Regulable: el dispositivo se regula solo (un derivador) y SolarSplit solo escribe su límite de potencia; rellena la sección Carga regulable."
+            "load_type": "Relé: SolarSplit la enciende y la apaga. Regulable: el dispositivo se regula solo (un derivador) y SolarSplit solo escribe su límite de potencia; rellena la sección Carga regulable. Regulable por red: el dispositivo se regula solo con la potencia de red que lee de un tema MQTT (un cargador de coche que sigue el excedente) y SolarSplit publica esa potencia de red; rellena la sección Carga regulable por red."
           },
           "sections": {
             "control": {
@@ -251,6 +251,36 @@
                 "limit_threshold": "Un límite nuevo solo se escribe si cambia al menos esto, o si llega al mínimo o al máximo.",
                 "limit_interval": "Para no saturar el dispositivo con escrituras. Las subidas se escriben en el acto mientras se exporta excedente, salvo si la carga está saturada.",
                 "output_entity": "Sensor o número opcional con la salida del dispositivo en % (por ejemplo la consigna del derivador). Con 99 % o más durante un minuto la carga está saturada: no puede absorber más, y el excedente que deja pasa a las cargas de detrás. Sin ella, está saturada la carga que consume muy por debajo de su límite mientras se sigue exportando excedente durante un minuto (un corte del termostato)."
+              }
+            },
+            "grid_feed": {
+              "name": "Carga regulable por red",
+              "description": "Solo para el tipo Regulable por red: un dispositivo que se regula solo con la potencia de red que lee de un tema MQTT, como un cargador de coche que sigue el excedente (OpenEVSE en su modo «Grid excess»). SolarSplit publica en ese tema una red virtual, en W (positivo: importa; negativo: exporta): la red real más la potencia que las cargas que van por delante todavía pueden absorber o necesitan para arrancar. Así el dispositivo solo ve el excedente que le toca, y sigue aplicando él mismo su mínimo, su máximo, su suavizado y su tiempo mínimo de carga. El sensor de potencia es obligatorio. Desactiva cualquier otra automatización que publique en el mismo tema. En modo sombra no se publica nada, y tampoco mientras la lectura de la red es desconocida.",
+              "data": {
+                "feed_topic": "Tema MQTT de la red virtual",
+                "feed_retain": "Retener",
+                "feed_interval": "Intervalo de publicación",
+                "feed_min_current": "Corriente mínima",
+                "feed_min_power": "Potencia mínima para arrancar",
+                "feed_max_current": "Corriente máxima",
+                "feed_max_power": "Potencia máxima",
+                "feed_voltage": "Tensión",
+                "feed_voltage_sensor": "Sensor de tensión",
+                "feed_available_entity": "Entidad de disponibilidad",
+                "feed_available_state": "Estado disponible"
+              },
+              "data_description": {
+                "feed_topic": "Tema del que el dispositivo lee la potencia de red, por ejemplo ha/openevse/grid_status. Necesita la integración MQTT de Home Assistant.",
+                "feed_retain": "Publica con la marca de retención. Desactivado es lo seguro: un valor retenido se sigue entregando cuando SolarSplit deja de publicar, y la supervisión por latido del dispositivo no se entera.",
+                "feed_interval": "Tiempo entre dos publicaciones. Nunca más rápido que el intervalo del ciclo. Déjalo muy por debajo del tiempo de espera de la supervisión del dispositivo.",
+                "feed_min_current": "Corriente por debajo de la cual el dispositivo no arranca (6 A en un cargador de coche). Se usa, con la tensión de abajo, cuando la potencia mínima es 0.",
+                "feed_min_power": "Potencia por debajo de la cual el dispositivo no arranca. 0: la corriente mínima por la tensión. Mientras la carga no consume y lo que le queda no llega a esto, no se le reserva nada y las cargas de detrás usan el excedente.",
+                "feed_max_current": "Lo máximo que absorbe el dispositivo (16 A, por ejemplo). Se usa, con la tensión de abajo, cuando la potencia máxima es 0.",
+                "feed_max_power": "Lo máximo que absorbe el dispositivo. 0: la corriente máxima por la tensión. En un dispositivo trifásico, indica el mínimo y el máximo como potencias.",
+                "feed_voltage": "Convierte las corrientes en potencia.",
+                "feed_voltage_sensor": "Tensión medida, opcional; se usa en lugar de la fija mientras se conoce.",
+                "feed_available_entity": "Sensor binario, sensor o input boolean opcional que dice que el dispositivo puede absorber excedente: por ejemplo, el coche está enchufado y el cargador en su modo eco. Mientras no tiene el estado de abajo, o es desconocida, no se reserva nada para la carga, su consumo no cuenta como excedente y se publica la red real.",
+                "feed_available_state": "Estado de la entidad de disponibilidad que significa disponible, por ejemplo on."
               }
             },
             "daily_target": {
@@ -309,9 +339,9 @@
           },
           "data_description": {
             "name": "Se muestra en el dispositivo de la carga.",
-            "entity_id": "Interruptor, input boolean o climatización que enciende y apaga la carga. En una carga regulable, el interruptor que tiene delante: SolarSplit nunca lo conmuta y, mientras está apagado, la carga queda bloqueada.",
-            "nominal_power": "Potencia que consume la carga encendida.",
-            "power_sensor": "Potencia medida de la carga. Si se indica, se usa en lugar de la nominal. Obligatorio en una carga regulable.",
+            "entity_id": "Interruptor, input boolean o climatización que enciende y apaga la carga. En una carga regulable, el interruptor que tiene delante: SolarSplit nunca lo conmuta y, mientras está apagado, la carga queda bloqueada. No se usa en una carga regulable por red: déjalo vacío.",
+            "nominal_power": "Potencia que consume la carga encendida. No se usa en una carga regulable por red: déjalo vacío.",
+            "power_sensor": "Potencia medida de la carga. Si se indica, se usa en lugar de la nominal. Obligatorio en una carga regulable y en una carga regulable por red.",
             "circuit_sensor": "Potencia del circuito en el que está la carga, compartido con otras (por ejemplo un canal del IoTaWatt). Si la carga no tiene sensor de potencia propio, su potencia se aprende de los saltos del circuito al encenderse y apagarse y, tras 3 medidas, se usa en lugar de la nominal.",
             "priority": "La 1 se atiende primero.",
             "no_skip": "Solo se enciende si todas las cargas elegibles anteriores están encendidas.",
@@ -325,7 +355,7 @@
             "respect_manual": "Si otro cambia la carga, deja de controlarla hasta que vuelva al estado que puso SolarSplit. No se aplica a las cargas bajo demanda.",
             "hvac_mode": "Solo para entidades de climatización.",
             "variable_entity": "Solo cargas de relé. Mientras esta entidad esté encendida, la carga se regula fuera: SolarSplit no la conmuta, pero su consumo cuenta. Para un derivador, usa el tipo Regulable.",
-            "load_type": "Relé: SolarSplit la enciende y la apaga. Regulable: el dispositivo se regula solo (un derivador) y SolarSplit solo escribe su límite de potencia; rellena la sección Carga regulable."
+            "load_type": "Relé: SolarSplit la enciende y la apaga. Regulable: el dispositivo se regula solo (un derivador) y SolarSplit solo escribe su límite de potencia; rellena la sección Carga regulable. Regulable por red: el dispositivo se regula solo con la potencia de red que lee de un tema MQTT (un cargador de coche que sigue el excedente) y SolarSplit publica esa potencia de red; rellena la sección Carga regulable por red."
           },
           "sections": {
             "control": {
@@ -374,6 +404,36 @@
                 "output_entity": "Sensor o número opcional con la salida del dispositivo en % (por ejemplo la consigna del derivador). Con 99 % o más durante un minuto la carga está saturada: no puede absorber más, y el excedente que deja pasa a las cargas de detrás. Sin ella, está saturada la carga que consume muy por debajo de su límite mientras se sigue exportando excedente durante un minuto (un corte del termostato)."
               }
             },
+            "grid_feed": {
+              "name": "Carga regulable por red",
+              "description": "Solo para el tipo Regulable por red: un dispositivo que se regula solo con la potencia de red que lee de un tema MQTT, como un cargador de coche que sigue el excedente (OpenEVSE en su modo «Grid excess»). SolarSplit publica en ese tema una red virtual, en W (positivo: importa; negativo: exporta): la red real más la potencia que las cargas que van por delante todavía pueden absorber o necesitan para arrancar. Así el dispositivo solo ve el excedente que le toca, y sigue aplicando él mismo su mínimo, su máximo, su suavizado y su tiempo mínimo de carga. El sensor de potencia es obligatorio. Desactiva cualquier otra automatización que publique en el mismo tema. En modo sombra no se publica nada, y tampoco mientras la lectura de la red es desconocida.",
+              "data": {
+                "feed_topic": "Tema MQTT de la red virtual",
+                "feed_retain": "Retener",
+                "feed_interval": "Intervalo de publicación",
+                "feed_min_current": "Corriente mínima",
+                "feed_min_power": "Potencia mínima para arrancar",
+                "feed_max_current": "Corriente máxima",
+                "feed_max_power": "Potencia máxima",
+                "feed_voltage": "Tensión",
+                "feed_voltage_sensor": "Sensor de tensión",
+                "feed_available_entity": "Entidad de disponibilidad",
+                "feed_available_state": "Estado disponible"
+              },
+              "data_description": {
+                "feed_topic": "Tema del que el dispositivo lee la potencia de red, por ejemplo ha/openevse/grid_status. Necesita la integración MQTT de Home Assistant.",
+                "feed_retain": "Publica con la marca de retención. Desactivado es lo seguro: un valor retenido se sigue entregando cuando SolarSplit deja de publicar, y la supervisión por latido del dispositivo no se entera.",
+                "feed_interval": "Tiempo entre dos publicaciones. Nunca más rápido que el intervalo del ciclo. Déjalo muy por debajo del tiempo de espera de la supervisión del dispositivo.",
+                "feed_min_current": "Corriente por debajo de la cual el dispositivo no arranca (6 A en un cargador de coche). Se usa, con la tensión de abajo, cuando la potencia mínima es 0.",
+                "feed_min_power": "Potencia por debajo de la cual el dispositivo no arranca. 0: la corriente mínima por la tensión. Mientras la carga no consume y lo que le queda no llega a esto, no se le reserva nada y las cargas de detrás usan el excedente.",
+                "feed_max_current": "Lo máximo que absorbe el dispositivo (16 A, por ejemplo). Se usa, con la tensión de abajo, cuando la potencia máxima es 0.",
+                "feed_max_power": "Lo máximo que absorbe el dispositivo. 0: la corriente máxima por la tensión. En un dispositivo trifásico, indica el mínimo y el máximo como potencias.",
+                "feed_voltage": "Convierte las corrientes en potencia.",
+                "feed_voltage_sensor": "Tensión medida, opcional; se usa en lugar de la fija mientras se conoce.",
+                "feed_available_entity": "Sensor binario, sensor o input boolean opcional que dice que el dispositivo puede absorber excedente: por ejemplo, el coche está enchufado y el cargador en su modo eco. Mientras no tiene el estado de abajo, o es desconocida, no se reserva nada para la carga, su consumo no cuenta como excedente y se publica la red real.",
+                "feed_available_state": "Estado de la entidad de disponibilidad que significa disponible, por ejemplo on."
+              }
+            },
             "daily_target": {
               "name": "Objetivo diario",
               "description": "Horas que debe funcionar la carga cada día: un mínimo garantizado antes de una hora límite (solo cargas de relé) y un máximo opcional que solo se usa con excedente. El día empieza a la hora de inicio. SolarSplit planifica para el mínimo las horas más baratas antes de la hora límite, haya sol o no: una hora con sol cuesta lo que ese sol ganaría vendido, las demás el precio de compra. En una hora planificada sin sol suficiente enciende la carga con red (llenado con red). Al llegar al máximo la carga no se usa hasta el día siguiente.",
@@ -411,8 +471,14 @@
         "entity_in_use": "Esta entidad ya pertenece a otra carga.",
         "regulable_incomplete": "Una carga regulable necesita un sensor de potencia, una entidad de límite y una entidad de modo.",
         "limit_range": "El límite mínimo debe ser menor que el máximo.",
-        "minimum_relay_only": "Un mínimo con hora límite es solo para cargas de relé: una carga regulable nunca se conmuta.",
-        "window_incomplete": "La ventana preferente necesita inicio y final."
+        "minimum_relay_only": "Un mínimo con hora límite es solo para cargas de relé: los demás tipos nunca se conmutan.",
+        "window_incomplete": "La ventana preferente necesita inicio y final.",
+        "grid_feed_incomplete": "Una carga regulable por red necesita un sensor de potencia y el tema MQTT de su red virtual.",
+        "grid_feed_topic": "El tema MQTT no puede contener los comodines + ni #.",
+        "grid_feed_range": "La potencia (o la corriente) máxima debe ser mayor que cero y no menor que la mínima.",
+        "topic_in_use": "Este tema MQTT ya pertenece a otra carga.",
+        "entity_required": "Este tipo de carga necesita la entidad que la conmuta.",
+        "nominal_power_required": "Este tipo de carga necesita su potencia nominal."
       }
     }
   },
@@ -430,7 +496,8 @@
     "load_type": {
       "options": {
         "relay": "Relé",
-        "regulable": "Regulable"
+        "regulable": "Regulable",
+        "grid_feed": "Regulable por red"
       }
     },
     "grid_sign": {
@@ -538,7 +605,9 @@
               "grid_limit": "El llenado con red superaría la potencia contratada",
               "no_solar": "Sin producción solar: se deja como está",
               "maintenance": "Mantenimiento: no se enciende ni se apaga nada",
-              "source_change": "Cambio de sensor de red: esperando la ventana de suavizado"
+              "source_change": "Cambio de sensor de red: esperando la ventana de suavizado",
+              "grid_feed": "Sigue la red real: nada reservado por delante",
+              "grid_feed_reserved": "Sigue la red virtual: excedente reservado para las cargas de delante"
             }
           },
           "budget": {
@@ -613,6 +682,27 @@
           },
           "saturated": {
             "name": "Saturada"
+          },
+          "grid": {
+            "name": "Red real"
+          },
+          "reserve_ahead": {
+            "name": "Reserva para las cargas de delante"
+          },
+          "reserve_loads": {
+            "name": "Cargas con reserva"
+          },
+          "virtual_grid": {
+            "name": "Red virtual"
+          },
+          "publishing": {
+            "name": "Publicando"
+          },
+          "min_start_power": {
+            "name": "Potencia mínima para arrancar"
+          },
+          "available": {
+            "name": "Disponible"
           }
         }
       },
@@ -653,7 +743,9 @@
           "grid_limit": "El llenado con red superaría la potencia contratada",
           "no_solar": "Sin producción solar: se deja como está",
           "maintenance": "Mantenimiento: no se enciende ni se apaga nada",
-          "source_change": "Cambio de sensor de red: esperando la ventana de suavizado"
+          "source_change": "Cambio de sensor de red: esperando la ventana de suavizado",
+          "grid_feed": "Sigue la red real: nada reservado por delante",
+          "grid_feed_reserved": "Sigue la red virtual: excedente reservado para las cargas de delante"
         }
       },
       "on_today": {
@@ -782,6 +874,10 @@
     "coordination_incompatible": {
       "title": "{peer} usa un protocolo de coordinación incompatible",
       "description": "{peer} gestiona el mismo termo, pero las dos integraciones no tienen ninguna versión del protocolo de coordinación en común, así que cada una funciona por su cuenta. Actualiza las dos a su última versión; este aviso desaparece solo cuando acuerden una versión."
+    },
+    "mqtt_missing": {
+      "title": "{load} no puede recibir su red: MQTT no está configurado",
+      "description": "La carga {load} se regula sola con la potencia de red que SolarSplit publica por MQTT, pero la integración MQTT de Home Assistant no está configurada. No se publica nada y la carga se muestra como no disponible.\n\nAñade la integración MQTT en **Ajustes → Dispositivos y servicios**; este aviso desaparece solo cuando funcione."
     }
   }
 }

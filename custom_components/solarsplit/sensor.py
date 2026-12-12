@@ -237,13 +237,28 @@ class LoadStateSensor(LoadSensor):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Power counted, effective priority and, for a regulable load, its limit and saturation."""
+        """Power counted and effective priority; a regulable load's limit and saturation; a grid-feed load's grid.
+
+        The grid of a grid-feed load is in W as it is published: positive is import, negative
+        is export. `virtual_grid` is `grid` plus `reserve_ahead`.
+        """
         attributes: dict[str, Any] = {
             "power": round(self.view.power), "effective_priority": self.view.effective_priority,
         }
         if self.load.regulable:
             attributes["limit"] = None if self.view.limit is None else round(self.view.limit)
             attributes["saturated"] = self.view.saturated
+        if (feed := self.view.feed) is not None:
+            attributes |= {
+                "grid": None if feed.real is None else round(feed.real),
+                "reserve_ahead": round(feed.reserve),
+                "reserve_loads": feed.sources,
+                "virtual_grid": None if feed.virtual is None else round(feed.virtual),
+                "publishing": feed.publishing,
+                "min_start_power": round(feed.minimum),
+                "available": feed.available,
+                "saturated": self.view.saturated,
+            }
         return attributes
 
 

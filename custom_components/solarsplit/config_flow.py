@@ -13,7 +13,13 @@ from homeassistant.config_entries import (
     OptionsFlow,
     SubentryFlowResult,
 )
-from homeassistant.const import CONF_NAME, UnitOfPower, UnitOfTime
+from homeassistant.const import (
+    CONF_NAME,
+    UnitOfElectricCurrent,
+    UnitOfElectricPotential,
+    UnitOfPower,
+    UnitOfTime,
+)
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import section
 from homeassistant.helpers import selector
@@ -35,6 +41,17 @@ from .const import (
     CONF_DEADLINE,
     CONF_DEADLINE_ENTITY,
     CONF_EXPORT_SENSOR,
+    CONF_FEED_AVAILABLE_ENTITY,
+    CONF_FEED_AVAILABLE_STATE,
+    CONF_FEED_INTERVAL,
+    CONF_FEED_MAX_CURRENT,
+    CONF_FEED_MAX_POWER,
+    CONF_FEED_MIN_CURRENT,
+    CONF_FEED_MIN_POWER,
+    CONF_FEED_RETAIN,
+    CONF_FEED_TOPIC,
+    CONF_FEED_VOLTAGE,
+    CONF_FEED_VOLTAGE_SENSOR,
     CONF_FORECAST_ENTRIES,
     CONF_GLOBAL_CONDITION,
     CONF_GRID_MARGIN,
@@ -95,10 +112,13 @@ from .const import (
     CONF_ZERO_INJECTION_ENTITY,
     DEADLINE_DOMAINS,
     DOMAIN,
+    FEED_AVAILABLE_DOMAINS,
     GRID_SIGNS,
     HVAC_MODES,
     LOAD_DOMAINS,
+    LOAD_TYPE_GRID_FEED,
     LOAD_TYPE_REGULABLE,
+    LOAD_TYPE_RELAY,
     LOAD_TYPES,
     MAINTENANCE_DOMAINS,
     MAX_CYCLE_INTERVAL,
@@ -107,6 +127,7 @@ from .const import (
     SEASON_DOMAINS,
     SECTION_CONTROL,
     SECTION_DAILY_TARGET,
+    SECTION_GRID_FEED,
     SECTION_REGULABLE,
     SUBENTRY_LOAD,
     URGENCY_DOMAINS,
@@ -139,7 +160,17 @@ MAINTENANCE_ENTITY = selector.EntitySelector(selector.EntitySelectorConfig(domai
 PRICE_SENSOR = selector.EntitySelector(selector.EntitySelectorConfig(domain=PRICE_DOMAINS))
 URGENCY_ENTITY = selector.EntitySelector(selector.EntitySelectorConfig(domain=URGENCY_DOMAINS))
 DEADLINE_ENTITY = selector.EntitySelector(selector.EntitySelectorConfig(domain=DEADLINE_DOMAINS))
-SECTIONS = (SECTION_REGULABLE, SECTION_DAILY_TARGET, SECTION_CONTROL)
+VOLTAGE_SENSOR = selector.EntitySelector(
+    selector.EntitySelectorConfig(domain="sensor", device_class="voltage")
+)
+AVAILABLE_ENTITY = selector.EntitySelector(selector.EntitySelectorConfig(domain=FEED_AVAILABLE_DOMAINS))
+CURRENT = selector.NumberSelector(
+    selector.NumberSelectorConfig(
+        min=0, max=125, step=0.1, mode=selector.NumberSelectorMode.BOX,
+        unit_of_measurement=UnitOfElectricCurrent.AMPERE,
+    )
+)
+SECTIONS = (SECTION_REGULABLE, SECTION_GRID_FEED, SECTION_DAILY_TARGET, SECTION_CONTROL)
 OPTIONAL_ENTITIES = (
     CONF_GRID_SENSOR, CONF_EXPORT_SENSOR, CONF_IMPORT_SENSOR, CONF_BACKUP_GRID_SENSOR,
     CONF_PV_SENSOR, CONF_ZERO_INJECTION_ENTITY, CONF_GLOBAL_CONDITION, CONF_SEASON_ENTITY,
@@ -279,6 +310,21 @@ def load_schema(values: dict[str, Any], seasons: list[str] | None = None) -> vol
             _optional(CONF_OUTPUT_ENTITY, values): OUTPUT_ENTITY,
         }
     )
+    grid_feed = vol.Schema(
+        {
+            _optional(CONF_FEED_TOPIC, values): selector.TextSelector(),
+            required(CONF_FEED_RETAIN): selector.BooleanSelector(),
+            required(CONF_FEED_INTERVAL): _number(1, 3600, UnitOfTime.SECONDS),
+            required(CONF_FEED_MIN_CURRENT): CURRENT,
+            required(CONF_FEED_MIN_POWER): _number(0, 50000, UnitOfPower.WATT),
+            required(CONF_FEED_MAX_CURRENT): CURRENT,
+            required(CONF_FEED_MAX_POWER): _number(0, 50000, UnitOfPower.WATT),
+            required(CONF_FEED_VOLTAGE): _number(100, 500, UnitOfElectricPotential.VOLT),
+            _optional(CONF_FEED_VOLTAGE_SENSOR, values): VOLTAGE_SENSOR,
+            _optional(CONF_FEED_AVAILABLE_ENTITY, values): AVAILABLE_ENTITY,
+            required(CONF_FEED_AVAILABLE_STATE): selector.TextSelector(),
+        }
+    )
     daily_target = vol.Schema(
         {
             required(CONF_MIN_HOURS): HOURS,
@@ -321,8 +367,9 @@ def load_schema(values: dict[str, Any], seasons: list[str] | None = None) -> vol
             required(CONF_LOAD_TYPE): selector.SelectSelector(
                 selector.SelectSelectorConfig(options=LOAD_TYPES, translation_key=CONF_LOAD_TYPE)
             ),
-            required(CONF_LOAD_ENTITY): LOAD_ENTITY,
-            required(CONF_NOMINAL_POWER): _number(1, 20000, UnitOfPower.WATT),
+            # Not for a grid-feed load, which has nothing to switch: checked in `_validate`.
+            _optional(CONF_LOAD_ENTITY, values): LOAD_ENTITY,
+            _optional(CONF_NOMINAL_POWER, values): _number(1, 20000, UnitOfPower.WATT),
             _optional(CONF_POWER_SENSOR, values): POWER_SENSOR,
             _optional(CONF_CIRCUIT_SENSOR, values): POWER_SENSOR,
             required(CONF_PRIORITY): _number(1, 100),
@@ -343,6 +390,9 @@ def load_schema(values: dict[str, Any], seasons: list[str] | None = None) -> vol
             vol.Required(SECTION_REGULABLE): section(
                 regulable, {"collapsed": values[CONF_LOAD_TYPE] != LOAD_TYPE_REGULABLE}
             ),
+            vol.Required(SECTION_GRID_FEED): section(
+                grid_feed, {"collapsed": values[CONF_LOAD_TYPE] != LOAD_TYPE_GRID_FEED}
+            ),
             vol.Required(SECTION_DAILY_TARGET): section(
                 daily_target, {"collapsed": not objective_set}
             ),
@@ -355,7 +405,21 @@ def flatten(user_input: dict[str, Any]) -> dict[str, Any]:
     data = {key: value for key, value in user_input.items() if key not in SECTIONS}
     for key in SECTIONS:
         data.update(user_input.get(key, {}))
+    if isinstance(topic := data.get(CONF_FEED_TOPIC), str):
+        data[CONF_FEED_TOPIC] = topic.strip()
     return data
+
+
+def load_unique_id(data: dict[str, Any]) -> str:
+    """What makes a load unique: the entity it switches or, for a grid-feed load, its topic."""
+    if data[CONF_LOAD_TYPE] == LOAD_TYPE_GRID_FEED:
+        return f"mqtt:{data[CONF_FEED_TOPIC]}"
+    return data[CONF_LOAD_ENTITY]
+
+
+def feed_power(data: dict[str, Any], power: str, current: str) -> float:
+    """A grid-feed load's minimum or maximum in W: the power given, or else the current at its voltage."""
+    return data.get(power) or (data.get(current) or 0) * data[CONF_FEED_VOLTAGE]
 
 
 class SolarSplitConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -415,9 +479,7 @@ class LoadSubentryFlow(ConfigSubentryFlow):
         data = flatten(user_input or {})
         errors = self._validate(user_input and data, None)
         if user_input is not None and not errors:
-            return self.async_create_entry(
-                title=data[CONF_NAME], data=data, unique_id=data[CONF_LOAD_ENTITY]
-            )
+            return self.async_create_entry(title=data[CONF_NAME], data=data, unique_id=load_unique_id(data))
         values = {**LOAD_DEFAULTS, **data}
         return self.async_show_form(
             step_id="user", data_schema=load_schema(values, self._seasons()), errors=errors
@@ -434,7 +496,7 @@ class LoadSubentryFlow(ConfigSubentryFlow):
         if user_input is not None and not errors:
             return self.async_update_and_abort(
                 self._get_entry(), subentry, title=data[CONF_NAME],
-                data=data, unique_id=data[CONF_LOAD_ENTITY],
+                data=data, unique_id=load_unique_id(data),
             )
         values = {**LOAD_DEFAULTS, **subentry.data, **data}
         return self.async_show_form(
@@ -450,19 +512,34 @@ class LoadSubentryFlow(ConfigSubentryFlow):
         return list(state.attributes.get("options", [])) if state else []
 
     def _validate(self, data: dict[str, Any] | None, own_id: str | None) -> dict[str, str]:
-        """An entity belongs to one load only; a regulable load needs its entities and a valid range."""
+        """An entity or a topic belongs to one load only; every type needs its own fields and a valid range."""
         if not data:
             return {}
+        feed = data[CONF_LOAD_TYPE] == LOAD_TYPE_GRID_FEED
+        if feed:
+            topic = data.get(CONF_FEED_TOPIC)
+            if not topic or not data.get(CONF_POWER_SENSOR):
+                return {"base": "grid_feed_incomplete"}
+            if any(char in topic for char in "+#"):
+                return {"base": "grid_feed_topic"}
+            minimum = feed_power(data, CONF_FEED_MIN_POWER, CONF_FEED_MIN_CURRENT)
+            maximum = feed_power(data, CONF_FEED_MAX_POWER, CONF_FEED_MAX_CURRENT)
+            if maximum <= 0 or minimum > maximum:
+                return {"base": "grid_feed_range"}
+        elif not data.get(CONF_LOAD_ENTITY):
+            return {CONF_LOAD_ENTITY: "entity_required"}
+        elif not data.get(CONF_NOMINAL_POWER):
+            return {CONF_NOMINAL_POWER: "nominal_power_required"}
         for subentry in self._get_entry().subentries.values():
-            if subentry.subentry_id != own_id and subentry.unique_id == data[CONF_LOAD_ENTITY]:
-                return {CONF_LOAD_ENTITY: "entity_in_use"}
+            if subentry.subentry_id != own_id and subentry.unique_id == load_unique_id(data):
+                return {"base": "topic_in_use"} if feed else {CONF_LOAD_ENTITY: "entity_in_use"}
         if data[CONF_LOAD_TYPE] == LOAD_TYPE_REGULABLE:
             if not all(data.get(key) for key in (CONF_POWER_SENSOR, CONF_LIMIT_ENTITY, CONF_MODE_ENTITY)):
                 return {"base": "regulable_incomplete"}
             if data[CONF_LIMIT_MIN] >= data[CONF_LIMIT_MAX]:
                 return {"base": "limit_range"}
-            if data.get(CONF_MIN_HOURS) or data.get(CONF_MIN_ENTITY):
-                return {"base": "minimum_relay_only"}
+        if data[CONF_LOAD_TYPE] != LOAD_TYPE_RELAY and (data.get(CONF_MIN_HOURS) or data.get(CONF_MIN_ENTITY)):
+            return {"base": "minimum_relay_only"}
         if bool(data.get(CONF_WINDOW_START)) != bool(data.get(CONF_WINDOW_END)):
             return {"base": "window_incomplete"}
         return {}

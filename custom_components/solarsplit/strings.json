@@ -188,9 +188,9 @@
           },
           "data_description": {
             "name": "Shown on the load's device.",
-            "entity_id": "Switch, input boolean or climate entity that turns the load on and off. For a regulable load, the switch in front of it: SolarSplit never switches it, and while it is off the load is blocked.",
-            "nominal_power": "Power the load draws when on.",
-            "power_sensor": "Measured power of the load. When set, it is used instead of the nominal power. Required for a regulable load.",
+            "entity_id": "Switch, input boolean or climate entity that turns the load on and off. For a regulable load, the switch in front of it: SolarSplit never switches it, and while it is off the load is blocked. Not used for a load regulable via grid feed: leave it empty.",
+            "nominal_power": "Power the load draws when on. Not used for a load regulable via grid feed: leave it empty.",
+            "power_sensor": "Measured power of the load. When set, it is used instead of the nominal power. Required for a regulable load and for a load regulable via grid feed.",
             "circuit_sensor": "Power of the circuit the load is on, shared with other loads (for example an IoTaWatt channel). Without its own power sensor, the load's power is learned from the jumps of the circuit when it switches and, after 3 measurements, used instead of the nominal power.",
             "priority": "1 is served first.",
             "no_skip": "Only switch on when every eligible load before it is on.",
@@ -204,7 +204,7 @@
             "respect_manual": "If someone else switches the load, stop controlling it until it returns to the state SolarSplit set. Ignored for on-demand loads.",
             "hvac_mode": "Only for climate entities.",
             "variable_entity": "Relay loads only. While this entity is on, the load is regulated elsewhere: SolarSplit never switches it, but its power counts. For a diverter, use the Regulable type instead.",
-            "load_type": "Relay: SolarSplit switches it on and off. Regulable: the device regulates itself (a diverter) and SolarSplit only writes its power limit; fill in the Regulable load section."
+            "load_type": "Relay: SolarSplit switches it on and off. Regulable: the device regulates itself (a diverter) and SolarSplit only writes its power limit; fill in the Regulable load section. Regulable via grid feed: the device regulates itself from the grid power it reads from an MQTT topic (an EV charger that follows the surplus) and SolarSplit publishes that grid power; fill in the Load regulable via grid feed section."
           },
           "sections": {
             "control": {
@@ -251,6 +251,36 @@
                 "limit_threshold": "A new limit is only written when it moves by at least this much, or reaches the minimum or maximum.",
                 "limit_interval": "So the device is not flooded with writes. A rise is written at once while surplus is exported, unless the load is saturated.",
                 "output_entity": "Optional sensor or number with the device's output in % (for example the diverter's duty). At 99 % or more for a minute the load is saturated: it cannot take more, and the surplus it leaves goes to the loads behind it. Without it, a load that draws well below its limit while surplus is still exported for a minute is saturated (a thermostat cut)."
+              }
+            },
+            "grid_feed": {
+              "name": "Load regulable via grid feed",
+              "description": "Only for the Regulable via grid feed type: a device that regulates itself from the grid power it reads from an MQTT topic, such as an EV charger that follows the surplus (OpenEVSE in its Grid excess mode). SolarSplit publishes a virtual grid in that topic, in W (positive: import, negative: export): the real grid plus the power the loads ahead of it can still take or need to start. The device then only sees the surplus that is its own, and keeps applying its own minimum, maximum, smoothing and minimum charge time. The power sensor is required. Disable any other automation that publishes to the same topic. Nothing is published in shadow mode, nor while the grid reading is unknown.",
+              "data": {
+                "feed_topic": "MQTT topic of the virtual grid",
+                "feed_retain": "Retain",
+                "feed_interval": "Publication interval",
+                "feed_min_current": "Minimum current",
+                "feed_min_power": "Minimum power to start",
+                "feed_max_current": "Maximum current",
+                "feed_max_power": "Maximum power",
+                "feed_voltage": "Voltage",
+                "feed_voltage_sensor": "Voltage sensor",
+                "feed_available_entity": "Availability entity",
+                "feed_available_state": "Available state"
+              },
+              "data_description": {
+                "feed_topic": "Topic the device reads the grid power from, for example ha/openevse/grid_status. It needs Home Assistant's MQTT integration.",
+                "feed_retain": "Publish with the retain flag. Off is the safe choice: a retained value is still delivered after SolarSplit stops publishing, and the device's own watchdog does not notice.",
+                "feed_interval": "Time between two publications. Never faster than the cycle interval. Keep it well below the timeout of the device's watchdog.",
+                "feed_min_current": "Current below which the device does not start (6 A for an EV charger). Used, at the voltage below, when the minimum power is 0.",
+                "feed_min_power": "Power below which the device does not start. 0: the minimum current at the voltage. While the load draws nothing and what is left for it is below this, nothing is kept for it and the loads behind it use the surplus.",
+                "feed_max_current": "Most the device takes (16 A, for example). Used, at the voltage below, when the maximum power is 0.",
+                "feed_max_power": "Most the device takes. 0: the maximum current at the voltage. For a three-phase device, give the minimum and the maximum as powers.",
+                "feed_voltage": "Turns the currents into power.",
+                "feed_voltage_sensor": "Optional measured voltage, used instead of the fixed one while it is known.",
+                "feed_available_entity": "Optional binary sensor, sensor or input boolean that says the device can take surplus: for example, the car is plugged in and the charger is in its eco mode. While it does not have the state below, or is unknown, nothing is reserved for the load, its power does not count as surplus and the real grid is published.",
+                "feed_available_state": "State of the availability entity that means available, for example on."
               }
             },
             "daily_target": {
@@ -309,9 +339,9 @@
           },
           "data_description": {
             "name": "Shown on the load's device.",
-            "entity_id": "Switch, input boolean or climate entity that turns the load on and off. For a regulable load, the switch in front of it: SolarSplit never switches it, and while it is off the load is blocked.",
-            "nominal_power": "Power the load draws when on.",
-            "power_sensor": "Measured power of the load. When set, it is used instead of the nominal power. Required for a regulable load.",
+            "entity_id": "Switch, input boolean or climate entity that turns the load on and off. For a regulable load, the switch in front of it: SolarSplit never switches it, and while it is off the load is blocked. Not used for a load regulable via grid feed: leave it empty.",
+            "nominal_power": "Power the load draws when on. Not used for a load regulable via grid feed: leave it empty.",
+            "power_sensor": "Measured power of the load. When set, it is used instead of the nominal power. Required for a regulable load and for a load regulable via grid feed.",
             "circuit_sensor": "Power of the circuit the load is on, shared with other loads (for example an IoTaWatt channel). Without its own power sensor, the load's power is learned from the jumps of the circuit when it switches and, after 3 measurements, used instead of the nominal power.",
             "priority": "1 is served first.",
             "no_skip": "Only switch on when every eligible load before it is on.",
@@ -325,7 +355,7 @@
             "respect_manual": "If someone else switches the load, stop controlling it until it returns to the state SolarSplit set. Ignored for on-demand loads.",
             "hvac_mode": "Only for climate entities.",
             "variable_entity": "Relay loads only. While this entity is on, the load is regulated elsewhere: SolarSplit never switches it, but its power counts. For a diverter, use the Regulable type instead.",
-            "load_type": "Relay: SolarSplit switches it on and off. Regulable: the device regulates itself (a diverter) and SolarSplit only writes its power limit; fill in the Regulable load section."
+            "load_type": "Relay: SolarSplit switches it on and off. Regulable: the device regulates itself (a diverter) and SolarSplit only writes its power limit; fill in the Regulable load section. Regulable via grid feed: the device regulates itself from the grid power it reads from an MQTT topic (an EV charger that follows the surplus) and SolarSplit publishes that grid power; fill in the Load regulable via grid feed section."
           },
           "sections": {
             "control": {
@@ -374,6 +404,36 @@
                 "output_entity": "Optional sensor or number with the device's output in % (for example the diverter's duty). At 99 % or more for a minute the load is saturated: it cannot take more, and the surplus it leaves goes to the loads behind it. Without it, a load that draws well below its limit while surplus is still exported for a minute is saturated (a thermostat cut)."
               }
             },
+            "grid_feed": {
+              "name": "Load regulable via grid feed",
+              "description": "Only for the Regulable via grid feed type: a device that regulates itself from the grid power it reads from an MQTT topic, such as an EV charger that follows the surplus (OpenEVSE in its Grid excess mode). SolarSplit publishes a virtual grid in that topic, in W (positive: import, negative: export): the real grid plus the power the loads ahead of it can still take or need to start. The device then only sees the surplus that is its own, and keeps applying its own minimum, maximum, smoothing and minimum charge time. The power sensor is required. Disable any other automation that publishes to the same topic. Nothing is published in shadow mode, nor while the grid reading is unknown.",
+              "data": {
+                "feed_topic": "MQTT topic of the virtual grid",
+                "feed_retain": "Retain",
+                "feed_interval": "Publication interval",
+                "feed_min_current": "Minimum current",
+                "feed_min_power": "Minimum power to start",
+                "feed_max_current": "Maximum current",
+                "feed_max_power": "Maximum power",
+                "feed_voltage": "Voltage",
+                "feed_voltage_sensor": "Voltage sensor",
+                "feed_available_entity": "Availability entity",
+                "feed_available_state": "Available state"
+              },
+              "data_description": {
+                "feed_topic": "Topic the device reads the grid power from, for example ha/openevse/grid_status. It needs Home Assistant's MQTT integration.",
+                "feed_retain": "Publish with the retain flag. Off is the safe choice: a retained value is still delivered after SolarSplit stops publishing, and the device's own watchdog does not notice.",
+                "feed_interval": "Time between two publications. Never faster than the cycle interval. Keep it well below the timeout of the device's watchdog.",
+                "feed_min_current": "Current below which the device does not start (6 A for an EV charger). Used, at the voltage below, when the minimum power is 0.",
+                "feed_min_power": "Power below which the device does not start. 0: the minimum current at the voltage. While the load draws nothing and what is left for it is below this, nothing is kept for it and the loads behind it use the surplus.",
+                "feed_max_current": "Most the device takes (16 A, for example). Used, at the voltage below, when the maximum power is 0.",
+                "feed_max_power": "Most the device takes. 0: the maximum current at the voltage. For a three-phase device, give the minimum and the maximum as powers.",
+                "feed_voltage": "Turns the currents into power.",
+                "feed_voltage_sensor": "Optional measured voltage, used instead of the fixed one while it is known.",
+                "feed_available_entity": "Optional binary sensor, sensor or input boolean that says the device can take surplus: for example, the car is plugged in and the charger is in its eco mode. While it does not have the state below, or is unknown, nothing is reserved for the load, its power does not count as surplus and the real grid is published.",
+                "feed_available_state": "State of the availability entity that means available, for example on."
+              }
+            },
             "daily_target": {
               "name": "Daily objective",
               "description": "Hours the load must run each day: a minimum guaranteed before a deadline (relay loads only) and an optional maximum used only with surplus. The day starts at the day start time. SolarSplit plans the cheapest hours before the deadline for the minimum, sunny or not: a sunny hour costs what its sun would earn exported, the others the buy price. In a planned hour without enough sun it switches the load on from the grid (grid fill). Once the maximum is reached the load is not used until the next day.",
@@ -411,8 +471,14 @@
         "entity_in_use": "This entity already belongs to another load.",
         "regulable_incomplete": "A regulable load needs a power sensor, a limit entity and a mode entity.",
         "limit_range": "The minimum limit must be lower than the maximum.",
-        "minimum_relay_only": "A minimum with a deadline is only for relay loads: a regulable load is never switched.",
-        "window_incomplete": "The preferred window needs both a start and an end."
+        "minimum_relay_only": "A minimum with a deadline is only for relay loads: the other types are never switched.",
+        "window_incomplete": "The preferred window needs both a start and an end.",
+        "grid_feed_incomplete": "A load regulable via grid feed needs a power sensor and the MQTT topic of its virtual grid.",
+        "grid_feed_topic": "The MQTT topic cannot contain the wildcards + or #.",
+        "grid_feed_range": "The maximum power (or current) must be above zero and not below the minimum.",
+        "topic_in_use": "This MQTT topic already belongs to another load.",
+        "entity_required": "This type of load needs the entity that switches it.",
+        "nominal_power_required": "This type of load needs its nominal power."
       }
     }
   },
@@ -430,7 +496,8 @@
     "load_type": {
       "options": {
         "relay": "Relay",
-        "regulable": "Regulable"
+        "regulable": "Regulable",
+        "grid_feed": "Regulable via grid feed"
       }
     },
     "grid_sign": {
@@ -538,7 +605,9 @@
               "grid_limit": "Grid fill would exceed the contracted power",
               "no_solar": "No solar production: left as it is",
               "maintenance": "Maintenance: nothing is switched",
-              "source_change": "Grid sensor changed: waiting for the smoothing window"
+              "source_change": "Grid sensor changed: waiting for the smoothing window",
+              "grid_feed": "Follows the real grid: nothing reserved ahead of it",
+              "grid_feed_reserved": "Follows the virtual grid: surplus reserved for the loads ahead"
             }
           },
           "budget": {
@@ -613,6 +682,27 @@
           },
           "saturated": {
             "name": "Saturated"
+          },
+          "grid": {
+            "name": "Real grid"
+          },
+          "reserve_ahead": {
+            "name": "Reserved for the loads ahead"
+          },
+          "reserve_loads": {
+            "name": "Loads with a reserve"
+          },
+          "virtual_grid": {
+            "name": "Virtual grid"
+          },
+          "publishing": {
+            "name": "Publishing"
+          },
+          "min_start_power": {
+            "name": "Minimum power to start"
+          },
+          "available": {
+            "name": "Available"
           }
         }
       },
@@ -653,7 +743,9 @@
           "grid_limit": "Grid fill would exceed the contracted power",
           "no_solar": "No solar production: left as it is",
           "maintenance": "Maintenance: nothing is switched",
-          "source_change": "Grid sensor changed: waiting for the smoothing window"
+          "source_change": "Grid sensor changed: waiting for the smoothing window",
+          "grid_feed": "Follows the real grid: nothing reserved ahead of it",
+          "grid_feed_reserved": "Follows the virtual grid: surplus reserved for the loads ahead"
         }
       },
       "on_today": {
@@ -782,6 +874,10 @@
     "coordination_incompatible": {
       "title": "{peer} speaks an incompatible coordination protocol",
       "description": "{peer} manages the same water heater, but the two integrations have no coordination protocol version in common, so each one works on its own. Update both to their latest versions; this notice goes away by itself when they agree on a version."
+    },
+    "mqtt_missing": {
+      "title": "{load} cannot be told its grid: MQTT is not set up",
+      "description": "The load {load} regulates itself from the grid power SolarSplit publishes over MQTT, but Home Assistant's MQTT integration is not set up. Nothing is published and the load is shown as unavailable.\n\nAdd the MQTT integration in **Settings → Devices & services**; this notice goes away by itself once it works."
     }
   }
 }

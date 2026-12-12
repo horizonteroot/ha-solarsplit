@@ -16,6 +16,7 @@ class LoadKind(StrEnum):
     RELAY = "relay"  # switched on and off by the engine
     VARIABLE = "variable"  # regulated elsewhere while its variable entity is on; only its consumption counts
     REGULABLE = "regulable"  # regulates itself; the engine sets its power limit
+    GRID_FEED = "grid_feed"  # regulates itself from the grid power it is told; the engine works that out
 
 
 class Action(StrEnum):
@@ -67,6 +68,8 @@ class Reason(StrEnum):
     GRID_LIMIT = "grid_limit"  # grid fill would take the import over the contracted power less the margin
     MAINTENANCE = "maintenance"  # the maintenance entity is on, or within its margin: nothing is switched
     SOURCE_CHANGE = "source_change"  # the grid reading has just changed of sensor: nothing is switched yet
+    GRID_FEED = "grid_feed"  # a grid-feed load with nothing reserved ahead of it: it is told the real grid
+    GRID_FEED_RESERVED = "grid_feed_reserved"  # ...told the real grid plus what the loads ahead still take
 
 
 @dataclass(frozen=True)
@@ -103,6 +106,10 @@ class EngineConfig:
     saturation_output: float = 99  # %
     saturation_export: float = 150  # W
     saturation_time: float = 60  # s
+    # A grid-feed load draws nothing below this (standby). It is saturated when it leaves
+    # what its grid offers for this long: longer than its own smoothing and start delay.
+    feed_idle: float = 50  # W
+    feed_saturation_time: float = 180  # s
 
 
 @dataclass(frozen=True)
@@ -118,6 +125,28 @@ class Regulator:
     written: float | None = None  # time of the last write
     lowered: bool = False  # SolarSplit set it below its maximum and has not restored it since
     output: float | None = None  # % of its output in use (a diverter's duty); None: not known
+
+
+@dataclass(frozen=True)
+class GridFeed:
+    """What a grid-feed load can take (for example an EV charger that follows the grid power it reads)."""
+
+    minimum: float  # W, it does not start with less
+    maximum: float  # W
+
+
+@dataclass(frozen=True)
+class VirtualGrid:
+    """The grid power a grid-feed load is told, in W: positive is import, negative is export."""
+
+    real: float  # the latest grid reading, unsmoothed
+    reserve: float = 0.0  # what the loads ahead of it can still take or need to start
+    sources: tuple[tuple[str, float], ...] = ()  # (load ID, W) that reserve is made of
+
+    @property
+    def virtual(self) -> float:
+        """The real grid plus the reserve: the load only sees the surplus that is its own."""
+        return self.real + self.reserve
 
 
 @dataclass(frozen=True)
@@ -151,6 +180,7 @@ class LoadState:
     on_since: float | None = None
     off_since: float | None = None
     regulator: Regulator | None = None  # only for regulable loads
+    feed: GridFeed | None = None  # only for grid-feed loads
     # Its consumption averaged over the smoothing window, sampled together with the grid
     # readings, so the budget smooths the whole surplus (grid plus loads) and not only the
     # grid. None: the consumption now stands in.
@@ -184,7 +214,8 @@ class LoadState:
     # The plan buys this hour from the grid to meet the minimum (GRID_FILL or
     # GRID_FILL_NO_PRICE); None otherwise. Only for relay loads.
     grid_fill: Reason | None = None
-    saturated_since: float | None = None  # regulable: since when it cannot take more
+    saturated_since: float | None = None  # regulable or grid feed: since when it cannot take more
+    saturated_w: float | None = None  # grid feed: the power it settled at once saturated
     # Solar production (the same for every load). Without it surplus management does not
     # apply: only loads SolarSplit switched on by surplus are managed (switched off when
     # the surplus is gone), and grid fill follows its plan. The rest are left alone.
@@ -197,6 +228,8 @@ class LoadState:
             return False
         if self.regulator is not None or self.kind is LoadKind.VARIABLE:
             return True  # the water heater is TankWise's at night: its maximum back, nothing written
+        if self.feed is not None:
+            return True  # what a charger draws at night is its own schedule: it is told the real grid
         if self.on_demand and self.request:
             return True
         return not (self.is_on and self.owned)
@@ -272,6 +305,8 @@ class LoadState:
                  or (self.in_season is False and self.regulator is not None))
             and (not self.on_demand or self.request or self.demand_off or self.season_off or self.shutdown)
             and (self.regulator is None or self.regulator.auto)
+            # A grid-feed load that is not available for surplus draws grid power, not ours.
+            and (self.feed is None or self.eligible is True)
             and not self.filling
             and not self.night
         )
@@ -309,8 +344,11 @@ class Decision:
     limits: dict[str, float] = field(default_factory=dict)  # W, limit each regulable load should have
     writes: dict[str, float] = field(default_factory=dict)  # W, limits to write in this cycle
     target_reached: tuple[str, ...] = ()  # loads whose daily target is met
-    saturated_since: dict[str, float] = field(default_factory=dict)  # regulable loads that cannot take more
+    # Regulable and grid-feed loads that cannot take more
+    saturated_since: dict[str, float] = field(default_factory=dict)
     saturated: tuple[str, ...] = ()  # ...for the saturation time already
+    feeds: dict[str, VirtualGrid] = field(default_factory=dict)  # grid each grid-feed load is told
+    saturated_w: dict[str, float] = field(default_factory=dict)  # W a saturated grid-feed load settled at
 
 
 def _since(previous: float | None, now: float) -> float:
@@ -397,12 +435,25 @@ def decide(
     # budget. Relay loads ahead do not count: the budget already includes what a regulable
     # load draws, so they switch on all the same, and the device gives way within seconds.
     claimed = False
+    # What the loads walked so far claim beyond what they draw now: (load ID, W). It is the
+    # surplus a grid-feed load behind them must not take, so its grid is the real one plus this.
+    ahead: list[tuple[str, float]] = []
+    feeds: dict[str, VirtualGrid] = {}
+
+    def claim(load: LoadState, power: float) -> None:
+        """Take `power` from what is left; what the load does not draw yet is reserved for it."""
+        nonlocal remaining
+        remaining -= power
+        if (extra := power - load.assigned_w) >= 1:
+            ahead.append((load.id, extra))
 
     def order(load: LoadState) -> tuple[int, bool, bool, int, str]:
         return load.order
 
     saturated_since: dict[str, float] = {}
     saturated: list[str] = []
+    saturated_w: dict[str, float] = {}
+    fed = [load for load in loads if load.feed is not None and load.controlled]  # grid-feed loads drawing surplus
     for load in sorted(loads, key=order):
         if not load.managed:
             reasons[load.id] = Reason.UNMANAGED
@@ -471,16 +522,64 @@ def decide(
             # Until it is saturated it claims what it could take up to its limit: a load
             # behind it does not start with that. Saturated, only what it draws.
             unused = meas.export_w - meas.import_w > cfg.saturation_export
+            # While it draws nothing (a thermostat cut), what a grid-feed load behind it draws
+            # is surplus it left too: taken by that load, it is no longer exported, and without
+            # this the heater would stop being saturated the moment the load used the surplus.
+            behind = sum(other.consumption for other in fed if other.order > load.order)
+            left = load.consumption <= cfg.feed_idle and meas.export_w - meas.import_w + behind > cfg.saturation_export
             if (reg.output is not None and reg.output >= cfg.saturation_output) or (
-                unused and load.consumption < reg.current - reg.threshold
+                (unused or left) and load.consumption < reg.current - reg.threshold
             ):
                 saturated_since[load.id] = _since(load.saturated_since, now)
             if load.id in saturated_since and now - saturated_since[load.id] >= cfg.saturation_time:
                 saturated.append(load.id)
-                remaining -= load.assigned_w
+                claim(load, load.assigned_w)
             else:
-                remaining -= max(load.assigned_w, min(max(remaining, 0.0), limits[load.id]))
+                claim(load, max(load.assigned_w, min(max(remaining, 0.0), limits[load.id])))
             claimed = claimed or load.consumption > 0
+            continue
+        if (feed := load.feed) is not None:
+            # Never switched and never written: it follows the grid power it is told, which is
+            # the real one plus what the loads ahead of it still claim.
+            if not load.eligible:
+                reasons[load.id] = Reason.NOT_ELIGIBLE
+                continue
+            reserve = sum(watts for _, watts in ahead)
+            feeds[load.id] = VirtualGrid(-meas.net_now, reserve, tuple(ahead))
+            drawing = load.consumption > cfg.feed_idle
+            if not drawing and remaining < feed.minimum:
+                # It cannot start with what is left: nothing is kept for it.
+                reasons[load.id] = Reason.NO_BUDGET
+                continue
+            reasons[load.id] = Reason.GRID_FEED_RESERVED if reserve >= 1 else Reason.GRID_FEED
+            # Saturated: its grid has offered it more for a while (its minimum, if it is not
+            # drawing) and it has not taken it: a full battery, a car that limits itself, no car.
+            # It then stays saturated at the power it settled at, so the loads behind it are not
+            # switched back and forth with the surplus it leaves. It stops being saturated when
+            # it falls below that power with nothing left on offer: the surplus dropped, and it
+            # goes ahead of the loads behind it again.
+            offered = meas.export_w - meas.import_w - reserve
+            refuses = offered > (cfg.saturation_export if drawing else feed.minimum)
+            since, level = load.saturated_since, load.saturated_w
+            full = since is not None and now - since >= cfg.feed_saturation_time
+            if full and not refuses and level is not None and load.consumption < level - cfg.saturation_export:
+                since, full = None, False
+            if not full:
+                since = _since(since, now) if refuses else None
+                full = since is not None and now - since >= cfg.feed_saturation_time
+            if since is not None:
+                saturated_since[load.id] = since
+            if full:
+                saturated.append(load.id)
+                # The power it settled at: what it draws while it leaves surplus, and never less
+                # than it has drawn since (it may grow by itself with what the loads behind leave).
+                saturated_w[load.id] = load.consumption if refuses or level is None else max(level, load.consumption)
+                claim(load, load.assigned_w)
+            else:
+                # Like a regulable load that is not saturated: what it draws and what it could
+                # still take up to its maximum, so a load behind it does not start with that.
+                claim(load, max(load.assigned_w, min(max(remaining, 0.0), feed.maximum)))
+            claimed = claimed or drawing or not full
             continue
         if not load.eligible:
             desired[load.id] = False
@@ -511,7 +610,8 @@ def decide(
             fits = remaining >= power + cfg.on_margin
         desired[load.id] = fits
         if fits:
-            remaining -= power
+            # A load about to be switched on draws nothing yet: its power is reserved.
+            claim(load, power)
             reasons[load.id] = Reason.FITS
         else:
             reasons[load.id] = Reason.NO_BUDGET
@@ -537,7 +637,7 @@ def decide(
         return Decision(
             budget, action, load_id, reason, desired, reasons, on_since, off_since,
             limits, _limit_writes(now, loads, limits, meas, cfg, tuple(saturated)), reached, saturated_since,
-            tuple(sorted(saturated)),
+            tuple(sorted(saturated)), feeds, saturated_w,
         )
 
     if hold is not None:

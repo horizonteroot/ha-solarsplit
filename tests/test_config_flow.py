@@ -53,6 +53,7 @@ from custom_components.solarsplit.const import (
     LOAD_TYPE_RELAY,
     SECTION_CONTROL,
     SECTION_DAILY_TARGET,
+    SECTION_GRID_FEED,
     SECTION_REGULABLE,
     SUBENTRY_LOAD,
 )
@@ -312,7 +313,9 @@ async def test_sections_have_no_default(hass: HomeAssistant) -> None:
     )
     fields = voluptuous_serialize.convert(result["data_schema"], custom_serializer=cv.custom_serializer)
     sections = [field for field in fields if field.get("type") == "expandable"]
-    assert {field["name"] for field in sections} == {SECTION_CONTROL, SECTION_REGULABLE, SECTION_DAILY_TARGET}
+    assert {field["name"] for field in sections} == {
+        SECTION_CONTROL, SECTION_REGULABLE, SECTION_GRID_FEED, SECTION_DAILY_TARGET,
+    }
     assert all(field["required"] and "default" not in field for field in sections)
     regulable = _initial(fields)[SECTION_REGULABLE]
     assert regulable[CONF_AUTO_STATE] == DEFAULT_AUTO_STATE
