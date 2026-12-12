@@ -110,6 +110,9 @@ class EngineConfig:
     # what its grid offers for this long: longer than its own smoothing and start delay.
     feed_idle: float = 50  # W
     feed_saturation_time: float = 180  # s
+    # A regulable load whose peer says it takes heat, but that left the surplus it was
+    # offered, counts as saturated this long at most before it is offered again.
+    peer_retry: float = 600  # s
 
 
 @dataclass(frozen=True)
@@ -216,6 +219,11 @@ class LoadState:
     grid_fill: Reason | None = None
     saturated_since: float | None = None  # regulable or grid feed: since when it cannot take more
     saturated_w: float | None = None  # grid feed: the power it settled at once saturated
+    # Regulable, from a cooperative peer that knows the load (the tank of a water heater):
+    # whether it takes power if it is offered now (None: not known, so it is seen in the
+    # surplus), and the power it draws at the most, when that is below its limit.
+    accepts: bool | None = None
+    rated_w: float | None = None
     # Solar production (the same for every load). Without it surplus management does not
     # apply: only loads SolarSplit switched on by surplus are managed (switched off when
     # the surplus is gone), and grid fill follows its plan. The rest are left alone.
@@ -527,15 +535,34 @@ def decide(
             # this the heater would stop being saturated the moment the load used the surplus.
             behind = sum(other.consumption for other in fed if other.order > load.order)
             left = load.consumption <= cfg.feed_idle and meas.export_w - meas.import_w + behind > cfg.saturation_export
-            if (reg.output is not None and reg.output >= cfg.saturation_output) or (
-                (unused or left) and load.consumption < reg.current - reg.threshold
-            ):
+            # The most it draws: its limit, or its element's power when that is lower.
+            rated = load.rated_w if load.rated_w and load.rated_w > 0 else None
+            top = reg.current if rated is None else min(reg.current, rated)
+            short = load.consumption < top - reg.threshold
+            at_top = reg.output is not None and reg.output >= cfg.saturation_output
+            if load.accepts is None:
+                # Nobody says: seen in the surplus. The rule above cannot tell a thermostat
+                # that closed again, so the load only gets its place back once it draws.
+                marked = at_top or ((unused or left) and short)
+            elif load.accepts:
+                # It takes heat: it keeps its claim even drawing nothing, so a grid-feed
+                # load behind gives the surplus back. Only surplus really exported counts
+                # against it, and then for a while: after it, it is offered again.
+                age = None if load.saturated_since is None else now - load.saturated_since
+                held = left and age is not None and cfg.saturation_time <= age < cfg.saturation_time + cfg.peer_retry
+                marked = at_top or ((unused or held) and short)
+            else:
+                marked = False  # it takes none: saturated at once, and no mark to outlive it
+            if marked:
                 saturated_since[load.id] = _since(load.saturated_since, now)
-            if load.id in saturated_since and now - saturated_since[load.id] >= cfg.saturation_time:
+            if load.accepts is False or (
+                load.id in saturated_since and now - saturated_since[load.id] >= cfg.saturation_time
+            ):
                 saturated.append(load.id)
                 claim(load, load.assigned_w)
             else:
-                claim(load, max(load.assigned_w, min(max(remaining, 0.0), limits[load.id])))
+                room = limits[load.id] if rated is None else min(limits[load.id], rated)
+                claim(load, max(load.assigned_w, min(max(remaining, 0.0), room)))
             claimed = claimed or load.consumption > 0
             continue
         if (feed := load.feed) is not None:

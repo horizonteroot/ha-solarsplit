@@ -119,6 +119,65 @@ def test_heater_stays_saturated_when_the_charger_takes_the_surplus_it_left() -> 
     assert d.saturated == ()
 
 
+def test_peer_says_the_tank_takes_no_heat_nothing_is_reserved() -> None:
+    # No waiting and no export needed: the charger already draws everything.
+    cut = replace_output(heater(0, accepts=False), None)
+    d = decide(NOW, grid(-3000), [cut, charger()], CFG)
+    assert d.saturated == ("heater",) and d.feeds["charger"].virtual == -3000
+    d = decide(NOW, grid(-50), [cut, charger(2950)], CFG)
+    assert d.saturated == ("heater",) and d.feeds["charger"].reserve == 0
+    # No mark is kept: nothing of it is left when the tank takes heat again.
+    assert d.saturated_since == {}
+
+
+def test_peer_says_the_tank_takes_heat_the_reserve_is_back_at_0_w() -> None:
+    # The thermostat closed again, with the charger drawing the whole surplus: nothing is
+    # exported and the heater draws nothing, but its place is its own again at once.
+    closed = replace_output(heater(0, accepts=True), None)
+    d = decide(NOW, grid(-50), [closed, charger(2950)], CFG)
+    assert d.saturated == () and d.feeds["charger"].reserve == HEATER_W
+    assert d.feeds["charger"].virtual == HEATER_W - 50  # told to give 1550 W back
+    # A mark from before (seen in the surplus, kept by what the charger drew) is long past
+    # its time: it does not hold the heater back either.
+    old = replace_output(heater(0, accepts=True, saturated_since=NOW - 3600), None)
+    d = decide(NOW, grid(-50), [old, charger(2950)], CFG)
+    assert d.saturated == () and d.feeds["charger"].reserve == HEATER_W
+
+
+def test_peer_says_the_tank_takes_heat_but_it_leaves_the_surplus() -> None:
+    # TankWise may be wrong (a thermostat it has not seen open). Offered 3000 W, the heater
+    # takes none for the saturation time: saturated, as without a peer.
+    cut = replace_output(heater(0, accepts=True), None)
+    d = decide(NOW, grid(-3000), [cut, charger()], CFG)
+    assert d.saturated == () and d.feeds["charger"].reserve == HEATER_W
+    since = d.saturated_since["heater"]
+    cut = replace_saturated(cut, since)
+    d = decide(NOW + CFG.saturation_time, grid(-3000), [cut, charger()], CFG)
+    assert d.saturated == ("heater",) and d.feeds["charger"].reserve == 0
+    # The charger takes it; that lasts for a while...
+    later = NOW + CFG.saturation_time + CFG.peer_retry - 5
+    d = decide(later, grid(-50), [cut, charger(2950)], CFG)
+    assert d.saturated == ("heater",) and d.saturated_since == {"heater": since}
+    # ...and then the heater is offered the surplus again.
+    d = decide(later + 5, grid(-50), [cut, charger(2950)], CFG)
+    assert d.saturated == () and d.feeds["charger"].reserve == HEATER_W
+
+
+def test_learned_power_of_the_element_is_the_most_it_claims() -> None:
+    # Limit 1600 W, but the element draws 1300 W: nothing more is kept for it.
+    d = decide(NOW, grid(-3000), [replace_output(heater(0, rated_w=1300.0), None), charger()], CFG)
+    assert d.feeds["charger"].reserve == 1300
+    drawing = replace_output(heater(1300, rated_w=1300.0), None)
+    d = decide(NOW, grid(-1700), [drawing, charger()], CFG)
+    assert d.feeds["charger"].reserve == 0 and "heater" not in d.saturated_since
+    # Without it, the 300 W under its limit while exporting look like a thermostat cut.
+    d = decide(NOW, grid(-1700), [replace_output(heater(1300), None), charger()], CFG)
+    assert d.feeds["charger"].reserve == 300 and "heater" in d.saturated_since
+    # A learned power above the limit changes nothing.
+    d = decide(NOW, grid(-3000), [replace_output(heater(0, rated_w=2000.0), None), charger()], CFG)
+    assert d.feeds["charger"].reserve == HEATER_W
+
+
 def test_regulable_load_ahead_reserves_until_its_thermostat_cut_is_seen() -> None:
     cut = replace_output(heater(0), None)
     d = decide(NOW, grid(-3000), [cut, charger()], CFG)
@@ -383,18 +442,27 @@ class House:
     export_w: float = 0.0
     told: float = 0.0
     imported_wh: float = 0.0
+    charged_wh: float = 0.0
 
 
-def simulate(house: House, surplus: float, end: float, *, heater_full: bool = False, start: float = 0.0) -> House:
-    """Run the house: the diverter follows the real grid at once, the charger the grid it is told."""
+def simulate(
+    house: House, surplus: float, end: float, *, heater_full: bool = False, start: float = 0.0,
+    thermostat_open: bool = False, accepts: bool | None = None,
+) -> House:
+    """Run the house: the diverter follows the real grid at once, the charger the grid it is told.
+
+    `heater_full`: the thermostat is open and a peer that only says "full" forces the mark.
+    `thermostat_open`: the thermostat alone; `accepts`: what the peer says of the tank.
+    """
     now = start
     while now < end:
         pump_w = PUMP_W if house.pump_on else 0.0
         room = max(surplus - pump_w - house.charger_w, 0.0)
-        house.heater_w = 0.0 if heater_full else min(room, HEATER_W)
+        house.heater_w = 0.0 if heater_full or thermostat_open else min(room, HEATER_W)
         net = house.charger_w + pump_w + house.heater_w - surplus  # positive: import
         house.export_w = -net
         house.imported_wh += max(net, 0.0) * CYCLE / 3600
+        house.charged_wh += house.charger_w * CYCLE / 3600
         loads = [
             LoadState(
                 id="heater", priority=1, nominal_w=HEATER_W, is_on=True, actual_w=house.heater_w,
@@ -402,6 +470,7 @@ def simulate(house: House, surplus: float, end: float, *, heater_full: bool = Fa
                 # A full tank: TankWise says so, and the heater counts as saturated at once.
                 saturated_since=now - CFG.saturation_time if heater_full else house.heater_since,
                 regulator=Regulator(auto=True, current=HEATER_W, minimum=0, maximum=HEATER_W),
+                accepts=accepts,
             ),
             LoadState(
                 id="pump", priority=2, nominal_w=PUMP_W, is_on=house.pump_on, owned=house.pump_on,
@@ -468,3 +537,53 @@ def test_closed_loop_the_pump_starts_with_the_surplus_the_charger_was_using() ->
     assert house.pump_on and house.charger_w == pytest.approx(2600 - PUMP_W, abs=60)
     # The charger gave way before the pump started: next to nothing came from the grid.
     assert house.imported_wh < 5
+
+
+def test_closed_loop_thermostat_open_the_peer_says_so_and_the_charger_takes_the_surplus() -> None:
+    house = simulate(House(), 3000, 1800, thermostat_open=True, accepts=False)
+    assert house.heater_w == 0 and house.pump_on
+    assert house.charger_w == pytest.approx(3000 - PUMP_W, abs=60)
+    assert house.heater_since is None
+
+
+def test_closed_loop_thermostat_closes_again_and_the_heater_gets_the_surplus_back() -> None:
+    house = simulate(House(), 4000, 1800, thermostat_open=True, accepts=False)
+    took = house.charger_w
+    assert house.heater_w == 0 and took == pytest.approx(4000 - PUMP_W, abs=60)
+    # The thermostat closes and TankWise says the tank takes heat. In the next cycle the
+    # charger is told a grid that imports what the heater could take, though nothing is
+    # imported and the heater still draws nothing...
+    simulate(house, 4000, 1805, start=1800, accepts=True)
+    assert house.heater_w < 1 and house.told == pytest.approx(HEATER_W, abs=60)
+    assert house.charger_w < took - 300  # and it is already going down
+    # ...so it goes down, the diverter finds the surplus and the heater is back in its place.
+    simulate(house, 4000, 1920, start=1805, accepts=True)
+    assert house.heater_w == pytest.approx(HEATER_W, abs=20)
+    simulate(house, 4000, 3600, start=1920, accepts=True)
+    assert house.heater_w == pytest.approx(HEATER_W, abs=5) and house.pump_on
+    assert house.charger_w == pytest.approx(4000 - HEATER_W - PUMP_W, abs=60)
+    assert house.charger_w < took - 1500 and house.imported_wh < 5
+
+
+def test_closed_loop_peer_down_the_surplus_seen_decides() -> None:
+    # No peer (or a session that fell): the cut is seen in the export, after the saturation
+    # time, and what the charger then draws keeps the heater saturated.
+    house = simulate(House(), 3000, 1800, thermostat_open=True)
+    assert house.heater_w == 0 and house.pump_on
+    assert house.charger_w == pytest.approx(3000 - PUMP_W, abs=60)
+    assert house.heater_since is not None
+    # The limit of working alone: the thermostat closes again, but the diverter finds no
+    # export to take and nobody says the tank takes heat, so the charger keeps the surplus.
+    simulate(house, 3000, 3600, start=1800)
+    assert house.heater_w < 1 and house.charger_w == pytest.approx(3000 - PUMP_W, abs=60)
+    # With the peer back, the heater gets its place again.
+    simulate(house, 3000, 5400, start=3600, accepts=True)
+    assert house.heater_w == HEATER_W
+
+
+def test_closed_loop_a_wrong_peer_does_not_starve_the_charger() -> None:
+    # TankWise says the tank takes heat, but the thermostat is open: the heater is offered
+    # the surplus for a minute every now and then, and the charger has it the rest of the time.
+    house = simulate(House(), 3000, 7200, thermostat_open=True, accepts=True)
+    assert house.heater_w == 0
+    assert house.charged_wh > 0.7 * (3000 - PUMP_W) * 2

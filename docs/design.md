@@ -113,6 +113,26 @@ draws nothing. The grid-feed load then takes that surplus, and it is exported no
 while the heater draws nothing, what the grid-feed load behind it draws counts as surplus
 the heater left. The heater is first again as soon as it draws.
 
+That rule cannot tell a thermostat that closed again: the diverter finds no export, the
+heater draws nothing and the grid-feed load keeps the surplus until the heater happens to
+draw more than 50 W or becomes urgent. It is the limit of working alone. In a cooperative
+session TankWise says whether the tank takes heat (`LoadState.accepts`, from
+`accepts_heat` of `capacity_now`) and the rule is not used:
+
+- `False`: saturated at once, with no export needed and no mark kept;
+- `True`: not saturated; it claims up to its limit even at 0 W, so the reserve is in the
+  grid-feed load's virtual grid in the next cycle and that load gives the surplus back.
+  TankWise does not see the thermostat and may be wrong, so surplus really exported while
+  the heater draws below its limit for the saturation time still saturates it, and what
+  the grid-feed load then draws keeps it so for `peer_retry` (10 min) at most; after that
+  the heater is offered the surplus again;
+- `None` (no peer, an older TankWise, no temperature, a session that fell): the detection
+  above.
+
+`LoadState.rated_w` (TankWise's `heater_w`, the learned power of the element) is the most
+the heater is taken to draw when it is below its limit: for what it claims and for
+"drawing below its limit". The limit written to the device does not change.
+
 The engine works the reserve out (`Decision.feeds`); the coordinator decides what goes to
 the topic. The virtual grid, when the engine walked the load in normal mode outside a
 maintenance window; the real grid, when it did not (not available, not managed, no solar
@@ -233,8 +253,10 @@ The coordinator creates the session with the settings and starts it after the pl
 cycle it works out the heater's loads (`heater_ids`: the regulable loads whose regulator entities, or
 their devices, TankWise announced; empty outside `cooperative`). For them, TankWise's `urgency`
 replaces the urgency entity (`critical`: urgent, with the load's urgency priority) and
-`capacity_now` with `max_w` 0 marks the load saturated at once (its `saturated_since` goes back by
-the saturation time; the engine still needs to see the export while it draws below its limit). The
+`capacity_now` gives the engine `accepts` and `rated_w` (see grid-feed loads); without
+`accepts_heat` (an older TankWise, or not known), `max_w` 0 marks the load saturated at once (its
+`saturated_since` goes back by the saturation time; the engine still needs to see the export while
+it draws below its limit). The
 engine and the planner do not know where the urgency came from; the reserve follows it as before.
 Outside `cooperative` the coordination hands out no data, so every decision is the independent one.
 The ownership of the regulator (only TankWise writes to it in cooperative mode, and SolarSplit gives

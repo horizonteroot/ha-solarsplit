@@ -740,6 +740,21 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         except (TypeError, ValueError):
             return False
 
+    def _peer_accepts(self) -> bool | None:
+        """Whether TankWise says the tank takes heat now; None: not said (older, no data)."""
+        message = self.coordination.received(MESSAGE_CAPACITY_NOW)
+        accepts = None if message is None else message.get("accepts_heat")
+        return accepts if isinstance(accepts, bool) else None
+
+    def _peer_rated(self) -> float | None:
+        """The learned power of the heater's element, from TankWise; None: not said."""
+        message = self.coordination.received(MESSAGE_CAPACITY_NOW)
+        try:
+            rated = float(message.get("heater_w")) if message is not None else None
+        except (TypeError, ValueError):
+            return None
+        return rated if rated is not None and rated > 0 else None
+
     @property
     def grid_cap(self) -> float | None:
         """W of import grid fill may reach: the contracted power less the margin; None if unknown."""
@@ -1144,12 +1159,17 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         urgent = load.urgency_entity is not None and entity_is_on(self._state(load.urgency_entity)) is True
         urgency_priority = load.urgency_priority if load.urgency_entity else None
         saturated_since = memory.saturated_since
+        accepts: bool | None = None
+        rated_w: float | None = None
         if load.id in self.heater_ids:
-            # Cooperative: TankWise's own urgency replaces the urgency entity, and a full
-            # tank is saturated now, without waiting to see it in the surplus.
+            # Cooperative: TankWise's own urgency replaces the urgency entity, and it says
+            # whether the tank takes heat. A TankWise that does not say it (older) still
+            # says when the tank is full: saturated now, without waiting to see it in the
+            # surplus.
             if (level := self._peer_urgency()) is not None:
                 urgent, urgency_priority = level == URGENCY_CRITICAL, load.urgency_priority
-            if self._peer_full():
+            accepts, rated_w = self._peer_accepts(), self._peer_rated()
+            if accepts is None and self._peer_full():
                 saturated_since = min(saturated_since or now, now - self.engine_config.saturation_time)
         return LoadState(
             id=load.id,
@@ -1187,6 +1207,8 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             urgent=urgent,
             urgency_priority=urgency_priority,
             saturated_since=saturated_since,
+            accepts=accepts,
+            rated_w=rated_w,
         )
 
     def _feed_state(self, load: LoadConfig, global_on: bool | None, now: float, season: str | None) -> LoadState:

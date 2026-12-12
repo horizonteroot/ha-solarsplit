@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.9.1 (2026-12-12)
+
+In cooperative mode TankWise now says whether the tank takes heat, so the water heater gets its place back from a grid-feed load as soon as its thermostat closes again.
+
+### Added
+
+- **The saturation of the water heater comes from TankWise in cooperative mode.** TankWise 0.20.1 adds two optional fields to the `capacity_now` message of the coordination protocol (`docs/coordination-protocol.md`): `accepts_heat` (whether the tank takes heat if it is offered power now) and `heater_w` (the learned power of its element). For the regulable load on TankWise's heater:
+  - `accepts_heat` false (thermostat open, tank at its cut-off temperature): the heater is saturated at once and nothing is reserved for it, with no need to see the surplus exported first.
+  - `accepts_heat` true: the heater is not saturated and claims up to its limit even while it draws 0 W. A grid-feed load behind it that was using the surplus sees that reserve as import in its virtual grid in the next cycle, goes down, and the diverter finds the surplus.
+  - TankWise does not see the thermostat itself, so it may say the tank takes heat when it does not. If the heater then leaves the surplus (more than 150 W exported for a minute while it draws well below its limit) it counts as saturated, for 10 minutes at most; after that it is offered the surplus again.
+  - `heater_w`, when it is below the heater's limit, is the most the heater is taken to draw: nothing more is reserved for it, and drawing that much is not "below its limit".
+
+### Changed
+
+- **The 50 W rule of 0.9.0 is only the fallback now.** In 0.9.0, while the heater drew 50 W or less, what a grid-feed load behind it drew counted as surplus the heater had left, so the heater stayed saturated. That broke the priority when the thermostat closed again: the diverter found no export, and the heater did not get its place back until it happened to draw more than 50 W or TankWise became urgent. With `accepts_heat` from TankWise the rule is not used. Without it (no TankWise, cooperative mode off, an older TankWise, no tank temperature, a session in `degraded`) the detection of 0.9.0 stays as it was, the rule included, and the README documents its limitation.
+- In cooperative mode `max_w` 0 of `capacity_now` only marks the heater saturated when TankWise does not send `accepts_heat`. TankWise in its mode Off sends `max_w` 0 with a tank that may still take heat.
+
+### Fixed
+
+- No fixes in this version.
+
+### When updating
+
+- Nothing to configure: no new settings, and the settings, the memory and the entities are kept.
+- Update TankWise to 0.20.1 too. With an older TankWise, SolarSplit 0.9.1 works as 0.9.0; an older SolarSplit ignores the new fields of TankWise 0.20.1.
+- Without TankWise, or with cooperative mode off, nothing changes.
+
 ## 0.9.0 (2026-12-12)
 
 A third type of load, for devices that regulate themselves from the grid power they are given: an EV charger that follows the surplus.

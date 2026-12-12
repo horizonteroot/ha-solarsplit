@@ -463,6 +463,51 @@ async def test_full_tank_is_saturated_at_once(hass: HomeAssistant) -> None:
     assert _load_state(hass, entry, "load_reason", POOL) == "fits"
 
 
+async def test_tank_that_takes_no_heat_is_saturated_at_once(hass: HomeAssistant) -> None:
+    """`accepts_heat` rules over the surplus seen: false is saturated, true is not."""
+    peer = FakeTankWise(hass, capabilities=ALL_DATA)
+    entry, _ = await _setup_heater(
+        hass, power=0, loads=[_heater(1), _load("Pool", POOL, 750, 3)], **{CONF_COOPERATIVE_MODE: True},
+    )
+    peer.data("capacity_now", {"max_w": 0, "wanted_w": 0, "accepts_heat": False, "heater_w": 1563})
+    await _cycle(hass, entry, export=1500)
+    assert _view(entry, HEATER)[0].saturated
+    assert _load_state(hass, entry, "load_reason", POOL) == "fits"
+
+    # TankWise is off (max_w 0), but the tank takes heat: the heater keeps its place.
+    peer.data("capacity_now", {"max_w": 0, "wanted_w": 0, "accepts_heat": True, "heater_w": 1563})
+    await _cycle(hass, entry, export=1500)
+    assert not _view(entry, HEATER)[0].saturated
+    assert _load_state(hass, entry, "load_reason", POOL) != "fits"
+
+
+async def test_accepts_heat_and_element_power_reach_the_engine(hass: HomeAssistant) -> None:
+    """Only from the peer of a cooperative session, and only for its heater."""
+    peer = FakeTankWise(hass, capabilities=ALL_DATA)
+    entry, _ = await _setup_heater(
+        hass, power=0, loads=[_heater(1), _load("Pool", POOL, 750, 3)], **{CONF_COOPERATIVE_MODE: True},
+    )
+    coordinator = entry.runtime_data
+    assert (coordinator._peer_accepts(), coordinator._peer_rated()) == (None, None)
+    peer.data("capacity_now", {"max_w": 1563, "wanted_w": 0, "accepts_heat": True, "heater_w": 1563})
+    await hass.async_block_till_done()
+    assert (coordinator._peer_accepts(), coordinator._peer_rated()) == (True, 1563.0)
+    # Not known (no temperature), or a TankWise that does not say it: as before.
+    peer.data("capacity_now", {"max_w": 1563, "wanted_w": 0, "accepts_heat": None, "heater_w": "?"})
+    await hass.async_block_till_done()
+    assert (coordinator._peer_accepts(), coordinator._peer_rated()) == (None, None)
+    peer.data("capacity_now", {"max_w": 1563, "wanted_w": 0})
+    await hass.async_block_till_done()
+    assert (coordinator._peer_accepts(), coordinator._peer_rated()) == (None, None)
+    # The session falls: what was received counts no more.
+    peer.data("capacity_now", {"max_w": 1563, "wanted_w": 0, "accepts_heat": False, "heater_w": 1563})
+    await hass.async_block_till_done()
+    assert coordinator._peer_accepts() is False
+    peer.bye()
+    await hass.async_block_till_done()
+    assert (coordinator._peer_accepts(), coordinator._peer_rated()) == (None, None)
+
+
 async def test_data_from_another_entry_is_ignored(hass: HomeAssistant) -> None:
     """Data from an entry that is not the peer of the session counts for nothing."""
     FakeTankWise(hass, capabilities=ALL_DATA)
