@@ -92,6 +92,8 @@ from .const import (
     CONF_RESPECT_GLOBAL,
     CONF_RESPECT_MANUAL,
     CONF_SAFETY_MARGIN,
+    CONF_SCORE_OBJECTIVES_WEIGHT,
+    CONF_SCORE_USE_WEIGHT,
     CONF_SEASON_ENTITY,
     CONF_SEASONS,
     CONF_SELL_PRICE_SENSOR,
@@ -265,6 +267,10 @@ def settings_schema(values: dict[str, Any], forecasts: list[tuple[str, str]] | N
             ),
             vol.Required(CONF_SHADOW_MODE, default=values[CONF_SHADOW_MODE]): selector.BooleanSelector(),
             vol.Required(CONF_COOPERATIVE_MODE, default=values[CONF_COOPERATIVE_MODE]): selector.BooleanSelector(),
+            vol.Required(CONF_SCORE_USE_WEIGHT, default=values[CONF_SCORE_USE_WEIGHT]): _number(0, 100),
+            vol.Required(
+                CONF_SCORE_OBJECTIVES_WEIGHT, default=values[CONF_SCORE_OBJECTIVES_WEIGHT]
+            ): _number(0, 100),
         }
     )
 

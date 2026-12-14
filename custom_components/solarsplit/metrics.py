@@ -1,0 +1,525 @@
+"""Metrics: how well the surplus is used, measured cycle by cycle.
+
+Pure, with no Home Assistant imports, like the engine: it can be tested and replayed
+with plain pytest. It only observes: it takes what a cycle measured and decided and
+adds it up. Nothing here goes back into a decision.
+
+Every cycle with solar production and outside a maintenance window is integrated over
+the time since the previous cycle:
+
+- `solar_used`: solar energy the managed loads took. The grid import is charged to the
+  managed loads first (the conservative choice): max(0, their power - import).
+- `grid_with_sun`: grid energy the managed loads took with sun: min(import, their power).
+- `spill_avoidable`: export while a managed load could have taken more (`spill_split`).
+- `spill_while_blocked`: export a load blocked by an external switch-off could have taken.
+- `spill_total`: all the export.
+- `production`: energy of the PV sensor, when there is one.
+- `savings`: `solar_used` at the buy price less the sell price of each moment.
+
+The day also keeps a line of 5-minute slots (`Metrics.line`) and the objectives of the
+loads (`ObjectiveSample`). Totals reset when the local date changes; the last days stay
+as summaries.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+from .engine import Decision, EngineConfig, LoadKind, LoadState, Reason
+
+SLOT_MINUTES = 5
+SLOTS_PER_DAY = 24 * 60 // SLOT_MINUTES
+HISTORY_DAYS = 7  # summaries kept
+LINE_DAYS = 2  # days whose 5-minute line is kept: today and yesterday
+
+OBJECTIVE_HOURS = "hours"  # minimum hours before a deadline
+OBJECTIVE_URGENCY = "urgency"  # time with sun out of urgency
+OBJECTIVE_REQUEST = "request"  # an on-demand load: time requested and kept on
+OBJECTIVE_TYPES = [OBJECTIVE_HOURS, OBJECTIVE_URGENCY, OBJECTIVE_REQUEST]
+
+# Why a load's objective does not count today.
+EXCLUDED_UNMANAGED = "unmanaged"
+EXCLUDED_SWITCHED_OFF = "switched_off"
+EXCLUDED_MANUAL = "manual"
+EXCLUDED_OUT_OF_SEASON = "out_of_season"
+EXCLUSIONS = [EXCLUDED_UNMANAGED, EXCLUDED_SWITCHED_OFF, EXCLUDED_MANUAL, EXCLUDED_OUT_OF_SEASON]
+
+# A relay load that is off for one of these reasons is off because of SolarSplit's own
+# settings or timing: surplus exported meanwhile that covers it was avoidable. Any other
+# reason (manual, not managed, unavailable, target reached, not eligible, out of season,
+# no request, paused, zero injection…) is outside its control.
+AVOIDABLE_REASONS = frozenset({
+    Reason.MIN_OFF_TIME, Reason.ON_DELAY, Reason.OFF_DELAY, Reason.SETTLING, Reason.WAITING_HIGHER,
+    Reason.NO_BUDGET, Reason.FITS, Reason.SOURCE_CHANGE,
+})
+# A regulable or grid-feed load being regulated: it could take more unless it is saturated.
+_REGULATING = frozenset({Reason.FULL_POWER, Reason.LIMITED, Reason.GRID_FEED, Reason.GRID_FEED_RESERVED})
+
+
+@dataclass(frozen=True)
+class ObjectiveSample:
+    """A load's objective as seen in one cycle."""
+
+    kind: str  # one of OBJECTIVE_TYPES
+    excluded: str | None = None  # one of EXCLUSIONS: it does not count now
+    # Hours: the objective's day, the hours done, the minimum and the deadline.
+    key: str = ""
+    done: float | None = None
+    minimum: float | None = None
+    deadline: float | None = None
+    # Urgency: urgent now. Request: a request is active now.
+    active: bool = False
+    held: bool = False  # request: the load is on while requested
+
+
+@dataclass(frozen=True)
+class LoadSample:
+    """A load as the metrics see it in one cycle."""
+
+    id: str
+    name: str = ""
+    order: tuple = ()  # place in the priority walk
+    power_w: float | None = None  # what it draws; None: unknown
+    managed: bool = False  # its power is SolarSplit's: it counts as a managed load
+    room_w: float = 0  # W more it could have taken (avoidable spill)
+    need_w: float = 0  # W of export it needs before it can take any of it
+    blocked_w: float = 0  # the same, for a load blocked by an external switch-off
+    blocked_need_w: float = 0
+    objective: ObjectiveSample | None = None
+
+
+@dataclass(frozen=True)
+class CycleSample:
+    """What one cycle measured."""
+
+    time: float
+    day: str  # local date
+    slot: int  # 5-minute slot of the local day
+    elapsed: float  # s since the previous cycle
+    solar: bool  # solar production
+    maintenance: bool  # a maintenance window is in force: nothing is measured
+    export_w: float | None  # None: the grid is unknown
+    import_w: float | None
+    pv_w: float | None = None
+    price: float | None = None  # buy less sell price now, per kWh; None: unknown
+    safety_margin: float = 0  # W: export up to it is the margin at work, never avoidable
+    loads: tuple[LoadSample, ...] = ()
+
+
+def shown_reason(state: LoadState, decision: Decision) -> Reason:
+    """The reason the entities show for a load: the settle time holds any change wanted."""
+    reason = decision.reasons.get(state.id, decision.reason)
+    if (
+        decision.reason is Reason.SETTLING and state.id in decision.desired
+        and decision.desired[state.id] != state.is_on
+    ):
+        return Reason.SETTLING
+    return reason
+
+
+def load_samples(states: list[LoadState], decision: Decision, cfg: EngineConfig) -> list[LoadSample]:
+    """Turn the engine's inputs and its decision into what the metrics need, in the same order.
+
+    Room to take more surplus:
+    - A regulable load being regulated and not saturated: up to its maximum (or its
+      element's power, when a peer says it).
+    - A grid-feed load being told its grid and not saturated: up to its maximum; while
+      it draws nothing, only once the export reaches its minimum.
+    - A relay load that is off for one of `AVOIDABLE_REASONS`: its nominal power, once
+      the export covers it with the margins the engine asks for.
+    A load blocked by an external switch-off has the same room, counted apart.
+    """
+    samples = []
+    for state in states:
+        reason = shown_reason(state, decision)
+        power = state.consumption if state.available else None
+        room = need = blocked = blocked_need = 0.0
+        saturated = state.id in decision.saturated
+        relay_need = state.nominal_w + cfg.on_margin + cfg.safety_margin
+        if (reg := state.regulator) is not None:
+            top = reg.maximum if not state.rated_w or state.rated_w <= 0 else min(reg.maximum, state.rated_w)
+            if reason in _REGULATING and state.controlled and not saturated:
+                room = max(top - state.consumption, 0.0)
+            elif reason is Reason.SWITCHED_OFF and reg.auto:
+                blocked = top
+        elif (feed := state.feed) is not None:
+            if state.controlled and not saturated and (reason in _REGULATING or reason is Reason.NO_BUDGET):
+                room = max(feed.maximum - state.consumption, 0.0)
+                need = 0.0 if state.consumption > cfg.feed_idle else feed.minimum
+        elif state.kind is LoadKind.RELAY and not state.is_on and state.nominal_w > 0:
+            if reason in AVOIDABLE_REASONS:
+                room, need = state.nominal_w, relay_need
+            elif (
+                reason is Reason.SWITCHED_OFF and not state.target_reached and state.eligible is True
+                and state.in_season is True and state.global_ok is True
+                and (not state.on_demand or state.request)
+            ):
+                blocked, blocked_need = state.nominal_w, relay_need
+        samples.append(LoadSample(
+            id=state.id, order=state.order, power_w=power, managed=state.controlled or state.filling,
+            room_w=room, need_w=need, blocked_w=blocked, blocked_need_w=blocked_need,
+        ))
+    return samples
+
+
+def spill_split(
+    export_w: float, loads: tuple[LoadSample, ...] | list[LoadSample], margin: float
+) -> tuple[float, float]:
+    """W of the export that were avoidable, and W a blocked load could have taken.
+
+    Export up to the safety margin is the margin at work: never avoidable. Above it, the
+    loads are walked in priority order and each one takes the export left up to its room,
+    if that export reaches what it needs to start. What is left after them goes, the same
+    way, to the loads blocked by an external switch-off.
+    """
+    if export_w <= margin:
+        return 0.0, 0.0
+    left = export_w
+    walk = sorted(loads, key=lambda load: load.order)
+    taken = [0.0, 0.0]
+    for index, (room, need) in enumerate((("room_w", "need_w"), ("blocked_w", "blocked_need_w"))):
+        for load in walk:
+            if getattr(load, room) > 0 and left > 0 and left >= getattr(load, need):
+                take = min(left, getattr(load, room))
+                taken[index] += take
+                left -= take
+    return taken[0], taken[1]
+
+
+def ratio(part: float | None, whole: float | None) -> float | None:
+    """part / whole in 0..1; None when it cannot be told."""
+    if part is None or not whole or whole <= 0:
+        return None
+    return min(max(part / whole, 0.0), 1.0)
+
+
+def solar_use(solar_used: float, spill_avoidable: float) -> float | None:
+    """Share of the usable surplus that was used; None on a day without any."""
+    return ratio(solar_used, solar_used + spill_avoidable)
+
+
+def day_score(
+    use: float | None, objectives: float | None, use_weight: float = 60, objectives_weight: float = 40
+) -> float | None:
+    """Weighted mean of the solar use and the objectives met; the one that is known when the other is not."""
+    if use is None or objectives is None:
+        return objectives if use is None else use
+    total = use_weight + objectives_weight
+    if total <= 0:
+        return (use + objectives) / 2
+    return (use * use_weight + objectives * objectives_weight) / total
+
+
+def objectives_met(objectives: dict[str, dict[str, Any]]) -> float | None:
+    """Mean of the objectives that count today; None when no load has one."""
+    values = [o["value"] for o in objectives.values() if o.get("counted") and o.get("value") is not None]
+    return sum(values) / len(values) if values else None
+
+
+def _percent(value: float | None) -> float | None:
+    return None if value is None else round(value * 100, 1)
+
+
+def _kwh(value: float | None) -> float | None:
+    return None if value is None else round(value, 3)
+
+
+@dataclass
+class LoadDay:
+    """What a load added up today."""
+
+    solar_kwh: float = 0.0  # solar energy it took
+    sun_s: float = 0.0  # urgency: s with sun in which its objective counted
+    urgent_s: float = 0.0  # ...of them, s it was urgent
+    requested_s: float = 0.0  # request: s with sun it was requested
+    held_s: float = 0.0  # ...of them, s it was on
+
+
+@dataclass
+class Day:
+    """Totals of one local day. Energies in kWh."""
+
+    date: str = ""
+    solar_used: float = 0.0
+    grid_with_sun: float = 0.0
+    spill_avoidable: float = 0.0
+    spill_total: float = 0.0
+    spill_while_blocked: float = 0.0
+    production: float | None = None  # None: no PV reading yet
+    savings: float | None = None  # None: no price yet
+    measured_s: float = 0.0  # s integrated
+    loads: dict[str, LoadDay] = field(default_factory=dict)
+
+
+# A 5-minute slot: seconds measured, Wh exported, imported and avoidable, Wh and seconds
+# of PV; "l" holds the Wh of each load.
+_EMPTY_SLOT = {"s": 0.0, "e": 0.0, "i": 0.0, "a": 0.0, "p": 0.0, "ps": 0.0}
+
+
+def _restore(cls: type, data: Any) -> Any:
+    """A dataclass from saved data, ignoring fields it no longer has."""
+    return cls(**{k: v for k, v in (data or {}).items() if k in cls.__dataclass_fields__})
+
+
+class Metrics:
+    """The day's totals, the objectives, the last days and the 5-minute line."""
+
+    def __init__(self, use_weight: float = 60, objectives_weight: float = 40) -> None:
+        """Start empty; `restore` brings back what a previous run saved."""
+        self.use_weight = use_weight
+        self.objectives_weight = objectives_weight
+        self.day = Day()
+        self.names: dict[str, str] = {}
+        # Latest objective of each load: {type, value (0..1), counted, excluded, final}.
+        self.objectives: dict[str, dict[str, Any]] = {}
+        # Hours objectives whose deadline has passed: {load: {key, value, excluded}}.
+        self.final: dict[str, dict[str, Any]] = {}
+        self.history: list[dict[str, Any]] = []  # summaries of the last days, oldest first
+        self.lines: dict[str, dict[int, dict[str, Any]]] = {}  # {date: {slot: _EMPTY_SLOT and "l"}}
+
+    # ------------------------------------------------------------------
+    # One cycle
+    # ------------------------------------------------------------------
+
+    def record(self, sample: CycleSample) -> None:
+        """Add one cycle."""
+        if sample.day != self.day.date:
+            self._new_day(sample.day)
+        seconds = max(sample.elapsed, 0.0)
+        kwh = seconds / 3_600_000  # W over the cycle to kWh
+        for load in sample.loads:
+            if load.name:
+                self.names[load.id] = load.name
+        measuring = sample.solar and not sample.maintenance
+        grid = sample.export_w is not None and sample.import_w is not None
+        export = imported = avoidable = 0.0
+        if grid:
+            net = sample.export_w - sample.import_w
+            export, imported = max(net, 0.0), max(-net, 0.0)
+        if measuring and grid:
+            day = self.day
+            managed = [load for load in sample.loads if load.managed and load.power_w]
+            power = sum(load.power_w for load in managed)
+            solar = max(power - imported, 0.0)
+            avoidable, blocked = spill_split(export, sample.loads, sample.safety_margin)
+            day.solar_used += solar * kwh
+            day.grid_with_sun += min(imported, power) * kwh
+            day.spill_total += export * kwh
+            day.spill_avoidable += avoidable * kwh
+            day.spill_while_blocked += blocked * kwh
+            day.measured_s += seconds
+            for load in managed:
+                # The import is shared out in proportion to what each load draws.
+                day.loads.setdefault(load.id, LoadDay()).solar_kwh += solar * load.power_w / power * kwh
+            if sample.pv_w is not None:
+                day.production = (day.production or 0.0) + max(sample.pv_w, 0.0) * kwh
+            if sample.price is not None:
+                day.savings = (day.savings or 0.0) + solar * kwh * sample.price
+        self._objectives(sample, seconds if measuring else 0.0)
+        if grid and not sample.maintenance and seconds > 0:
+            self._slot(sample, seconds, export, imported, avoidable)
+
+    def _objectives(self, sample: CycleSample, seconds: float) -> None:
+        """Update every load's objective; `seconds` is the time with sun this cycle adds."""
+        current: dict[str, dict[str, Any]] = {}
+        for load in sample.loads:
+            if (objective := load.objective) is None:
+                self.final.pop(load.id, None)
+                continue
+            totals = self.day.loads.setdefault(load.id, LoadDay())
+            excluded, final, value = objective.excluded, False, None
+            if objective.kind == OBJECTIVE_HOURS:
+                kept = self.final.get(load.id)
+                if kept is not None and kept["key"] != objective.key:
+                    del self.final[load.id]  # that was another objective's day
+                    kept = None
+                if kept is not None:
+                    value, excluded, final = kept["value"], kept["excluded"], True
+                elif not objective.minimum or objective.minimum <= 0:
+                    continue  # no minimum today (or not readable): no objective
+                else:
+                    value = ratio(objective.done, objective.minimum)
+                    if value is not None and objective.deadline is not None and sample.time >= objective.deadline:
+                        self.final[load.id] = {"key": objective.key, "value": value, "excluded": excluded}
+                        final = True
+            elif objective.kind == OBJECTIVE_URGENCY:
+                if excluded is None:
+                    totals.sun_s += seconds
+                    totals.urgent_s += seconds if objective.active else 0.0
+                if totals.sun_s > 0:
+                    value = 1.0 - min(totals.urgent_s / totals.sun_s, 1.0)
+            elif objective.kind == OBJECTIVE_REQUEST:
+                if excluded is None and objective.active:
+                    totals.requested_s += seconds
+                    totals.held_s += seconds if objective.held else 0.0
+                if totals.requested_s > 0:
+                    value = min(totals.held_s / totals.requested_s, 1.0)
+            current[load.id] = {
+                "type": objective.kind, "value": None if value is None else round(value, 4),
+                "counted": excluded is None and value is not None, "excluded": excluded, "final": final,
+            }
+        self.objectives = current
+
+    def _slot(self, sample: CycleSample, seconds: float, export: float, imported: float, avoidable: float) -> None:
+        """Add the cycle to its 5-minute slot. Energies in Wh."""
+        wh = seconds / 3600
+        slot = self.lines.setdefault(sample.day, {}).setdefault(
+            min(max(sample.slot, 0), SLOTS_PER_DAY - 1), {**_EMPTY_SLOT, "l": {}}
+        )
+        slot["s"] += seconds
+        slot["e"] += export * wh
+        slot["i"] += imported * wh
+        slot["a"] += avoidable * wh
+        if sample.pv_w is not None:
+            slot["p"] += max(sample.pv_w, 0.0) * wh
+            slot["ps"] += seconds
+        for load in sample.loads:
+            if load.power_w:  # a load that draws nothing is left out: the line stays small
+                slot["l"][load.id] = slot["l"].get(load.id, 0.0) + load.power_w * wh
+
+    def _new_day(self, date: str) -> None:
+        """Close the day into the history and start `date`."""
+        if self.day.date:
+            self.history = [*[d for d in self.history if d.get("date") != self.day.date], self.summary()]
+            self.history = self.history[-HISTORY_DAYS:]
+        self.day = Day(date=date)
+        self.objectives = {}
+        self._prune_lines(date)
+
+    def _prune_lines(self, today: str) -> None:
+        """Keep only the lines of today and of the last day before it that has one."""
+        earlier = sorted(date for date in self.lines if date < today)
+        for old in [*earlier[: -(LINE_DAYS - 1)], *[date for date in self.lines if date > today]]:
+            del self.lines[old]
+
+    # ------------------------------------------------------------------
+    # What the entities and the websocket command show
+    # ------------------------------------------------------------------
+
+    @property
+    def solar_use(self) -> float | None:
+        """Today's solar use, 0..1."""
+        return solar_use(self.day.solar_used, self.day.spill_avoidable)
+
+    @property
+    def objectives_met(self) -> float | None:
+        """Today's objectives met, 0..1."""
+        return objectives_met(self.objectives)
+
+    @property
+    def day_score(self) -> float | None:
+        """Today's score, 0..1."""
+        return day_score(self.solar_use, self.objectives_met, self.use_weight, self.objectives_weight)
+
+    def average(self, key: str) -> float | None:
+        """Mean of a percentage over the days in the history that have it."""
+        values = [day[key] for day in self.history if day.get(key) is not None]
+        return round(sum(values) / len(values), 1) if values else None
+
+    def load_breakdown(self) -> dict[str, dict[str, Any]]:
+        """Per load, by name: the solar energy it took and its objective."""
+        result = {}
+        for load_id in sorted({*self.day.loads, *self.objectives}, key=lambda i: self.names.get(i, i)):
+            totals = self.day.loads.get(load_id, LoadDay())
+            objective = self.objectives.get(load_id)
+            if objective is not None:
+                objective = {**objective, "value": _percent(objective["value"])}
+            result[self.names.get(load_id, load_id)] = {
+                "solar_kwh": _kwh(totals.solar_kwh), "objective": objective,
+            }
+        return result
+
+    def summary(self) -> dict[str, Any]:
+        """Today in one record: energies in kWh, percentages 0..100."""
+        day = self.day
+        return {
+            "date": day.date,
+            "solar_used": _kwh(day.solar_used),
+            "grid_with_sun": _kwh(day.grid_with_sun),
+            "spill_avoidable": _kwh(day.spill_avoidable),
+            "spill_total": _kwh(day.spill_total),
+            "spill_while_blocked": _kwh(day.spill_while_blocked),
+            "production": _kwh(day.production),
+            "savings": None if day.savings is None else round(day.savings, 4),
+            "solar_use": _percent(self.solar_use),
+            "objectives_met": _percent(self.objectives_met),
+            "day_score": _percent(self.day_score),
+            "loads": self.load_breakdown(),
+        }
+
+    def summary_of(self, date: str) -> dict[str, Any] | None:
+        """The summary of today or of a day in the history."""
+        if date == self.day.date:
+            return self.summary()
+        return next((day for day in self.history if day.get("date") == date), None)
+
+    def line(self, date: str) -> list[dict[str, Any] | None]:
+        """The 5-minute line of a day: one entry per slot of the local day, None where nothing was measured.
+
+        Slot `n` covers the local time from `n * 5` minutes after midnight. Powers are
+        the mean W over the seconds measured in the slot. `loads` only has the loads
+        that drew power in it.
+        """
+        slots = self.lines.get(date)
+        if slots is None:
+            return []
+        result: list[dict[str, Any] | None] = [None] * SLOTS_PER_DAY
+        for index, slot in slots.items():
+            if not 0 <= index < SLOTS_PER_DAY or slot["s"] <= 0:
+                continue
+            mean = 3600 / slot["s"]
+            result[index] = {
+                "seconds": round(slot["s"]),
+                "production": round(slot["p"] * 3600 / slot["ps"]) if slot["ps"] > 0 else None,
+                "export": round(slot["e"] * mean),
+                "import": round(slot["i"] * mean),
+                "loads": {load_id: round(wh * mean) for load_id, wh in slot["l"].items()},
+                "avoidable": slot["a"] * mean >= 1,
+                "avoidable_spill": round(slot["a"] * mean),
+            }
+        return result
+
+    # ------------------------------------------------------------------
+    # Saved across restarts
+    # ------------------------------------------------------------------
+
+    def as_dict(self) -> dict[str, Any]:
+        """Everything to save."""
+        return {
+            "day": asdict(self.day),
+            "names": dict(self.names),
+            "objectives": self.objectives,
+            "final": self.final,
+            "history": self.history,
+            "lines": {
+                date: {
+                    str(index): {
+                        **{k: round(v, 3) for k, v in slot.items() if k != "l"},
+                        "l": {load_id: round(wh, 3) for load_id, wh in slot["l"].items()},
+                    }
+                    for index, slot in slots.items()
+                }
+                for date, slots in self.lines.items()
+            },
+        }
+
+    def restore(self, data: dict[str, Any] | None) -> None:
+        """Bring back what `as_dict` saved. A later cycle on another date closes that day."""
+        if not data:
+            return
+        day = dict(data.get("day") or {})
+        loads = {load_id: _restore(LoadDay, saved) for load_id, saved in (day.pop("loads", None) or {}).items()}
+        self.day = _restore(Day, day)
+        self.day.loads = loads
+        self.names = dict(data.get("names") or {})
+        self.objectives = dict(data.get("objectives") or {})
+        self.final = dict(data.get("final") or {})
+        self.history = list(data.get("history") or [])[-HISTORY_DAYS:]
+        self.lines = {
+            date: {
+                int(index): {**_EMPTY_SLOT, **slot, "l": dict(slot.get("l") or {})}
+                for index, slot in slots.items()
+            }
+            for date, slots in (data.get("lines") or {}).items()
+        }

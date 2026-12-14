@@ -92,6 +92,8 @@ from .const import (
     CONF_RESPECT_GLOBAL,
     CONF_RESPECT_MANUAL,
     CONF_SAFETY_MARGIN,
+    CONF_SCORE_OBJECTIVES_WEIGHT,
+    CONF_SCORE_USE_WEIGHT,
     CONF_SEASON_ENTITY,
     CONF_SEASONS,
     CONF_SELL_PRICE_SENSOR,
@@ -161,6 +163,20 @@ from .loads import (
     read_watts,
 )
 from .maintenance import UPTIME_BOOT, UPTIME_SECONDS, Device, MaintenanceTracker, Window
+from .metrics import (
+    EXCLUDED_MANUAL,
+    EXCLUDED_OUT_OF_SEASON,
+    EXCLUDED_SWITCHED_OFF,
+    EXCLUDED_UNMANAGED,
+    OBJECTIVE_HOURS,
+    OBJECTIVE_REQUEST,
+    OBJECTIVE_URGENCY,
+    SLOT_MINUTES,
+    CycleSample,
+    Metrics,
+    ObjectiveSample,
+    load_samples,
+)
 from .planner import (
     HourlyProfile,
     Plan,
@@ -178,6 +194,7 @@ _LOGGER = logging.getLogger(__name__)
 
 STORAGE_VERSION = 1
 SAVE_DELAY = 10  # s, batch memory writes
+METRICS_SAVE_DELAY = 1  # s after a 5-minute slot closes: the metrics are written once per slot
 MARKS_MAX_GAP = 120  # s, delay marks older than this gap are dropped on restore
 FORECAST_REFRESH = 300  # s between two reads of the solar forecast
 FORECAST_WAIT = 900  # s after the start without grid fill while the forecast has not arrived
@@ -247,6 +264,17 @@ def _occurrence(clock: str, moment: datetime, after: bool) -> datetime:
     elif not after and found > local:
         found -= timedelta(days=1)
     return found
+
+
+def _price_now(state: State | None, hour: datetime) -> float | None:
+    """Price of the current local hour: its hourly attribute or, without it, the sensor's state."""
+    price, _ = _price_at(state, hour, hour.date())
+    if price is not None or state is None:
+        return price
+    try:
+        return float(state.state)
+    except (TypeError, ValueError):
+        return None
 
 
 def _clock(timestamp: float) -> str:
@@ -717,6 +745,14 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         self._last_cycle: float | None = None  # time of the previous cycle
         self._feed_sent: dict[str, float] = {}  # time each grid-feed load's grid was last published
         self._feed_failed: set[str] = set()  # grid-feed loads whose last publication failed (logged once)
+        # How well the surplus is used (docs/metrics.md). It only observes; it has its own
+        # store, written once per 5-minute slot, so the day's line does not ride on every save.
+        self.metrics = Metrics(self.settings[CONF_SCORE_USE_WEIGHT], self.settings[CONF_SCORE_OBJECTIVES_WEIGHT])
+        self._metrics_store: Store[dict[str, Any]] = Store(
+            hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.metrics"
+        )
+        self._metrics_slot: tuple[str, int] | None = None  # the slot of the last cycle recorded
+        self._metrics_failed = False  # the last cycle could not be measured (logged once)
 
     def _regulator_entities(self) -> list[str]:
         """Entities of the regulable loads' regulators, announced to TankWise to tell the same heater."""
@@ -797,6 +833,11 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         Delay marks only survive a short gap: nobody watched the condition while
         Home Assistant was stopped.
         """
+        try:
+            self.metrics.restore(await self._metrics_store.async_load())
+        except Exception:  # the metrics never stop the loop: they start again from nothing
+            _LOGGER.exception("Could not restore the saved metrics")
+            self.metrics = Metrics(self.metrics.use_weight, self.metrics.objectives_weight)
         if (data := await self._store.async_load()) is None:
             return
         self.active = data.get("active", True)
@@ -834,10 +875,19 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
     async def async_save_memory(self) -> None:
         """Save the memory now (before an unload, so a reload finds it)."""
         await self._store.async_save(self._memory_data())
+        try:
+            await self._metrics_store.async_save(self.metrics.as_dict())
+        except Exception:
+            _LOGGER.exception("Could not save the metrics")
+
+    def save_metrics(self) -> None:
+        """Write the metrics soon (when a 5-minute slot closes, and when Home Assistant stops)."""
+        self._metrics_store.async_delay_save(self.metrics.as_dict, METRICS_SAVE_DELAY)
 
     async def async_remove_memory(self) -> None:
         """Delete the saved memory when the entry is removed."""
         await self._store.async_remove()
+        await self._metrics_store.async_remove()
 
     def set_active(self, active: bool) -> None:
         """Master switch."""
@@ -1638,6 +1688,13 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             self._publish_coordination(now, mode, meas, states)
         except Exception:  # never let the messages stop the control loop
             _LOGGER.exception("Could not publish the coordination data")
+        try:
+            self._record_metrics(now, elapsed, meas, states, decision)
+            self._metrics_failed = False
+        except Exception:  # measuring never stops nor changes the control loop
+            if not self._metrics_failed:
+                _LOGGER.exception("Could not record the metrics of this cycle")
+            self._metrics_failed = True
 
         return CycleResult(
             time=now, mode=mode, shadow=self.shadow,
@@ -1724,6 +1781,82 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
                 for start, reserve in self.reserve_if_not_urgent.items()
             },
         }
+
+    # ------------------------------------------------------------------
+    # Metrics (docs/metrics.md): what the cycle measured and decided, added up. Read only.
+    # ------------------------------------------------------------------
+
+    def _record_metrics(
+        self, now: float, elapsed: float, meas: Measurements | None, states: list[LoadState], decision: Decision
+    ) -> None:
+        """Hand the cycle to the metrics, and save them when a 5-minute slot closes."""
+        local = dt_util.as_local(dt_util.utc_from_timestamp(now))
+        loads = tuple(
+            replace(sample, name=load.name, objective=self._objective_sample(load, state))
+            for load, state, sample in zip(
+                self.loads, states, load_samples(states, decision, self.engine_config), strict=True
+            )
+        )
+        slot = (local.date().isoformat(), (local.hour * 60 + local.minute) // SLOT_MINUTES)
+        self.metrics.record(CycleSample(
+            time=now, day=slot[0], slot=slot[1], elapsed=elapsed, solar=self.solar,
+            maintenance=self.window is not None,
+            # The latest readings, not the smoothed ones: energy is what the meter saw.
+            export_w=None if meas is None else meas.export_now_w,
+            import_w=None if meas is None else meas.import_now_w,
+            pv_w=read_watts(self._state(self.settings[CONF_PV_SENSOR])),
+            price=self._saving_price(local),
+            safety_margin=self.engine_config.safety_margin,
+            loads=loads,
+        ))
+        if slot != self._metrics_slot:
+            self._metrics_slot = slot
+            self.save_metrics()
+
+    def _saving_price(self, local: datetime) -> float | None:
+        """What a kWh of surplus used saves now: the buy price less the sell price; None if unknown.
+
+        Without a buy price sensor there are no savings. Without a sell price sensor the
+        surplus is worth nothing exported; with one that cannot be read, the saving is unknown.
+        """
+        if self.settings[CONF_BUY_PRICE_SENSOR] is None:
+            return None
+        hour = local.replace(minute=0, second=0, microsecond=0)
+        if (buy := _price_now(self._state(self.settings[CONF_BUY_PRICE_SENSOR]), hour)) is None:
+            return None
+        if self.settings[CONF_SELL_PRICE_SENSOR] is None:
+            return buy
+        sell = _price_now(self._state(self.settings[CONF_SELL_PRICE_SENSOR]), hour)
+        return None if sell is None else buy - sell
+
+    def _objective_sample(self, load: LoadConfig, state: LoadState) -> ObjectiveSample | None:
+        """The load's objective for the metrics; None when it has none.
+
+        Minimum hours before a deadline; else, for an on-demand load, its requests; else,
+        with a source of urgency (its urgency entity, or TankWise in a cooperative
+        session), the time out of urgency. It does not count while the load is not
+        managed, was switched off by someone else, or is out of season.
+        """
+        excluded = None
+        if not state.managed:
+            excluded = EXCLUDED_UNMANAGED
+        elif state.in_season is False:
+            excluded = EXCLUDED_OUT_OF_SEASON
+        elif state.switched_off:
+            excluded = EXCLUDED_SWITCHED_OFF
+        elif state.manual and not state.is_on:
+            excluded = EXCLUDED_MANUAL
+        if load.has_minimum and (objective := self.objectives.get(load.id)) is not None:
+            return ObjectiveSample(
+                OBJECTIVE_HOURS, excluded, key=objective.key, done=objective.done,
+                minimum=objective.minimum, deadline=objective.deadline,
+            )
+        if load.on_demand:
+            request = self.memory[load.id].request
+            return ObjectiveSample(OBJECTIVE_REQUEST, excluded, active=request, held=request and state.is_on)
+        if load.urgency_entity is not None or (load.id in self.heater_ids and self._peer_urgency() is not None):
+            return ObjectiveSample(OBJECTIVE_URGENCY, excluded, active=state.urgent)
+        return None
 
     async def _async_execute(self, decision: Decision, now: float) -> None:
         """Switch the load the engine chose."""
@@ -1821,6 +1954,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             "forecast": self.forecast,
             "grid_source": self.grid_source,
             "backup_switches_today": self.backup_switches,
+            "metrics": {"today": self.metrics.summary(), "history": self.metrics.history},
         }
 
 

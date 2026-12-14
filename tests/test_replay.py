@@ -20,6 +20,8 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import pytest
+
 from custom_components.solarsplit.engine import (
     Action,
     EngineConfig,
@@ -29,11 +31,13 @@ from custom_components.solarsplit.engine import (
     Regulator,
     decide,
 )
+from custom_components.solarsplit.metrics import CycleSample, Metrics, load_samples
 
 ROWS = json.loads((Path(__file__).parent / "data" / "cloudy_day.json").read_text())
 CYCLE = 5
 WINDOW = 30  # smoothing window
 HEATER_W = 1440  # the heater at 100 %
+START = 12 * 60 + 30  # the spell starts at about 12:30 local time (minutes after midnight)
 CFG = EngineConfig(safety_margin=100, on_margin=100, import_tolerance=150, settle_time=30)
 
 # The episodes (minutes:seconds from the first cycle), and the longest time the limit
@@ -61,6 +65,7 @@ class Replay:
     pump_reasons: list[str] = field(default_factory=list)
     missed_rises: int = 0  # cycles a rise was due (surplus exported now, not saturated) and not written
     import_wh: float = 0.0  # energy imported beyond the import tolerance
+    metrics: Metrics = field(default_factory=Metrics)  # the spell as the metrics measure it
 
     @property
     def pump_changes(self) -> int:
@@ -106,6 +111,11 @@ def replay() -> Replay:
         )
         d = decide(now, meas, [pump, heater_load], CFG, last_action)
         out.pump_reasons.append(d.reasons["pump"])
+        out.metrics.record(CycleSample(
+            time=now, day="2026-12-02", slot=(START + i * CYCLE // 60) // 5, elapsed=CYCLE, solar=True,
+            maintenance=False, export_w=max(export, 0), import_w=max(-export, 0), safety_margin=CFG.safety_margin,
+            loads=tuple(load_samples([pump, heater_load], d, CFG)),
+        ))
         marks = {"on_since": d.on_since.get("pump"), "off_since": d.off_since.get("pump")}
         saturated_since = d.saturated_since.get("heater")
         target = d.limits.get("heater", 1600)
@@ -147,3 +157,25 @@ def test_pump_still_runs_on_surplus() -> None:
     # Clouds while it runs make the house import (134 Wh beyond the tolerance with 0.4.1);
     # its extra run in the sunny end adds a little.
     assert r.import_wh < 160
+
+
+def test_metrics_of_the_spell() -> None:
+    # 1.05 kWh of surplus in 56 minutes. The pump and the heater took 0.92 kWh of it and
+    # 0.07 kWh from the grid when a cloud caught them on. 0.26 kWh were exported: 0.07 kWh
+    # while the pump waited for its switch-on delay or its minimum off time with enough
+    # surplus (avoidable), the rest with the heater at its top or in dips too small for the pump.
+    r = replay()
+    day = r.metrics.day
+    surplus = sum(row[0] for row in ROWS) * CYCLE / 3_600_000
+    assert surplus == pytest.approx(1.05, abs=0.005)
+    assert day.solar_used == pytest.approx(0.92, abs=0.01)
+    assert day.grid_with_sun == pytest.approx(0.067, abs=0.005)
+    assert day.spill_total == pytest.approx(0.256, abs=0.005)
+    assert day.spill_avoidable == pytest.approx(0.074, abs=0.005)
+    assert day.spill_while_blocked == 0
+    assert r.metrics.solar_use == pytest.approx(0.925, abs=0.005)
+    assert day.loads["heater"].solar_kwh + day.loads["pump"].solar_kwh == pytest.approx(day.solar_used)
+    # Measuring changes nothing: the same switches as without it.
+    assert [on for _, on in r.switches] == [True, False, True]
+    line = [slot for slot in r.metrics.line("2026-12-02") if slot is not None]
+    assert len(line) == 12 and sum(slot["seconds"] for slot in line) == len(ROWS) * CYCLE

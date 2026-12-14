@@ -38,6 +38,8 @@ CONF_SOLAR_THRESHOLD = "solar_threshold"  # W of PV above which there is product
 CONF_SOLAR_ON_DELAY = "solar_on_delay"  # s of production seen before leaving the mode without production
 CONF_SOLAR_OFF_DELAY = "solar_off_delay"  # s without production seen before entering it
 CONF_COOPERATIVE_MODE = "cooperative_mode"  # cooperative mode with TankWise (docs/coordination-protocol.md)
+CONF_SCORE_USE_WEIGHT = "score_use_weight"  # weight of the solar use in the day score (docs/metrics.md)
+CONF_SCORE_OBJECTIVES_WEIGHT = "score_objectives_weight"  # weight of the objectives met
 PEER_DOMAIN = "tankwise"  # the other integration of the coordination protocol
 
 GRID_SIGN_EXPORT_NEGATIVE = "export_negative"  # negative = export, positive = import
@@ -61,6 +63,8 @@ DEFAULT_SOLAR_THRESHOLD = 100  # W
 DEFAULT_SOLAR_ON_DELAY = 120  # s
 DEFAULT_SOLAR_OFF_DELAY = 300  # s
 DEFAULT_MAINTENANCE_MARGIN = 10  # min
+DEFAULT_SCORE_USE_WEIGHT = 60
+DEFAULT_SCORE_OBJECTIVES_WEIGHT = 40
 MAINTENANCE_DOMAINS = ["script", "input_boolean", "binary_sensor", "switch"]
 SOLAR_HYSTERESIS = 50  # W: production ends below the threshold less this
 

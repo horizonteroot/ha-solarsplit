@@ -15,6 +15,8 @@ switch on.
 | `maintenance.py` | The maintenance window: the maintenance entity and its margin (which hold every switch), and devices of loads unavailable or restarted (learning only). No Home Assistant imports. |
 | `coordinator.py` | Reads Home Assistant, builds the engine's inputs, keeps the memory that survives restarts, runs the plan and executes the decision. It never decides. |
 | `coordination.py` | The coordination with TankWise (phases 2 and 3 of [the protocol](coordination-protocol.md)): detection, hello, heartbeat, bye, the mode states and the data messages. It only talks through events on the bus; the same module is kept in TankWise. |
+| `metrics.py` | How well the surplus is used ([metrics](metrics.md)): energy per cycle, avoidable spill, objectives met, the day's 5-minute line. It only observes: nothing goes back into a decision, and a failure is logged and never stops a cycle. No Home Assistant imports. |
+| `websocket.py` | The `solarsplit/day` websocket command: the day's line for a dashboard card. |
 | `sensor.py`, `switch.py`, `number.py`, `binary_sensor.py` | Entities that show the last cycle. |
 
 ## When nothing is switched

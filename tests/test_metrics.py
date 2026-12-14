@@ -1,0 +1,500 @@
+"""The metrics without Home Assistant: energy per cycle, avoidable spill, objectives, day change, the line."""
+
+import json
+from dataclasses import replace
+from typing import Any
+
+import pytest
+
+from custom_components.solarsplit.engine import (
+    EngineConfig,
+    GridFeed,
+    LoadKind,
+    LoadState,
+    Measurements,
+    Regulator,
+    decide,
+)
+from custom_components.solarsplit.metrics import (
+    EXCLUDED_UNMANAGED,
+    HISTORY_DAYS,
+    OBJECTIVE_HOURS,
+    OBJECTIVE_REQUEST,
+    OBJECTIVE_URGENCY,
+    SLOTS_PER_DAY,
+    CycleSample,
+    LoadSample,
+    Metrics,
+    ObjectiveSample,
+    day_score,
+    load_samples,
+    solar_use,
+    spill_split,
+)
+
+CFG = EngineConfig(safety_margin=100, on_margin=100, import_tolerance=150, settle_time=30)
+DAY = "2026-12-14"
+NOON = 12 * 60  # minutes after midnight
+
+
+def run(
+    metrics: Metrics, minutes: int, *loads: LoadSample, export: float | None = 0, imp: float | None = 0,
+    start: int = NOON, day: str = DAY, **extra: Any,
+) -> None:
+    """One cycle per minute for `minutes`, all with the same readings."""
+    for minute in range(start, start + minutes):
+        metrics.record(CycleSample(
+            time=minute * 60.0, day=day, slot=minute // 5, elapsed=60, export_w=export, import_w=imp,
+            **{"solar": True, "maintenance": False, "safety_margin": 100, **extra},
+            loads=loads,
+        ))
+
+
+def heater(power: float = 1000, room: float = 0, **extra: Any) -> LoadSample:
+    return LoadSample(id="heater", name="Water heater", order=(2,), power_w=power, managed=True, room_w=room, **extra)
+
+
+def pump(power: float = 0, **extra: Any) -> LoadSample:
+    return LoadSample(id="pump", name="Pool pump", order=(1,), power_w=power, **extra)
+
+
+# ----------------------------------------------------------------------
+# Energy per cycle
+# ----------------------------------------------------------------------
+
+
+def test_everything_used() -> None:
+    m = Metrics()
+    run(m, 60, heater(1000))
+    assert m.day.solar_used == pytest.approx(1.0)
+    assert m.day.grid_with_sun == m.day.spill_total == m.day.spill_avoidable == 0
+    assert m.solar_use == 1.0
+    assert m.day.loads["heater"].solar_kwh == pytest.approx(1.0)
+
+
+def test_import_is_charged_to_the_managed_loads_first() -> None:
+    m = Metrics()
+    run(m, 60, heater(1000), imp=300)
+    assert m.day.solar_used == pytest.approx(0.7)
+    assert m.day.grid_with_sun == pytest.approx(0.3)
+    run(m, 60, heater(1000), imp=1500, start=NOON + 60)  # the house draws more than the loads: all grid
+    assert m.day.solar_used == pytest.approx(0.7)
+    assert m.day.grid_with_sun == pytest.approx(1.3)
+
+
+def test_solar_energy_is_shared_in_proportion_to_each_load() -> None:
+    m = Metrics()
+    run(m, 60, heater(1500), pump(500, managed=True), imp=400)
+    assert m.day.solar_used == pytest.approx(1.6)
+    assert m.day.loads["heater"].solar_kwh == pytest.approx(1.2)
+    assert m.day.loads["pump"].solar_kwh == pytest.approx(0.4)
+
+
+def test_avoidable_spill_is_the_export_up_to_the_room_of_the_loads() -> None:
+    m = Metrics()
+    run(m, 60, heater(1000, room=600), export=400)
+    assert m.day.spill_avoidable == pytest.approx(0.4)
+    run(m, 60, heater(1000, room=600), export=900, start=NOON + 60)  # more than it could take
+    assert m.day.spill_avoidable == pytest.approx(1.0)
+    assert m.day.spill_total == pytest.approx(1.3)
+    assert m.solar_use == pytest.approx(2.0 / 3.0)
+
+
+def test_export_within_the_safety_margin_is_not_avoidable() -> None:
+    m = Metrics()
+    run(m, 60, heater(1000, room=600), export=80)
+    assert m.day.spill_total == pytest.approx(0.08) and m.day.spill_avoidable == 0
+    assert m.solar_use == 1.0
+
+
+def test_spill_with_everything_full_is_not_avoidable() -> None:
+    m = Metrics()
+    run(m, 60, heater(0), pump(530, managed=True), export=2000)
+    assert m.day.spill_total == pytest.approx(2.0)
+    assert m.day.spill_avoidable == 0 and m.day.spill_while_blocked == 0
+    assert m.solar_use == 1.0
+
+
+def test_spill_while_a_load_is_blocked_is_counted_apart() -> None:
+    m = Metrics()
+    run(m, 60, heater(0), pump(0, blocked_w=530, blocked_need_w=730), export=2000)
+    assert m.day.spill_while_blocked == pytest.approx(0.53)
+    assert m.day.spill_avoidable == 0
+    run(m, 60, heater(0), pump(0, blocked_w=530, blocked_need_w=730), export=600, start=NOON + 60)
+    assert m.day.spill_while_blocked == pytest.approx(0.53)  # not enough export to have started it
+
+
+def test_a_manual_load_is_not_a_managed_load() -> None:
+    m = Metrics()
+    run(m, 60, pump(530, managed=False), export=1000)
+    assert m.day.solar_used == 0 and m.day.spill_avoidable == 0
+    assert m.day.spill_total == pytest.approx(1.0)
+    assert m.solar_use is None  # nothing used and nothing avoidable: unknown, not 100 %
+
+
+def test_nothing_is_measured_without_solar_production() -> None:
+    m = Metrics()
+    run(m, 60, heater(1000, room=600), export=400, solar=False)
+    assert m.day.solar_used == m.day.spill_total == m.day.measured_s == 0
+    assert m.line(DAY)[NOON // 5]["export"] == 400  # the line still shows the day
+
+
+def test_nothing_is_measured_in_a_maintenance_window() -> None:
+    m = Metrics()
+    run(m, 60, heater(1000, room=600), export=400, maintenance=True)
+    assert m.day.solar_used == m.day.spill_total == 0
+    assert m.line(DAY) == []
+
+
+def test_nothing_is_measured_while_the_grid_is_unknown() -> None:
+    m = Metrics()
+    run(m, 60, heater(1000), export=None, imp=None)
+    assert m.day.solar_used == 0 and m.line(DAY) == []
+
+
+def test_production_and_savings() -> None:
+    m = Metrics()
+    run(m, 60, heater(1000))
+    assert m.day.production is None and m.day.savings is None  # no PV sensor, no prices: unknown, not 0
+    run(m, 60, heater(1000), start=NOON + 60, pv_w=3000, price=0.15)
+    assert m.day.production == pytest.approx(3.0)
+    assert m.day.savings == pytest.approx(0.15)
+    run(m, 60, heater(1000), start=NOON + 120, imp=1000, pv_w=0, price=0.25)  # all from the grid: nothing saved
+    assert m.day.savings == pytest.approx(0.15)
+
+
+def test_a_restart_in_the_middle_of_the_day_keeps_the_totals() -> None:
+    m = Metrics()
+    run(m, 30, heater(1000, room=600), export=400, pv_w=2000, price=0.2)
+    saved = json.loads(json.dumps(m.as_dict()))
+    again = Metrics()
+    again.restore(saved)
+    assert again.summary() == m.summary()
+    assert again.line(DAY) == m.line(DAY)
+    run(again, 30, heater(1000, room=600), export=400, pv_w=2000, price=0.2, start=NOON + 30)
+    assert again.day.solar_used == pytest.approx(1.0)
+    assert again.day.spill_avoidable == pytest.approx(0.4)
+    assert again.day.production == pytest.approx(2.0)
+    assert again.day.savings == pytest.approx(0.2)
+
+
+def test_the_day_change_resets_the_totals_and_keeps_a_summary() -> None:
+    m = Metrics()
+    run(m, 60, heater(1000, room=600), export=400)
+    run(m, 30, heater(1000), day="2026-12-15", start=NOON)
+    assert m.day.date == "2026-12-15"
+    assert m.day.solar_used == pytest.approx(0.5) and m.day.spill_avoidable == 0
+    (yesterday,) = m.history
+    assert yesterday["date"] == DAY
+    assert yesterday["solar_used"] == 1.0 and yesterday["spill_avoidable"] == 0.4
+    assert yesterday["solar_use"] == 71.4
+    assert yesterday["loads"]["Water heater"]["solar_kwh"] == 1.0
+    assert m.average("solar_use") == 71.4
+    assert m.summary_of(DAY) == yesterday and m.summary_of("2026-12-15") == m.summary()
+
+
+def test_a_day_closed_after_a_restart_goes_to_the_history() -> None:
+    m = Metrics()
+    run(m, 60, heater(1000))
+    again = Metrics()
+    again.restore(json.loads(json.dumps(m.as_dict())))
+    run(again, 1, heater(1000), day="2026-12-16")  # Home Assistant was stopped over two midnights
+    assert [day["date"] for day in again.history] == [DAY]
+    assert again.day.solar_used == pytest.approx(1 / 60)
+
+
+def test_the_history_keeps_seven_days_and_the_line_two() -> None:
+    m = Metrics()
+    for n in range(1, 11):
+        run(m, 5, heater(1000), day=f"2026-12-{n:02d}")
+    assert [day["date"] for day in m.history] == [f"2026-12-{n:02d}" for n in range(3, 3 + HISTORY_DAYS)]
+    assert sorted(m.lines) == ["2026-12-09", "2026-12-10"]
+    assert m.line("2026-12-08") == [] and m.summary_of("2026-12-08") is not None
+
+
+# ----------------------------------------------------------------------
+# What the engine decided: which spill was avoidable
+# ----------------------------------------------------------------------
+
+
+def _relay(**extra: Any) -> LoadState:
+    return LoadState(id="pump", priority=1, nominal_w=530, is_on=False, **extra)
+
+
+def _regulable(power: float = 800, **extra: Any) -> LoadState:
+    return LoadState(
+        id="heater", priority=2, nominal_w=1600, is_on=True, actual_w=power, kind=LoadKind.REGULABLE,
+        regulator=Regulator(auto=True, current=1600, minimum=0, maximum=1600), **extra,
+    )
+
+
+def _split(export: float, *states: LoadState, now: float = 1000.0, **kwargs: Any) -> tuple[dict, float, float]:
+    """Run the engine over a cycle and return each load's reason and the W avoidable and blocked."""
+    decision = decide(now, Measurements(export, 0), list(states), CFG, **kwargs)
+    samples = load_samples(list(states), decision, CFG)
+    assert [sample.id for sample in samples] == [state.id for state in states]
+    return {s.id: str(decision.reasons.get(s.id, decision.reason)) for s in states}, *spill_split(export, samples, 100)
+
+
+def test_a_relay_held_by_its_own_timing_makes_the_spill_avoidable() -> None:
+    reasons, avoidable, blocked = _split(1000, _relay(on_delay=60))
+    assert reasons["pump"] == "on_delay" and (avoidable, blocked) == (530, 0)
+    reasons, avoidable, _ = _split(1000, _relay(min_off=300, last_change=900.0))
+    assert reasons["pump"] == "min_off_time" and avoidable == 530
+    # The settle time after another change holds it too.
+    decision = decide(1000.0, Measurements(1000, 0), [_relay()], CFG, last_action=990.0)
+    assert decision.reason == "settling"
+    assert spill_split(1000, load_samples([_relay()], decision, CFG), 100) == (530, 0)
+
+
+def test_no_budget_is_only_avoidable_when_the_export_covered_the_load() -> None:
+    reasons, avoidable, _ = _split(600, _relay())
+    assert reasons["pump"] == "no_budget" and avoidable == 0  # 530 W and the margins do not fit in 600 W
+    # A relay waiting for the one before it, with export that covers it.
+    first = replace(_relay(), id="ac", priority=1, nominal_w=2000)
+    second = replace(_relay(no_skip=True), priority=2)
+    reasons, avoidable, _ = _split(900, first, second)
+    assert reasons == {"ac": "no_budget", "pump": "waiting_higher"} and avoidable == 530
+
+
+@pytest.mark.parametrize(("extra", "reason"), [
+    ({"manual": True}, "manual"),
+    ({"managed": False}, "unmanaged"),
+    ({"available": False}, "unavailable"),
+    ({"eligible": False}, "not_eligible"),
+    ({"hours_today": 3.0, "target_hours": 3.0}, "target_reached"),
+    ({"in_season": False}, "out_of_season"),
+    ({"on_demand": True, "request": False}, "waiting_request"),
+    ({"global_ok": False}, "global_condition"),
+])
+def test_what_is_outside_solarsplit_s_control_is_not_avoidable(extra: dict, reason: str) -> None:
+    reasons, avoidable, blocked = _split(3000, _relay(**extra))
+    assert reasons["pump"] == reason and (avoidable, blocked) == (0, 0)
+
+
+def test_paused_or_zero_injection_is_not_avoidable() -> None:
+    _, avoidable, blocked = _split(3000, _relay(), _regulable(), active=False)
+    assert (avoidable, blocked) == (0, 0)
+
+
+def test_a_blocked_relay_is_counted_apart() -> None:
+    reasons, avoidable, blocked = _split(3000, _relay(switched_off=True))
+    assert reasons["pump"] == "switched_off" and (avoidable, blocked) == (0, 530)
+    # Blocked, but it had nothing left to do today: nothing was lost with it.
+    _, _, blocked = _split(3000, _relay(switched_off=True, hours_today=3.0, target_hours=3.0))
+    assert blocked == 0
+
+
+def test_a_regulable_load_has_room_until_it_is_saturated() -> None:
+    reasons, avoidable, _ = _split(500, _regulable(800))
+    assert reasons["heater"] == "full_power" and avoidable == 500  # 800 W of room: all the export
+    _, avoidable, _ = _split(1200, _regulable(800))
+    assert avoidable == 800
+    # The thermostat cut it (the peer says the tank takes no heat): saturated, nothing avoidable.
+    _, avoidable, _ = _split(1200, _regulable(0, accepts=False))
+    assert avoidable == 0
+    # Saturated as seen in the surplus, for the saturation time already.
+    _, avoidable, _ = _split(1200, _regulable(0, saturated_since=900.0))
+    assert avoidable == 0
+    # Its element takes 1200 W at the most: only 400 W of room.
+    _, avoidable, _ = _split(1200, _regulable(800, rated_w=1200))
+    assert avoidable == 400
+    # Outside its automatic mode it is not SolarSplit's.
+    external = replace(_regulable(800), regulator=Regulator(auto=False, current=1600, minimum=0, maximum=1600))
+    reasons, avoidable, _ = _split(1200, external)
+    assert reasons["heater"] == "external" and avoidable == 0
+
+
+def test_a_grid_feed_load_has_room_from_its_minimum() -> None:
+    charger = LoadState(
+        id="charger", priority=4, nominal_w=3680, is_on=False, actual_w=0, kind=LoadKind.GRID_FEED,
+        feed=GridFeed(1380, 3680),
+    )
+    _, avoidable, _ = _split(1000, charger)
+    assert avoidable == 0  # below the 6 A it needs to start
+    _, avoidable, _ = _split(2000, charger)
+    assert avoidable == 2000
+    _, avoidable, _ = _split(2000, replace(charger, eligible=False))  # the car is not plugged in
+    assert avoidable == 0
+
+
+def test_the_spill_goes_to_the_loads_in_priority_order() -> None:
+    loads = [
+        LoadSample(id="heater", order=(2,), room_w=600),
+        LoadSample(id="pump", order=(1,), room_w=530, need_w=730),
+        LoadSample(id="ac", order=(3,), blocked_w=900, blocked_need_w=1100),
+    ]
+    assert spill_split(700, loads, 100) == (600, 0)  # the pump cannot start with 700 W: the heater takes 600
+    assert spill_split(1000, loads, 100) == (1000, 0)  # the pump first, the heater the other 470
+    assert spill_split(2500, loads, 100) == (1130, 900)  # what is left covers the blocked one
+    assert spill_split(100, loads, 100) == (0, 0)
+
+
+# ----------------------------------------------------------------------
+# Objectives
+# ----------------------------------------------------------------------
+
+
+def hours(done: float | None, minimum: float | None = 2, deadline: float = 20 * 3600, **extra: Any) -> LoadSample:
+    return pump(objective=ObjectiveSample(
+        OBJECTIVE_HOURS, key="day-1", done=done, minimum=minimum, deadline=deadline, **extra,
+    ))
+
+
+def urgency(active: bool, **extra: Any) -> LoadSample:
+    return heater(objective=ObjectiveSample(OBJECTIVE_URGENCY, active=active, **extra))
+
+
+def request(active: bool, held: bool = False, **extra: Any) -> LoadSample:
+    return LoadSample(
+        id="ac", name="Living room", order=(3,), power_w=0,
+        objective=ObjectiveSample(OBJECTIVE_REQUEST, active=active, held=held, **extra),
+    )
+
+
+def test_hours_done_over_the_minimum_capped_at_100() -> None:
+    m = Metrics()
+    run(m, 1, hours(1.0))
+    assert m.objectives_met == 0.5
+    assert m.objectives["pump"] == {
+        "type": "hours", "value": 0.5, "counted": True, "excluded": None, "final": False,
+    }
+    run(m, 1, hours(3.0))
+    assert m.objectives_met == 1.0
+    run(m, 1, hours(0.0))
+    assert m.objectives_met == 0.0
+
+
+def test_hours_are_final_once_the_deadline_has_passed() -> None:
+    m = Metrics()
+    run(m, 1, hours(1.0), start=19 * 60)
+    assert m.objectives["pump"]["final"] is False
+    run(m, 1, hours(1.2), start=20 * 60)  # 20:00: the deadline
+    assert m.objectives["pump"]["value"] == 0.6 and m.objectives["pump"]["final"] is True
+    run(m, 1, hours(2.0), start=21 * 60)  # hours made after the deadline do not change the result
+    assert m.objectives_met == 0.6
+    # It survives a restart, and ends with the objective's day.
+    again = Metrics()
+    again.restore(json.loads(json.dumps(m.as_dict())))
+    run(again, 1, hours(2.0), start=22 * 60)
+    assert again.objectives_met == 0.6
+    other = pump(objective=ObjectiveSample(OBJECTIVE_HOURS, key="day-2", done=0.5, minimum=2, deadline=44 * 3600))
+    run(again, 1, other, day="2026-12-15", start=60)
+    assert again.objectives_met == 0.25 and again.objectives["pump"]["final"] is False
+
+
+def test_a_load_without_a_minimum_today_has_no_objective() -> None:
+    m = Metrics()
+    run(m, 1, hours(1.0, minimum=0))
+    assert m.objectives == {} and m.objectives_met is None
+    run(m, 1, hours(1.0, minimum=None))  # its entity cannot be read
+    assert m.objectives_met is None
+    run(m, 1, hours(None))  # nor the hours done
+    assert m.objectives_met is None and m.objectives["pump"]["counted"] is False
+
+
+def test_urgency_is_the_share_of_the_time_with_sun_out_of_urgency() -> None:
+    m = Metrics()
+    run(m, 45, urgency(False))
+    run(m, 15, urgency(True), start=NOON + 45)
+    assert m.objectives_met == 0.75
+    run(m, 60, urgency(True), start=NOON + 60, solar=False)  # urgent at night: not its business
+    assert m.objectives_met == 0.75
+    assert m.objectives["heater"]["type"] == "urgency"
+
+
+def test_a_heater_without_a_source_of_urgency_does_not_count() -> None:
+    m = Metrics()
+    run(m, 60, heater(1000))
+    assert m.objectives_met is None
+    assert m.summary()["objectives_met"] is None and m.summary()["day_score"] == 100.0
+
+
+def test_requests_kept_over_requests_with_sun() -> None:
+    m = Metrics()
+    run(m, 60, request(False))
+    assert m.objectives_met is None and m.objectives["ac"]["counted"] is False  # no request today
+    run(m, 30, request(True, held=True), start=NOON + 60)
+    run(m, 10, request(True, held=False), start=NOON + 90)  # switched off for lack of surplus
+    assert m.objectives_met == 0.75
+    run(m, 60, request(True, held=False), start=NOON + 100, solar=False)  # requested at night
+    assert m.objectives_met == 0.75
+
+
+@pytest.mark.parametrize("load", [
+    hours(0.0, excluded=EXCLUDED_UNMANAGED), urgency(True, excluded=EXCLUDED_UNMANAGED),
+    request(True, excluded=EXCLUDED_UNMANAGED),
+])
+def test_an_excluded_load_does_not_count(load: LoadSample) -> None:
+    m = Metrics()
+    run(m, 60, load)
+    assert m.objectives_met is None
+    assert m.objectives[load.id]["counted"] is False and m.objectives[load.id]["excluded"] == "unmanaged"
+    assert m.summary()["loads"][load.name]["objective"]["excluded"] == "unmanaged"
+
+
+def test_the_objectives_met_is_the_mean_of_the_loads_that_count() -> None:
+    m = Metrics()
+    loads = (hours(1.0), request(True, held=True), urgency(False), LoadSample(id="plain", order=(9,)))
+    run(m, 45, *loads)
+    run(m, 15, hours(1.0), request(True, held=True), urgency(True), start=NOON + 45)
+    assert m.objectives_met == pytest.approx((0.5 + 1.0 + 0.75) / 3)
+    run(m, 1, hours(1.0, excluded=EXCLUDED_UNMANAGED), request(True, held=True), urgency(True), start=NOON + 60)
+    assert m.objectives_met == pytest.approx((1.0 + 45 / 61) / 2, abs=1e-3)  # the pump no longer counts
+
+
+def test_solar_use_and_day_score() -> None:
+    assert solar_use(0, 0) is None
+    assert solar_use(3, 1) == 0.75
+    assert day_score(0.75, 0.5) == pytest.approx(0.65)  # 60 / 40
+    assert day_score(0.75, 0.5, 50, 50) == pytest.approx(0.625)
+    assert day_score(0.75, 0.5, 3, 2) == pytest.approx(0.65)  # only the proportion matters
+    assert day_score(0.75, 0.5, 0, 0) == pytest.approx(0.625)
+    assert day_score(0.75, None) == 0.75 and day_score(None, 0.5) == 0.5
+    assert day_score(None, None) is None
+    m = Metrics(80, 20)
+    run(m, 60, heater(1000, room=600), hours(1.0), export=250)
+    assert m.solar_use == pytest.approx(0.8) and m.objectives_met == 0.5
+    assert m.day_score == pytest.approx(0.74)
+    assert m.summary()["day_score"] == 74.0
+
+
+# ----------------------------------------------------------------------
+# The line of the day
+# ----------------------------------------------------------------------
+
+
+def test_the_line_has_one_entry_per_slot_with_gaps() -> None:
+    m = Metrics()
+    run(m, 5, heater(1000, room=600), pump(530), export=400, imp=0, pv_w=2500)  # 12:00 to 12:05
+    run(m, 2, heater(200), pump(0), export=0, imp=300, start=NOON + 15, solar=False)  # 12:15 and 12:16
+    line = m.line(DAY)
+    assert len(line) == SLOTS_PER_DAY
+    assert [index for index, slot in enumerate(line) if slot is not None] == [144, 147]
+    assert line[144] == {
+        "seconds": 300, "production": 2500, "export": 400, "import": 0,
+        "loads": {"heater": 1000, "pump": 530}, "avoidable": True, "avoidable_spill": 400,
+    }
+    assert line[147] == {
+        "seconds": 120, "production": None, "export": 0, "import": 300,
+        "loads": {"heater": 200}, "avoidable": False, "avoidable_spill": 0,  # the pump drew nothing
+    }
+    assert m.line("2026-12-13") == []
+
+
+def test_the_line_is_the_same_after_a_restart() -> None:
+    m = Metrics()
+    run(m, 7, heater(1000, room=600), export=400, pv_w=2500)
+    again = Metrics()
+    again.restore(json.loads(json.dumps(m.as_dict())))
+    assert again.line(DAY) == m.line(DAY)
+    run(again, 3, heater(1000, room=600), export=400, pv_w=2500, start=NOON + 7)  # the slot goes on
+    assert again.line(DAY)[145]["seconds"] == 300 and again.line(DAY)[145]["export"] == 400
+
+
+def test_saved_data_from_another_version_is_restored_as_far_as_it_goes() -> None:
+    m = Metrics()
+    m.restore({"day": {"date": DAY, "solar_used": 2.5, "gone": 1, "loads": {"heater": {"solar_kwh": 2.5, "gone": 1}}}})
+    assert m.day.solar_used == 2.5 and m.day.loads["heater"].solar_kwh == 2.5
+    m.restore(None)
+    assert m.day.solar_used == 2.5

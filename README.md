@@ -138,6 +138,18 @@ SolarSplit works on its own. When TankWise is installed too and manages the same
 - SolarSplit then takes the water heater's urgency from TankWise (`critical` gives it its urgency priority, as the urgency entity does alone), and when TankWise says the tank takes no heat (thermostat open, tank full) the loads behind the heater get the surplus at once, without waiting the saturation time; when it says the tank takes heat again, the heater gets its place back even if a [grid-feed load](#grid-feed-loads) behind it is using the whole surplus (TankWise 0.20.1 or later; with an older one, only a full tank is known). SolarSplit still writes the heater's limit, as in independent mode.
 - Outside a cooperative session (TankWise not installed, cooperative mode off, or `degraded`) none of this is used: the urgency entity and the *Reserved surplus* sensor work as described above. The **Coordination** diagnostic sensor shows the state and, in `data_received`, when each message last arrived.
 
+### Metrics
+
+SolarSplit measures how well each day went, without changing any decision:
+
+- **Solar used**, **Avoidable spill** and **Grid with sun** (kWh today): the solar energy the managed loads took, the energy exported that one of them could have taken (it waited for a delay, a minimum off time or the load before it), and the grid they drew while the sun was out. Export with every load full, manual, not eligible or blocked is not avoidable; the export a blocked load could have taken is counted apart (`spill_while_blocked`).
+- **Solar use** (%): solar used ÷ (solar used + avoidable spill).
+- **Objectives met** (%): minimum hours done, requests of on-demand loads kept, and time out of urgency, as the mean of the loads that have an objective today.
+- **Day score** (%): both together, 60/40 by default.
+- **Savings today**, with a buy price sensor.
+
+Each one keeps its 7-day average, and the day is also kept as a 5-minute line (production, export, import, the power of every load) that a dashboard card can read with the `solarsplit/day` websocket command. The formulas, what counts as avoidable and why, the command and a real day worked out are in [docs/metrics.md](docs/metrics.md).
+
 Planned: zero-injection mode (probing loads when the inverter limits export), hourly net balance mode and `force_on` / `force_off` / `recalculate` services.
 
 ## Entities
@@ -154,6 +166,13 @@ The **SolarSplit** device:
 | Last decision (sensor) | `none`, `turn_on` or `turn_off`; attributes `load`, `reason`, `budget`, `shadow` (true if it was only simulated) and `maintenance`. |
 | Maintenance in progress (binary sensor) | On during a [maintenance window](#maintenance-window); attributes `source`, `until`, `devices` and `blocking` (no load is switched meanwhile). |
 | Grid source (diagnostic sensor) | Where the grid reading comes from: `primary` (the main sensors), `backup` (the backup grid sensor) or `none` (grid unknown); attribute `backup_switches_today`. |
+| Solar used today (sensor, kWh) | Solar energy the managed loads took today; attributes `production` and `loads` (per load: `solar_kwh` and its `objective`). See [Metrics](#metrics). |
+| Avoidable spill today (sensor, kWh) | Energy exported today that a managed load could have taken; attributes `spill_total` and `spill_while_blocked`. |
+| Grid with sun today (sensor, kWh) | Grid energy the managed loads took today while there was solar production. |
+| Solar use (sensor, %) | Solar used ÷ (solar used + avoidable spill); `unknown` on a day without surplus. Attribute `average_7d`. |
+| Objectives met (sensor, %) | Mean of the loads with an objective today; `unknown` when none has one. Attributes `average_7d` and `loads`. |
+| Day score (sensor, %) | Weighted mean of *Solar use* and *Objectives met*; attributes `average_7d`, `use_weight`, `objectives_weight` and `history` (the last 7 days). |
+| Savings today (sensor, currency) | Only with a buy price sensor: what the solar energy used saved, at the buy price less the sell price of each moment. |
 | Coordination (diagnostic sensor) | `independent`, `proposed`, `cooperative` or `degraded`; attributes `agreed_version`, `last_heartbeat`, `last_message`, `peer`, `peer_cooperative`, `cooperative_enabled` and `data_received`. See [Cooperative mode with TankWise](#cooperative-mode-with-tankwise). |
 
 One device per load:
@@ -173,7 +192,7 @@ One device per load:
 
 Diagnostics (on the integration's menu) include the settings, every load and the last cycle.
 
-How the loop, the priorities, the plan and the reserved surplus work: [docs/design.md](docs/design.md). The contract with TankWise: [docs/coordination-protocol.md](docs/coordination-protocol.md).
+How the loop, the priorities, the plan and the reserved surplus work: [docs/design.md](docs/design.md). The contract with TankWise: [docs/coordination-protocol.md](docs/coordination-protocol.md). What the metrics measure: [docs/metrics.md](docs/metrics.md).
 
 ## Installation
 
@@ -333,6 +352,8 @@ All settings live in the UI; there is no YAML. They can be changed later from th
 | Stale data timeout | 20 s | A non-zero grid reading not reported for longer, or both grid sensors quiet at once, counts as unknown. 0 disables the check. |
 | Shadow mode | on | Decide and publish decisions without switching any load. |
 | Cooperative mode with TankWise | off | Work with TankWise on the same water heater. See [Cooperative mode with TankWise](#cooperative-mode-with-tankwise). |
+| Day score: weight of the solar use | 60 | Weight of *Solar use* in the *Day score* sensor. Only the proportion between the two weights matters. See [Metrics](#metrics). |
+| Day score: weight of the objectives met | 40 | Weight of *Objectives met* in the *Day score* sensor. When one of the two percentages is unknown, the other is the whole score. |
 
 ## Loads
 

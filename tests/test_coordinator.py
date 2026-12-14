@@ -454,7 +454,8 @@ async def test_master_switch_off_leaves_everything(hass: HomeAssistant) -> None:
 
 def _entity_labels(hass: HomeAssistant, entry: MockConfigEntry) -> list[set[str]]:
     entities = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
-    assert len(entities) == 7 + 1 + 1 + 2 * 5  # loop sensors, master switch, maintenance, 5 per load
+    # loop sensors (7, and 6 of the metrics), master switch, maintenance, 5 per load
+    assert len(entities) == 7 + 6 + 1 + 1 + 2 * 5
     return [entity.labels for entity in entities]
 
 

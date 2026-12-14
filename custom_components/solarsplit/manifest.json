@@ -8,10 +8,13 @@
     "@horizonteroot"
   ],
   "config_flow": true,
+  "dependencies": [
+    "websocket_api"
+  ],
   "documentation": "https://github.com/horizonteroot/ha-solarsplit",
   "integration_type": "service",
   "iot_class": "calculated",
   "issue_tracker": "https://github.com/horizonteroot/ha-solarsplit/issues",
   "requirements": [],
-  "version": "0.9.2"
+  "version": "0.10.0"
 }

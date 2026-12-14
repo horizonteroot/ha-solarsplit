@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.10.0 (2026-12-15)
+
+SolarSplit now measures how well it does its job: how much solar energy the managed loads took, how much was exported that they could have taken, and whether every load got what it needed. Only measuring is added: no decision changes.
+
+### Added
+
+- **Metrics of the day** (`docs/metrics.md`). Every cycle with solar production, outside a maintenance window, adds up:
+  - `solar_used`: solar energy the managed loads took. The grid import is charged to them first: max(0, their power − import).
+  - `grid_with_sun`: grid energy they took while the sun was out: min(import, their power).
+  - `spill_avoidable`: energy exported while a managed load had room for it and SolarSplit's own settings held it: a switch-on delay, a minimum off time, the settle time, *Do not skip*, no budget while the export really covered it, or a regulable load that was not saturated and below its maximum. Export up to the safety margin never counts.
+  - `spill_while_blocked`: energy exported that a load blocked by an external switch-off could have taken. Not avoidable, counted apart.
+  - `spill_total`, `production` (with a PV sensor) and `savings` (`solar_used` at the buy price less the sell price of each moment).
+  - Export with a load manual, not managed, unavailable, outside its automatic mode, with its target reached, not eligible, out of season, not requested or saturated (the heater's thermostat cut), and in zero injection, is not avoidable.
+- **Seven sensors** on the SolarSplit device: *Solar used today*, *Avoidable spill today* and *Grid with sun today* (kWh, totals that start again at local midnight), *Solar use* (%), *Objectives met* (%), *Day score* (%) and, only with a buy price sensor, *Savings today*. Attributes: the 7-day average of each percentage, `spill_total`, `spill_while_blocked`, `production`, the breakdown per load (solar kWh and its objective) and the last 7 days. The large ones (`loads`, `history`) are not recorded in the database.
+- **Objectives met**: the mean of the loads with an objective today. Minimum hours: hours done ÷ minimum, final once the deadline has passed. On-demand loads: time requested and on ÷ time requested, with sun. A load with a source of urgency (its urgency entity, or TankWise in cooperative mode): the share of the time with sun out of urgency. A load that is not managed, was switched off by someone else or is out of season does not count; with no load that counts the sensor is `unknown`, not 100 %.
+- **Day score**: the weighted mean of *Solar use* and *Objectives met*. New settings **Day score: weight of the solar use** (60) and **Day score: weight of the objectives met** (40). When one of the two percentages is unknown, the other is the whole score.
+- **The line of the day**, for a future dashboard card: the day in 5-minute slots (production, export, import, the power of every load, avoidable spill), for today and the last day before it, served by the websocket command `solarsplit/day` (`entry_id`, optional `date`). It also returns that day's summary and the entity IDs of the metric sensors.
+- The totals of the day, the last 7 days and the line are saved every 5 minutes and when Home Assistant stops, in their own file, and survive a restart. A day that ended while Home Assistant was stopped is closed at the next start.
+- The diagnostics include today's metrics and the last 7 days.
+
+### Changed
+
+- Nothing in how the surplus is shared: the priorities, the cooperative mode with TankWise and the coordination protocol are untouched. The metrics read what a cycle measured and decided after it has acted; if measuring fails, the error is logged once and the loop carries on.
+- The integration now declares Home Assistant's `websocket_api` as a dependency (it is part of every installation).
+
+### Fixed
+
+- Nothing.
+
+### When updating
+
+- Nothing to configure. The new sensors appear by themselves and start from zero on the day of the update; the 7-day averages fill in over the next days.
+- The two weights of the *Day score* are optional (*Configure*, at the end of the form): 60 and 40 by default.
+- *Savings today* only appears if a buy price sensor is set.
+- In shadow mode the avoidable spill also counts what SolarSplit would have switched on and did not: it shows what leaving shadow mode would recover.
+- The settings, the memory and the entities are kept.
+
 ## 0.9.2 (2026-12-14)
 
 A load is no longer blocked by a switch-off that happened while it was not managed, and an external switch-off block now ends with the day and is reported.

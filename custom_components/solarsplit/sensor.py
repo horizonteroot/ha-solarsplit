@@ -1,5 +1,6 @@
-"""Sensors: budget, assigned power, reserved surplus, mode, grid source and last decision; per load, state, reason,
-time on today, learned power and, with a minimum, its objective (pending hours, deadline and estimated cost)."""
+"""Sensors: budget, assigned power, reserved surplus, mode, grid source, last decision and the day's metrics; per
+load, state, reason, time on today, learned power and, with a minimum, its objective (pending hours, deadline and
+estimated cost)."""
 
 from __future__ import annotations
 
@@ -11,13 +12,19 @@ from homeassistant.components.sensor import (
     SensorEntity,
     SensorStateClass,
 )
-from homeassistant.const import EntityCategory, UnitOfPower, UnitOfTime
+from homeassistant.const import (
+    PERCENTAGE,
+    EntityCategory,
+    UnitOfEnergy,
+    UnitOfPower,
+    UnitOfTime,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util import dt as dt_util
 
 from . import SolarSplitConfigEntry
-from .const import GRID_SOURCES
+from .const import CONF_BUY_PRICE_SENSOR, GRID_SOURCES
 from .coordination import STATES as COORDINATION_STATES
 from .coordinator import LOAD_STATES, MODES, CycleResult, LoadView
 from .engine import Action, Reason
@@ -26,6 +33,11 @@ from .learning import MIN_MEASUREMENTS
 
 ACTION_OPTIONS = [action.value for action in Action]
 REASON_OPTIONS = [reason.value for reason in Reason]
+# Energy sensors of the day and the total of the metrics each one shows.
+ENERGY_FIELDS = {
+    "solar_used_today": "solar_used", "avoidable_spill_today": "spill_avoidable",
+    "grid_with_sun_today": "grid_with_sun",
+}
 
 
 async def async_setup_entry(
@@ -41,7 +53,15 @@ async def async_setup_entry(
         DecisionSensor(coordinator, "last_decision"),
         CoordinationSensor(coordinator, "coordination"),
         GridSourceSensor(coordinator, "grid_source"),
+        EnergyTodaySensor(coordinator, "solar_used_today"),
+        EnergyTodaySensor(coordinator, "avoidable_spill_today"),
+        EnergyTodaySensor(coordinator, "grid_with_sun_today"),
+        PercentSensor(coordinator, "solar_use"),
+        PercentSensor(coordinator, "objectives_met"),
+        PercentSensor(coordinator, "day_score"),
     ])
+    if coordinator.settings[CONF_BUY_PRICE_SENSOR] is not None:
+        async_add_entities([SavingsSensor(coordinator, "savings_today")])
     for load in coordinator.loads:
         async_add_entities(
             [
@@ -182,6 +202,96 @@ class CoordinationSensor(SolarSplitEntity, SensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         """Agreed version, last heartbeat and last message received."""
         return self.coordinator.coordination.attributes()
+
+
+class TodaySensor(SolarSplitEntity, SensorEntity):
+    """Base of the totals of the day (docs/metrics.md): they start again at local midnight."""
+
+    _attr_state_class = SensorStateClass.TOTAL
+
+    @property
+    def last_reset(self) -> datetime:
+        """Local midnight of the day the total refers to."""
+        day = dt_util.parse_date(self.coordinator.metrics.day.date) or dt_util.now().date()
+        return dt_util.start_of_local_day(day)
+
+
+class EnergyTodaySensor(TodaySensor):
+    """Energy of the day: solar used by the managed loads, avoidable spill, or grid they took with sun."""
+
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_suggested_display_precision = 2
+    _unrecorded_attributes = frozenset({"loads"})
+    @property
+    def native_value(self) -> float:
+        """kWh since local midnight."""
+        return round(getattr(self.coordinator.metrics.day, ENERGY_FIELDS[self._attr_translation_key]), 3)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Solar used: the PV production and each load's share. Avoidable spill: all the spill, and the blocked part."""
+        metrics = self.coordinator.metrics
+        day = metrics.day
+        if self._attr_translation_key == "solar_used_today":
+            return {
+                "production": None if day.production is None else round(day.production, 3),
+                "loads": metrics.load_breakdown(),
+            }
+        if self._attr_translation_key == "avoidable_spill_today":
+            return {
+                "spill_total": round(day.spill_total, 3),
+                "spill_while_blocked": round(day.spill_while_blocked, 3),
+            }
+        return None
+
+
+class SavingsSensor(TodaySensor):
+    """What the solar energy used by the managed loads saved today. Only with a buy price sensor."""
+
+    _attr_device_class = SensorDeviceClass.MONETARY
+    _attr_suggested_display_precision = 2
+
+    @property
+    def native_unit_of_measurement(self) -> str:
+        """The currency of Home Assistant."""
+        return self.hass.config.currency
+
+    @property
+    def native_value(self) -> float | None:
+        """Savings since local midnight; unknown until a price could be read."""
+        savings = self.coordinator.metrics.day.savings
+        return None if savings is None else round(savings, 3)
+
+
+class PercentSensor(SolarSplitEntity, SensorEntity):
+    """Solar use, objectives met or day score, in % (docs/metrics.md)."""
+
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 0
+    _unrecorded_attributes = frozenset({"loads", "history"})
+
+    @property
+    def native_value(self) -> float | None:
+        """Today's value; unknown when it cannot be told (no surplus yet, no load with an objective)."""
+        value = getattr(self.coordinator.metrics, self._attr_translation_key)
+        return None if value is None else round(value * 100, 1)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """The mean of the last days; the objectives of every load; the weights and the last days of the score."""
+        metrics = self.coordinator.metrics
+        attributes: dict[str, Any] = {"average_7d": metrics.average(self._attr_translation_key)}
+        if self._attr_translation_key == "objectives_met":
+            attributes["loads"] = metrics.load_breakdown()
+        elif self._attr_translation_key == "day_score":
+            attributes |= {
+                "use_weight": metrics.use_weight,
+                "objectives_weight": metrics.objectives_weight,
+                "history": [{k: v for k, v in day.items() if k != "loads"} for day in metrics.history],
+            }
+        return attributes
 
 
 class DecisionSensor(SolarSplitEntity, SensorEntity):

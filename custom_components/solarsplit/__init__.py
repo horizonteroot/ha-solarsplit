@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import label_registry as lr
 
@@ -17,6 +17,7 @@ from .settings import (
     get_settings,
     load_settings,
 )
+from .websocket import async_register as async_register_websocket
 
 __all__ = ["DEFAULTS", "LOAD_DEFAULTS", "get_settings", "load_settings"]
 
@@ -35,12 +36,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: SolarSplitConfigEntry) -
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _async_label_entities(hass, entry)
     entry.async_on_unload(entry.add_update_listener(_async_reload))
+    async_register_websocket(hass)
+
+    @callback
+    def _save_metrics(_: Event) -> None:
+        coordinator.save_metrics()  # written with Home Assistant's final write
+
+    entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _save_metrics))
     await coordinator.coordination.async_start()
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: SolarSplitConfigEntry) -> bool:
-    """Unload a config entry: give regulable loads their maximum back and save the loop's memory.
+    """Unload a config entry: give regulable loads their maximum back and save the loop's memory and the metrics.
 
     Nothing is published to a grid-feed load from here on: its own watchdog takes over.
     """

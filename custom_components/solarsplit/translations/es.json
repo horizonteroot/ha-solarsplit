@@ -38,7 +38,9 @@
           "solar_off_delay": "Retardo para detectar que no hay producción solar",
           "maintenance_entity": "Entidad de mantenimiento",
           "maintenance_margin": "Margen tras mantenimiento",
-          "cooperative_mode": "Modo cooperativo con TankWise"
+          "cooperative_mode": "Modo cooperativo con TankWise",
+          "score_use_weight": "Puntuación del día: peso del aprovechamiento solar",
+          "score_objectives_weight": "Puntuación del día: peso de los objetivos cumplidos"
         },
         "data_description": {
           "export_sensor": "Potencia exportada a la red, en W. Junto con el de importación, en lugar de un sensor de red con signo.",
@@ -71,7 +73,9 @@
           "solar_off_delay": "Segundos seguidos que la lectura debe indicar que no hay producción (FV por debajo del umbral, entidad apagada o desconocida) antes de que SolarSplit entre en el modo sin sol. Una lectura que parpadea durante un ciclo no cambia nada. 0: al instante.",
           "maintenance_entity": "Script, input boolean, sensor binario o interruptor encendido mientras se actualizan dispositivos (por ejemplo el script que actualiza todos los dispositivos ESPHome). Desde que se enciende, y durante el margen posterior a que se apague, SolarSplit no enciende ni apaga ninguna carga (ni por excedente, ni por llenado con red, ni por objetivo diario, ni por la condición global): las cargas se quedan como estén, y los retardos de encendido y apagado empiezan de nuevo al acabar. Tampoco aprende de las lecturas (consumo base y excedente por hora, potencia por circuito, saturación de las regulables). Sin ella, un dispositivo de una carga que pasa a no disponible y vuelve en menos de 15 minutos, o se reinicia, abre la misma ventana solo para el aprendizaje: las decisiones siguen.",
           "maintenance_margin": "Minutos que dura la ventana de mantenimiento después de que la entidad se apague, un dispositivo vuelva o se reinicie: los dispositivos se reinician tras actualizarse. Con la entidad de mantenimiento, durante el margen tampoco se enciende ni se apaga ninguna carga.",
-          "cooperative_mode": "Desactivado por defecto. Cuando TankWise gestiona el mismo termo, las dos integraciones intercambian un saludo y un latido por el bus de Home Assistant (ver docs/coordination-protocol.md). En esta versión solo comprueban que la otra está y está sana: no cambia ninguna decisión."
+          "cooperative_mode": "Desactivado por defecto. Cuando TankWise gestiona el mismo termo, las dos integraciones intercambian un saludo y un latido por el bus de Home Assistant (ver docs/coordination-protocol.md). En esta versión solo comprueban que la otra está y está sana: no cambia ninguna decisión.",
+          "score_use_weight": "Peso del porcentaje Aprovechamiento solar en el sensor Puntuación del día (ver docs/metrics.md). Solo importa la proporción entre los dos pesos: 60 y 40 es lo mismo que 3 y 2. No cambia nada en cómo se reparte el excedente.",
+          "score_objectives_weight": "Peso del porcentaje Objetivos cumplidos en el sensor Puntuación del día. Cuando uno de los dos porcentajes es desconocido, el otro es toda la puntuación. Con los dos pesos a 0 la puntuación es su media simple."
         }
       }
     },
@@ -115,7 +119,9 @@
           "solar_off_delay": "Retardo para detectar que no hay producción solar",
           "maintenance_entity": "Entidad de mantenimiento",
           "maintenance_margin": "Margen tras mantenimiento",
-          "cooperative_mode": "Modo cooperativo con TankWise"
+          "cooperative_mode": "Modo cooperativo con TankWise",
+          "score_use_weight": "Puntuación del día: peso del aprovechamiento solar",
+          "score_objectives_weight": "Puntuación del día: peso de los objetivos cumplidos"
         },
         "data_description": {
           "export_sensor": "Potencia exportada a la red, en W. Junto con el de importación, en lugar de un sensor de red con signo.",
@@ -148,7 +154,9 @@
           "solar_off_delay": "Segundos seguidos que la lectura debe indicar que no hay producción (FV por debajo del umbral, entidad apagada o desconocida) antes de que SolarSplit entre en el modo sin sol. Una lectura que parpadea durante un ciclo no cambia nada. 0: al instante.",
           "maintenance_entity": "Script, input boolean, sensor binario o interruptor encendido mientras se actualizan dispositivos (por ejemplo el script que actualiza todos los dispositivos ESPHome). Desde que se enciende, y durante el margen posterior a que se apague, SolarSplit no enciende ni apaga ninguna carga (ni por excedente, ni por llenado con red, ni por objetivo diario, ni por la condición global): las cargas se quedan como estén, y los retardos de encendido y apagado empiezan de nuevo al acabar. Tampoco aprende de las lecturas (consumo base y excedente por hora, potencia por circuito, saturación de las regulables). Sin ella, un dispositivo de una carga que pasa a no disponible y vuelve en menos de 15 minutos, o se reinicia, abre la misma ventana solo para el aprendizaje: las decisiones siguen.",
           "maintenance_margin": "Minutos que dura la ventana de mantenimiento después de que la entidad se apague, un dispositivo vuelva o se reinicie: los dispositivos se reinician tras actualizarse. Con la entidad de mantenimiento, durante el margen tampoco se enciende ni se apaga ninguna carga.",
-          "cooperative_mode": "Desactivado por defecto. Cuando TankWise gestiona el mismo termo, las dos integraciones intercambian un saludo y un latido por el bus de Home Assistant (ver docs/coordination-protocol.md). En esta versión solo comprueban que la otra está y está sana: no cambia ninguna decisión."
+          "cooperative_mode": "Desactivado por defecto. Cuando TankWise gestiona el mismo termo, las dos integraciones intercambian un saludo y un latido por el bus de Home Assistant (ver docs/coordination-protocol.md). En esta versión solo comprueban que la otra está y está sana: no cambia ninguna decisión.",
+          "score_use_weight": "Peso del porcentaje Aprovechamiento solar en el sensor Puntuación del día (ver docs/metrics.md). Solo importa la proporción entre los dos pesos: 60 y 40 es lo mismo que 3 y 2. No cambia nada en cómo se reparte el excedente.",
+          "score_objectives_weight": "Peso del porcentaje Objetivos cumplidos en el sensor Puntuación del día. Cuando uno de los dos porcentajes es desconocido, el otro es toda la puntuación. Con los dos pesos a 0 la puntuación es su media simple."
         }
       }
     },
@@ -833,6 +841,70 @@
             }
           }
         }
+      },
+      "solar_used_today": {
+        "name": "Solar aprovechada hoy",
+        "state_attributes": {
+          "production": {
+            "name": "Producción"
+          },
+          "loads": {
+            "name": "Cargas"
+          }
+        }
+      },
+      "avoidable_spill_today": {
+        "name": "Vertido evitable hoy",
+        "state_attributes": {
+          "spill_total": {
+            "name": "Vertido total"
+          },
+          "spill_while_blocked": {
+            "name": "Vertido con una carga bloqueada"
+          }
+        }
+      },
+      "grid_with_sun_today": {
+        "name": "Red con sol hoy"
+      },
+      "solar_use": {
+        "name": "Aprovechamiento solar",
+        "state_attributes": {
+          "average_7d": {
+            "name": "Media de 7 días"
+          }
+        }
+      },
+      "objectives_met": {
+        "name": "Objetivos cumplidos",
+        "state_attributes": {
+          "average_7d": {
+            "name": "Media de 7 días"
+          },
+          "loads": {
+            "name": "Cargas"
+          }
+        }
+      },
+      "day_score": {
+        "name": "Puntuación del día",
+        "state_attributes": {
+          "average_7d": {
+            "name": "Media de 7 días"
+          },
+          "use_weight": {
+            "name": "Peso del aprovechamiento solar"
+          },
+          "objectives_weight": {
+            "name": "Peso de los objetivos cumplidos"
+          },
+          "history": {
+            "name": "Últimos días"
+          }
+        }
+      },
+      "savings_today": {
+        "name": "Ahorro hoy"
       }
     },
     "switch": {

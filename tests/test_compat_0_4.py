@@ -342,13 +342,16 @@ async def test_entry_and_store_of_0_4_0_load_unchanged(
     assert set(again["data"]["loads"]) == set(data["loads"])
 
     # The same entities, unique IDs, devices and services; 0.5.2 only adds the Reserved
-    # surplus sensor of the loop device, 0.6.0 its Coordination sensor and 0.8.0 its Grid
-    # source sensor.
+    # surplus sensor of the loop device, 0.6.0 its Coordination sensor, 0.8.0 its Grid
+    # source sensor and 0.10.0 the sensors of the day's metrics (Savings today only with
+    # a buy price sensor, which this installation has not).
     names, before = _names(hass, entry), _read("names.json")
     added = [entity for entity in names["entities"] if entity not in before["entities"]]
-    assert sorted(unique_id for _, unique_id, _, _ in added) == [
-        f"{config['entry_id']}_coordination", f"{config['entry_id']}_grid_source",
-        f"{config['entry_id']}_reserved_surplus",
-    ]
+    assert sorted(unique_id for _, unique_id, _, _ in added) == sorted(
+        f"{config['entry_id']}_{key}" for key in (
+            "coordination", "grid_source", "reserved_surplus", "solar_used_today", "avoidable_spill_today",
+            "grid_with_sun_today", "solar_use", "objectives_met", "day_score",
+        )
+    )
     names["entities"] = [entity for entity in names["entities"] if entity not in added]
     assert names == before

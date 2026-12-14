@@ -38,7 +38,9 @@
           "solar_off_delay": "Delay to detect no solar production",
           "maintenance_entity": "Maintenance entity",
           "maintenance_margin": "Margin after maintenance",
-          "cooperative_mode": "Cooperative mode with TankWise"
+          "cooperative_mode": "Cooperative mode with TankWise",
+          "score_use_weight": "Day score: weight of the solar use",
+          "score_objectives_weight": "Day score: weight of the objectives met"
         },
         "data_description": {
           "export_sensor": "Power exported to the grid, in W. With the import sensor, instead of a signed grid sensor.",
@@ -71,7 +73,9 @@
           "solar_off_delay": "Seconds the reading must show no production (PV below the threshold, entity off or unknown), without a break, before SolarSplit enters the mode without solar production. A reading that blinks for one cycle changes nothing. 0: at once.",
           "maintenance_entity": "Script, input boolean, binary sensor or switch that is on while devices are being updated (for example the script that updates every ESPHome device). From the moment it is on, and for the margin after it goes off, SolarSplit switches no load on or off (not for surplus, grid fill, a daily objective or the global condition): the loads stay as they are, and the switch-on and switch-off delays start again afterwards. It does not learn from the readings either (base load and surplus per hour, power from the circuit, saturation of regulable loads). Without it, a device of a load that goes unavailable and comes back within 15 minutes, or restarts, opens the same window for learning only: decisions go on.",
           "maintenance_margin": "Minutes the maintenance window lasts after the entity goes off, a device comes back or restarts: devices restart after their update. With the maintenance entity, no load is switched during the margin either.",
-          "cooperative_mode": "Off by default. When TankWise manages the same water heater, both integrations exchange a hello and a heartbeat on the Home Assistant bus (see docs/coordination-protocol.md). In this version they only check that the other one is there and healthy: no decision changes."
+          "cooperative_mode": "Off by default. When TankWise manages the same water heater, both integrations exchange a hello and a heartbeat on the Home Assistant bus (see docs/coordination-protocol.md). In this version they only check that the other one is there and healthy: no decision changes.",
+          "score_use_weight": "Weight of the Solar use percentage in the Day score sensor (see docs/metrics.md). Only the proportion between the two weights matters: 60 and 40 is the same as 3 and 2. It changes nothing in how the surplus is shared.",
+          "score_objectives_weight": "Weight of the Objectives met percentage in the Day score sensor. When one of the two percentages is unknown, the other one is the whole score. With both weights at 0 the score is their plain mean."
         }
       }
     },
@@ -115,7 +119,9 @@
           "solar_off_delay": "Delay to detect no solar production",
           "maintenance_entity": "Maintenance entity",
           "maintenance_margin": "Margin after maintenance",
-          "cooperative_mode": "Cooperative mode with TankWise"
+          "cooperative_mode": "Cooperative mode with TankWise",
+          "score_use_weight": "Day score: weight of the solar use",
+          "score_objectives_weight": "Day score: weight of the objectives met"
         },
         "data_description": {
           "export_sensor": "Power exported to the grid, in W. With the import sensor, instead of a signed grid sensor.",
@@ -148,7 +154,9 @@
           "solar_off_delay": "Seconds the reading must show no production (PV below the threshold, entity off or unknown), without a break, before SolarSplit enters the mode without solar production. A reading that blinks for one cycle changes nothing. 0: at once.",
           "maintenance_entity": "Script, input boolean, binary sensor or switch that is on while devices are being updated (for example the script that updates every ESPHome device). From the moment it is on, and for the margin after it goes off, SolarSplit switches no load on or off (not for surplus, grid fill, a daily objective or the global condition): the loads stay as they are, and the switch-on and switch-off delays start again afterwards. It does not learn from the readings either (base load and surplus per hour, power from the circuit, saturation of regulable loads). Without it, a device of a load that goes unavailable and comes back within 15 minutes, or restarts, opens the same window for learning only: decisions go on.",
           "maintenance_margin": "Minutes the maintenance window lasts after the entity goes off, a device comes back or restarts: devices restart after their update. With the maintenance entity, no load is switched during the margin either.",
-          "cooperative_mode": "Off by default. When TankWise manages the same water heater, both integrations exchange a hello and a heartbeat on the Home Assistant bus (see docs/coordination-protocol.md). In this version they only check that the other one is there and healthy: no decision changes."
+          "cooperative_mode": "Off by default. When TankWise manages the same water heater, both integrations exchange a hello and a heartbeat on the Home Assistant bus (see docs/coordination-protocol.md). In this version they only check that the other one is there and healthy: no decision changes.",
+          "score_use_weight": "Weight of the Solar use percentage in the Day score sensor (see docs/metrics.md). Only the proportion between the two weights matters: 60 and 40 is the same as 3 and 2. It changes nothing in how the surplus is shared.",
+          "score_objectives_weight": "Weight of the Objectives met percentage in the Day score sensor. When one of the two percentages is unknown, the other one is the whole score. With both weights at 0 the score is their plain mean."
         }
       }
     },
@@ -833,6 +841,70 @@
             }
           }
         }
+      },
+      "solar_used_today": {
+        "name": "Solar used today",
+        "state_attributes": {
+          "production": {
+            "name": "Production"
+          },
+          "loads": {
+            "name": "Loads"
+          }
+        }
+      },
+      "avoidable_spill_today": {
+        "name": "Avoidable spill today",
+        "state_attributes": {
+          "spill_total": {
+            "name": "Total spill"
+          },
+          "spill_while_blocked": {
+            "name": "Spill while a load was blocked"
+          }
+        }
+      },
+      "grid_with_sun_today": {
+        "name": "Grid with sun today"
+      },
+      "solar_use": {
+        "name": "Solar use",
+        "state_attributes": {
+          "average_7d": {
+            "name": "7-day average"
+          }
+        }
+      },
+      "objectives_met": {
+        "name": "Objectives met",
+        "state_attributes": {
+          "average_7d": {
+            "name": "7-day average"
+          },
+          "loads": {
+            "name": "Loads"
+          }
+        }
+      },
+      "day_score": {
+        "name": "Day score",
+        "state_attributes": {
+          "average_7d": {
+            "name": "7-day average"
+          },
+          "use_weight": {
+            "name": "Weight of the solar use"
+          },
+          "objectives_weight": {
+            "name": "Weight of the objectives met"
+          },
+          "history": {
+            "name": "Last days"
+          }
+        }
+      },
+      "savings_today": {
+        "name": "Savings today"
       }
     },
     "switch": {
