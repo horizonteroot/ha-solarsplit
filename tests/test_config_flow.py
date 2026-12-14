@@ -15,6 +15,7 @@ from custom_components.solarsplit import get_settings, load_settings
 from custom_components.solarsplit.const import (
     CONF_AUTO_MANAGE,
     CONF_AUTO_STATE,
+    CONF_CLEAR_BLOCK,
     CONF_EXPORT_SENSOR,
     CONF_GLOBAL_CONDITION,
     CONF_GRID_SENSOR,
@@ -351,6 +352,16 @@ async def test_load_with_manual_control_options(hass: HomeAssistant) -> None:
     assert settings[CONF_AUTO_MANAGE] is True
     assert settings[CONF_MANAGE_AT] == "03:30:00"
     assert settings[CONF_SEASONS] == []
+    assert settings[CONF_CLEAR_BLOCK] is True  # on unless it is switched off
+
+
+async def test_load_keeps_its_external_off_block_across_days_when_asked(hass: HomeAssistant) -> None:
+    entry = await _setup_entry(hass)
+    result = await _add_load(hass, entry, {**LOAD, SECTION_CONTROL: {CONF_CLEAR_BLOCK: False}})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    (subentry,) = entry.subentries.values()
+    assert load_settings(subentry)[CONF_CLEAR_BLOCK] is False
+    assert entry.runtime_data.load(subentry.subentry_id).clear_block is False
 
 
 async def _setup_with_season(hass: HomeAssistant) -> MockConfigEntry:

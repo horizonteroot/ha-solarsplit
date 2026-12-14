@@ -126,6 +126,7 @@ CONF_ON_DEMAND = "on_demand"  # eligible only while someone else has switched it
 CONF_AUTO_MANAGE = "auto_manage"  # Manage switches itself back on
 CONF_REQUEST_FIRST = "request_first"  # on demand: while requested, ahead of an urgent load on a tie
 CONF_MANAGE_AT = "manage_at"  # local time at which Manage switches back on
+CONF_CLEAR_BLOCK = "clear_block_at_day_change"  # the external-off block ends when the objective's day changes
 CONF_SEASONS = "seasons"  # options of the season entity; empty = all year
 CONF_URGENCY_ENTITY = "urgency_entity"  # while on, the load uses its urgency priority
 CONF_URGENCY_PRIORITY = "urgency_priority"
@@ -174,6 +175,7 @@ DEFAULT_FEED_AVAILABLE_STATE = "on"
 FEED_AVAILABLE_DOMAINS = ["binary_sensor", "sensor", "input_boolean"]
 MQTT_DOMAIN = "mqtt"
 DEFAULT_MANAGE_AT = "00:00:00"
+DEFAULT_CLEAR_BLOCK = True
 DEFAULT_DAY_START = "00:00:00"
 DEFAULT_MIN_HOURS = 0  # h, 0 = no minimum
 DEFAULT_MIN_PRIORITY = 0  # 0 = keep the normal priority

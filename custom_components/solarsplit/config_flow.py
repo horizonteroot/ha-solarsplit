@@ -32,6 +32,7 @@ from .const import (
     CONF_BASE_LOAD,
     CONF_BUY_PRICE_SENSOR,
     CONF_CIRCUIT_SENSOR,
+    CONF_CLEAR_BLOCK,
     CONF_CONDITION_ENTITY,
     CONF_CONDITION_STATE,
     CONF_CONTRACTED_POWER,
@@ -345,6 +346,7 @@ def load_schema(values: dict[str, Any], seasons: list[str] | None = None) -> vol
         required(CONF_REQUEST_FIRST): selector.BooleanSelector(),
         required(CONF_AUTO_MANAGE): selector.BooleanSelector(),
         required(CONF_MANAGE_AT): selector.TimeSelector(),
+        required(CONF_CLEAR_BLOCK): selector.BooleanSelector(),
         _optional(CONF_URGENCY_ENTITY, values): URGENCY_ENTITY,
         required(CONF_URGENCY_PRIORITY): _number(1, 100),
     }
@@ -357,6 +359,7 @@ def load_schema(values: dict[str, Any], seasons: list[str] | None = None) -> vol
         )
     control_set = (
         values[CONF_ON_DEMAND] or values[CONF_REQUEST_FIRST] or values[CONF_AUTO_MANAGE] or values[CONF_SEASONS] or values[CONF_URGENCY_ENTITY]
+        or not values[CONF_CLEAR_BLOCK]
     )
     objective_set = any(
         values[key] for key in (CONF_TARGET_ENTITY, CONF_TARGET_HOURS, CONF_MIN_HOURS, CONF_MIN_ENTITY)

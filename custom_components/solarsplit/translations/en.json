@@ -215,6 +215,7 @@
                 "request_first": "Before urgent loads while requested",
                 "auto_manage": "Manage again automatically",
                 "manage_at": "Manage again at",
+                "clear_block_at_day_change": "Clear external-off block at day change",
                 "seasons": "Seasons",
                 "urgency_entity": "Urgency entity",
                 "urgency_priority": "Urgency priority"
@@ -224,6 +225,7 @@
                 "request_first": "On demand only. While someone has it switched on, it goes ahead of an urgent load with the same priority (by default the urgent load wins the tie). For example, an air conditioner that must have the sun when someone switches it on, even if the water heater is urgent.",
                 "auto_manage": "When Manage is switched off, it switches back on by itself when the load goes off, or at the time below.",
                 "manage_at": "Local time at which Manage switches back on.",
+                "clear_block_at_day_change": "A load that something else switches off (a safety cut, a person, an automation) is blocked with the reason Switched off externally and SolarSplit does not switch it back on. On: the block ends by itself when the load's next day starts (the Day start of its daily objective, midnight by default) and the load is managed normally again. Off: the block stays until the load is on again or Manage is switched off and on. In both cases a repair notice says the load is blocked.",
                 "seasons": "The load is only used in these seasons of the season entity (global settings). Empty: all year. Out of season it is not used, and SolarSplit switches it off if it switched it on.",
                 "urgency_entity": "Binary sensor, input boolean or switch. While it is on, the load uses the urgency priority instead of its normal one or the one until the minimum: for example a water heater that goes first when its plan is at risk. Unknown: not urgent.",
                 "urgency_priority": "Priority while the urgency entity is on (1 = first). On a tie, the urgent load goes first, unless the other one is an on-demand load with Before urgent loads whose request is active."
@@ -366,6 +368,7 @@
                 "request_first": "Before urgent loads while requested",
                 "auto_manage": "Manage again automatically",
                 "manage_at": "Manage again at",
+                "clear_block_at_day_change": "Clear external-off block at day change",
                 "seasons": "Seasons",
                 "urgency_entity": "Urgency entity",
                 "urgency_priority": "Urgency priority"
@@ -375,6 +378,7 @@
                 "request_first": "On demand only. While someone has it switched on, it goes ahead of an urgent load with the same priority (by default the urgent load wins the tie). For example, an air conditioner that must have the sun when someone switches it on, even if the water heater is urgent.",
                 "auto_manage": "When Manage is switched off, it switches back on by itself when the load goes off, or at the time below.",
                 "manage_at": "Local time at which Manage switches back on.",
+                "clear_block_at_day_change": "A load that something else switches off (a safety cut, a person, an automation) is blocked with the reason Switched off externally and SolarSplit does not switch it back on. On: the block ends by itself when the load's next day starts (the Day start of its daily objective, midnight by default) and the load is managed normally again. Off: the block stays until the load is on again or Manage is switched off and on. In both cases a repair notice says the load is blocked.",
                 "seasons": "The load is only used in these seasons of the season entity (global settings). Empty: all year. Out of season it is not used, and SolarSplit switches it off if it switched it on.",
                 "urgency_entity": "Binary sensor, input boolean or switch. While it is on, the load uses the urgency priority instead of its normal one or the one until the minimum: for example a water heater that goes first when its plan is at risk. Unknown: not urgent.",
                 "urgency_priority": "Priority while the urgency entity is on (1 = first). On a tie, the urgent load goes first, unless the other one is an on-demand load with Before urgent loads whose request is active."
@@ -703,6 +707,12 @@
           },
           "available": {
             "name": "Available"
+          },
+          "blocked_since": {
+            "name": "Blocked since"
+          },
+          "blocked_until": {
+            "name": "Blocked until"
           }
         }
       },
@@ -878,6 +888,14 @@
     "mqtt_missing": {
       "title": "{load} cannot be told its grid: MQTT is not set up",
       "description": "The load {load} regulates itself from the grid power SolarSplit publishes over MQTT, but Home Assistant's MQTT integration is not set up. Nothing is published and the load is shown as unavailable.\n\nAdd the MQTT integration in **Settings → Devices & services**; this notice goes away by itself once it works."
+    },
+    "load_switched_off": {
+      "title": "{load} is blocked: something else switched it off",
+      "description": "The load {load} was switched off by something other than SolarSplit (a safety cut, a person, an automation) at {since}. SolarSplit never switches such a load back on, so it is blocked with the reason Switched off externally and is not managed: it gets no surplus, and no grid hours for its daily minimum.\n\nThe block ends by itself at the day change of the load ({until}), or as soon as the load is switched on again. To unblock it now, switch the **Manage** switch of the load off and on again. This notice goes away by itself when the block ends."
+    },
+    "load_switched_off_kept": {
+      "title": "{load} is blocked: something else switched it off",
+      "description": "The load {load} was switched off by something other than SolarSplit (a safety cut, a person, an automation) at {since}. SolarSplit never switches such a load back on, so it is blocked with the reason Switched off externally and is not managed: it gets no surplus, and no grid hours for its daily minimum.\n\n**Clear external-off block at day change** is off for this load, so the block does not end at the day change: it stays until the load is switched on again. To unblock it now, switch the **Manage** switch of the load off and on again. This notice goes away by itself when the block ends."
     }
   }
 }

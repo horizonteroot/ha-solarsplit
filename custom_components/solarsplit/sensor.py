@@ -239,12 +239,18 @@ class LoadStateSensor(LoadSensor):
     def extra_state_attributes(self) -> dict[str, Any]:
         """Power counted and effective priority; a regulable load's limit and saturation; a grid-feed load's grid.
 
+        A load SolarSplit switches also says since when it is blocked by an external
+        switch-off (`blocked_since`) and when that block ends (`blocked_until`; none while
+        it is not blocked, or when the block is kept across days).
         The grid of a grid-feed load is in W as it is published: positive is import, negative
         is export. `virtual_grid` is `grid` plus `reserve_ahead`.
         """
         attributes: dict[str, Any] = {
             "power": round(self.view.power), "effective_priority": self.view.effective_priority,
         }
+        if self.load.switched:
+            attributes["blocked_since"] = _iso(self.view.blocked_since)
+            attributes["blocked_until"] = _iso(self.view.blocked_until)
         if self.load.regulable:
             attributes["limit"] = None if self.view.limit is None else round(self.view.limit)
             attributes["saturated"] = self.view.saturated

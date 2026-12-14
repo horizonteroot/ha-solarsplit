@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.9.2 (2026-12-14)
+
+A load is no longer blocked by a switch-off that happened while it was not managed, and an external switch-off block now ends with the day and is reported.
+
+### Added
+
+- **The external switch-off block ends at the day change.** A relay load blocked with reason `switched_off` is managed normally again when its next day starts (the *Day start* of its daily objective, midnight by default), its daily minimum and grid fill included. Until now the block lasted until the load was on again or **Manage** was switched off and on, so a load with a daily objective could miss it for days. Within the same day the block holds exactly as before.
+- New load setting **Clear external-off block at day change** (on by default), in the section *Manual control, season and urgency*. Off: the block is kept across days, as in 0.9.1.
+- **A repair issue while a load is blocked.** When a relay load becomes `switched_off`, a repair issue (warning) names the load, since when it is blocked, when the block ends and how to unblock it by hand (switch **Manage** off and on). It goes away by itself when the block ends: at the day change, when the load is on again, when it is included again, or when Manage is switched off.
+- The **State** sensor of a relay load has two new attributes: `blocked_since` and `blocked_until` (empty while it is not blocked; `blocked_until` also when the block is kept across days).
+- After a restart the block, its end and the repair issue are restored. If the load's day changed while Home Assistant was stopped, the block ends at the start. A block saved by an earlier version counts from the load's last change.
+
+### Fixed
+
+- **A switch-off while Manage was off blocked the load.** Real case: an automation switched **Manage** off and ran a 530 W pool pump for 30 minutes; when it finished it switched the pump off and Manage back on in the same instant. Including the load again reset what SolarSplit had ordered, but not the last state it had seen (on), so the next cycle took the switch-off as an external one. The pump was `blocked` with reason `switched_off` for the whole next day: 0 of its 2 h minimum, no plan and no grid fill at its deadline, on a day with 17 kWh of production and 6.4 kWh exported. Now:
+  - Including a load again (the **Manage** switch, or *Manage again automatically*) adopts the state it has at that moment, and the first state a cycle can read if it could not be read then. A load that is on is adopted as on, not as switched on by hand, and its run still counts in its hours.
+  - A switch-off that happened before Manage came back, or within 10 seconds after (the same handover in the other order), is never an external switch-off.
+  - A switch-off while the load is not managed is not recorded as external, also when it is first seen after a restart.
+- The detection for a load that is managed stays as it was: something else switches it off and it is `blocked` with reason `switched_off` at once.
+
+### When updating
+
+- Nothing to configure. The new setting is on for every load; switch it off in a load whose external switch-off must hold until someone acts (it is then kept across days, as before).
+- A load that is blocked by an external switch-off from a previous day is unblocked when this version starts. A load blocked today keeps its block until the day change, and its repair issue appears.
+- A safety device that must keep a load off for more than a day should not rely on this block: with the setting on, SolarSplit may switch the load on again the next day.
+- The settings, the memory and the entities are kept.
+
 ## 0.9.1 (2026-12-12)
 
 In cooperative mode TankWise now says whether the tank takes heat, so the water heater gets its place back from a grid-feed load as soon as its thermostat closes again.

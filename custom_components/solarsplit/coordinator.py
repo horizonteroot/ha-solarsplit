@@ -32,6 +32,7 @@ from .const import (
     CONF_BASE_LOAD,
     CONF_BUY_PRICE_SENSOR,
     CONF_CIRCUIT_SENSOR,
+    CONF_CLEAR_BLOCK,
     CONF_CONDITION_ENTITY,
     CONF_CONDITION_STATE,
     CONF_CONTRACTED_POWER,
@@ -190,7 +191,13 @@ FORECAST_CHANGE = 100  # W in any hour
 MARGIN_CHANGE = 200  # W
 ASSIGNED_STEP = 5  # W: smaller changes of the assigned power are not published (0 W always is)
 FEED_SLACK = 0.5  # s a virtual grid may go out early, so a cycle that runs a little soon still publishes
+# After Manage is switched back on, a switch-off of the load within this time is still part of
+# the handover (whoever had the load gives it back and stops it in the same instant, in
+# either order): the state is adopted, it is not an external switch-off.
+ADOPT_WINDOW = 10  # s
 ISSUE_MQTT = "mqtt_missing"  # a grid-feed load cannot publish: the MQTT integration is not set up
+ISSUE_SWITCHED_OFF = "load_switched_off"  # a load is blocked because something else switched it off
+ISSUE_SWITCHED_OFF_KEPT = "load_switched_off_kept"  # the same, when the block does not end at the day change
 
 MODE_NORMAL = "normal"
 MODE_ZERO_INJECTION = "zero_injection"
@@ -240,6 +247,11 @@ def _occurrence(clock: str, moment: datetime, after: bool) -> datetime:
     elif not after and found > local:
         found -= timedelta(days=1)
     return found
+
+
+def _clock(timestamp: float) -> str:
+    """A local date and time for a text the user reads."""
+    return dt_util.as_local(dt_util.utc_from_timestamp(timestamp)).strftime("%Y-%m-%d %H:%M")
 
 
 def _in_window(hour: datetime, start: str, end: str) -> bool:
@@ -343,6 +355,7 @@ class LoadConfig:
     feed_voltage_sensor: str | None = None
     available_entity: str | None = None  # it can take surplus while this entity has the state below
     available_state: str = ""
+    clear_block: bool = True  # the external-off block ends when the objective's day changes
 
     @classmethod
     def from_subentry(cls, subentry: ConfigSubentry) -> LoadConfig:
@@ -412,6 +425,7 @@ class LoadConfig:
             feed_voltage_sensor=s[CONF_FEED_VOLTAGE_SENSOR],
             available_entity=s[CONF_FEED_AVAILABLE_ENTITY],
             available_state=s[CONF_FEED_AVAILABLE_STATE],
+            clear_block=bool(s[CONF_CLEAR_BLOCK]),
         )
 
     @property
@@ -428,6 +442,11 @@ class LoadConfig:
     def has_minimum(self) -> bool:
         """Whether the load has a minimum to meet before a deadline."""
         return self.min_entity is not None or self.min_hours > 0
+
+    @property
+    def switched(self) -> bool:
+        """Whether SolarSplit switches the load itself (not a regulable nor a grid-feed load)."""
+        return not self.regulable and not self.grid_feed
 
 
 @dataclass
@@ -459,6 +478,9 @@ class LoadMemory:
     saturated_since: float | None = None  # regulable or grid feed: since when it cannot take more
     saturated_w: float | None = None  # grid feed: the power it settled at once saturated
     solar_today: float = 0  # kWh of surplus it took today (regulable: told to TankWise)
+    blocked_since: float | None = None  # time of the switch-off that set `switched_off`
+    managed_since: float | None = None  # time Manage was last switched back on
+    adopting: bool = False  # just included again: the next state seen is adopted, never a switch-off
 
     def new_day(self, today: str, day_start: float | None = None, midnight: float | None = None) -> None:
         """Reset the day's counters when the local date, or the objective's day, changes.
@@ -487,6 +509,7 @@ class LoadMemory:
     def observe(
         self, is_on: bool | None, state: State | None, detect_off: bool, midnight: float = 0,
         on_demand: bool = False, solar: bool = True, now: float | None = None,
+        since: float | None = None,
     ) -> None:
         """Track on/off transitions with our own clock, which survives restarts.
 
@@ -498,6 +521,8 @@ class LoadMemory:
         (or it is first seen on) and ends it when something else switches it off; a
         switch-off ordered by SolarSplit keeps the request. A load switched on by
         something else without solar production is remembered (`night_on`) until it is off.
+        A switch-off that happened before `since` (the time the load was included again,
+        plus the handover window) is never one of those: nobody was managing the load then.
         """
         if is_on is None:
             # Unknown: a run of the load is not counted while its entity cannot be read.
@@ -529,7 +554,10 @@ class LoadMemory:
             self.night_on = not solar and self.commanded is not True
         else:
             self.night_on = False
-        if not is_on and self.last_seen and detect_off and not on_demand and self.commanded is not False:
+        if (
+            not is_on and self.last_seen and detect_off and not on_demand and self.commanded is not False
+            and (since is None or state.last_changed.timestamp() >= since)
+        ):
             self.switched_off = True
         self.last_seen = is_on
 
@@ -589,6 +617,8 @@ class LoadView:
     objective: Objective | None = None
     plan: Plan | None = None
     feed: FeedView | None = None  # grid feed: the grid it is told
+    blocked_since: float | None = None  # blocked by an external switch-off since then
+    blocked_until: float | None = None  # that block ends then; None: not blocked, or kept across days
 
 
 @dataclass(frozen=True)
@@ -817,17 +847,34 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
     def set_managed(self, load_id: str, managed: bool) -> None:
         """Include or exclude a load. Re-including it adopts its current state.
 
+        Whatever the load did while it was not managed is not SolarSplit's business: a
+        switch-off from then is never taken as an external switch-off, even when it is
+        only seen after Manage is back on. The state it has now is adopted here; so is
+        the first one a cycle can read, and a switch-off within ADOPT_WINDOW (the load
+        and Manage may change in the same instant, in either order).
+
         With auto manage, excluding it also sets when it is included again by itself:
         the next time of day configured (the switch-off of the load may come first).
         """
         memory = self.memory[load_id]
+        load = self.load(load_id)
         if managed and not memory.managed:
+            now = dt_util.utcnow().timestamp()
             memory.commanded = None
             memory.switched_off = False
+            memory.blocked_since = None
             memory.target_done = None
+            if not load.grid_feed:
+                state = self._state(load.entity_id)
+                memory.observe(
+                    load_is_on(state), state, detect_off=False, midnight=self._midnight,
+                    on_demand=load.on_demand, solar=self.solar, now=now,
+                )
             memory.night_on = False
+            memory.managed_since = now
+            memory.adopting = True
+            self._block_issue(load, memory)
         memory.managed = managed
-        load = self.load(load_id)
         memory.rearm_at = _next_time(load.manage_at) if not managed and load.auto_manage else None
         self.save_memory()
 
@@ -1089,10 +1136,16 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         memory.new_day(self._today, day_start, self._midnight)
         was_on = memory.last_seen
         # In shadow mode nothing is switched by us, so every switch-off would look external.
+        # Nor is a switch-off external while the load is not managed, or when it is the
+        # first state seen after it was included again.
         memory.observe(
-            is_on, state, detect_off=not self.shadow, midnight=self._midnight, on_demand=load.on_demand,
-            solar=self.solar, now=now,
+            is_on, state, detect_off=not self.shadow and memory.managed and not memory.adopting,
+            midnight=self._midnight, on_demand=load.on_demand, solar=self.solar, now=now,
+            since=None if memory.managed_since is None else memory.managed_since + ADOPT_WINDOW,
         )
+        if is_on is not None:
+            memory.adopting = False
+        self._update_block(load, memory, now)
         if load.circuit_sensor and was_on is not None and is_on is not None and is_on != was_on:
             # Any switch, by SolarSplit or not: measure the jump of its circuit.
             self.learner.change(load.circuit_sensor, Change(load.id, memory.last_change, is_on), load.nominal_w)
@@ -1324,9 +1377,60 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             translation_key=ISSUE_MQTT, translation_placeholders={"load": load.name},
         )
 
+    def _block_until(self, load: LoadConfig, memory: LoadMemory) -> float | None:
+        """When a load's external-off block ends by itself: the next start of its objective's day.
+
+        None when it is not blocked, or when the block is kept across days.
+        """
+        if not memory.switched_off or memory.blocked_since is None or not load.clear_block:
+            return None
+        return _occurrence(load.day_start, dt_util.utc_from_timestamp(memory.blocked_since), after=True).timestamp()
+
+    def _update_block(self, load: LoadConfig, memory: LoadMemory, now: float) -> None:
+        """Date a load's external-off block, end it when its objective's day changes, and tell the user.
+
+        Only for the loads SolarSplit switches: a regulable load is blocked by its own
+        switch for as long as it is off, and never longer. The block ends like including
+        the load again: its state is adopted, so it is neither manual nor ours.
+        """
+        if not memory.switched_off:
+            memory.blocked_since = None
+        elif memory.blocked_since is None:
+            # A block saved by a version that did not date it: since its last change.
+            memory.blocked_since = memory.last_change if memory.last_change is not None else now
+        until = self._block_until(load, memory) if load.switched else None
+        if until is not None and now >= until:
+            _LOGGER.info("The external switch-off block of %s ended with the day change", load.name)
+            memory.switched_off, memory.blocked_since, memory.commanded = False, None, None
+        self._block_issue(load, memory)
+
+    def _block_view(self, load: LoadConfig) -> tuple[float | None, float | None]:
+        """Since when a load is blocked by an external switch-off and when that ends, as the entities show it."""
+        memory = self.memory[load.id]
+        if not (load.switched and memory.switched_off and memory.managed and not self.shadow):
+            return None, None
+        return memory.blocked_since, self._block_until(load, memory)
+
+    def _block_issue(self, load: LoadConfig, memory: LoadMemory) -> None:
+        """A repair issue while a load is blocked because something else switched it off."""
+        issue_id = f"{ISSUE_SWITCHED_OFF}_{load.id}"
+        since, until = self._block_view(load)
+        if since is None:
+            ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+            return
+        placeholders = {"load": load.name, "since": _clock(since)}
+        if until is not None:
+            placeholders["until"] = _clock(until)
+        ir.async_create_issue(
+            self.hass, DOMAIN, issue_id, is_fixable=False, severity=ir.IssueSeverity.WARNING,
+            translation_key=ISSUE_SWITCHED_OFF if until is not None else ISSUE_SWITCHED_OFF_KEPT,
+            translation_placeholders=placeholders,
+        )
+
     def clear_issues(self) -> None:
         """Remove the repair issues of the loads (on unload)."""
         for load in self.loads:
+            ir.async_delete_issue(self.hass, DOMAIN, f"{ISSUE_SWITCHED_OFF}_{load.id}")
             if load.grid_feed:
                 ir.async_delete_issue(self.hass, DOMAIN, f"{ISSUE_MQTT}_{load.id}")
 
@@ -1547,6 +1651,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
                 s.id: self._view(
                     s, decision, self.memory[s.id].on_time(now, self._midnight) / 3600,
                     self.objectives.get(s.id), self.plans.get(s.id), feeds.get(s.id),
+                    *self._block_view(self.load(s.id)),
                 )
                 for s in states
             },
@@ -1680,6 +1785,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
     def _view(
         state: LoadState, decision: Decision, on_today: float,
         objective: Objective | None = None, current: Plan | None = None, feed: FeedView | None = None,
+        blocked_since: float | None = None, blocked_until: float | None = None,
     ) -> LoadView:
         """Summarise a load for its state and reason entities."""
         reason = decision.reasons.get(state.id, decision.reason)
@@ -1696,7 +1802,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         return LoadView(
             shown, reason, state.is_on if state.available else None, state.consumption,
             decision.limits.get(state.id), on_today, state.effective_priority,
-            state.id in decision.saturated, objective, current, feed,
+            state.id in decision.saturated, objective, current, feed, blocked_since, blocked_until,
         )
 
     def diagnostics(self) -> dict[str, Any]:

@@ -215,6 +215,7 @@
                 "request_first": "Antes que las urgentes mientras se pide",
                 "auto_manage": "Volver a gestionar automáticamente",
                 "manage_at": "Volver a gestionar a las",
+                "clear_block_at_day_change": "Quitar el bloqueo por apagado externo al cambiar de día",
                 "seasons": "Temporadas",
                 "urgency_entity": "Entidad de urgencia",
                 "urgency_priority": "Prioridad de urgencia"
@@ -224,6 +225,7 @@
                 "request_first": "Solo bajo demanda. Mientras alguien la tiene encendida, va por delante de una carga urgente con la misma prioridad (por defecto, en el empate gana la urgente). Por ejemplo, un aire acondicionado que debe tener el sol cuando alguien lo enciende, aunque el termo esté urgente.",
                 "auto_manage": "Cuando se apaga Gestionar, se vuelve a encender solo cuando la carga se apaga, o a la hora de abajo.",
                 "manage_at": "Hora local a la que Gestionar se vuelve a encender.",
+                "clear_block_at_day_change": "Una carga que se apaga desde fuera (un corte de seguridad, una persona, una automatización) queda bloqueada con el motivo Apagada desde fuera y SolarSplit no la vuelve a encender. Activado: el bloqueo se quita solo cuando empieza el siguiente día de la carga (el Inicio del día de su objetivo diario, medianoche por defecto) y la carga vuelve a gestionarse con normalidad. Desactivado: el bloqueo sigue hasta que la carga vuelva a estar encendida o se apague y encienda Gestionar. En los dos casos un aviso de reparación indica que la carga está bloqueada.",
                 "seasons": "La carga solo se usa en estas temporadas de la entidad de temporada (ajustes globales). Vacío: todo el año. Fuera de temporada no se usa, y SolarSplit la apaga si la encendió él.",
                 "urgency_entity": "Sensor binario, input boolean o interruptor. Mientras está encendida, la carga usa la prioridad de urgencia en lugar de la normal o la de hasta el mínimo: por ejemplo un termo que pasa primero cuando su plan está en riesgo. Desconocida: sin urgencia.",
                 "urgency_priority": "Prioridad mientras la entidad de urgencia está encendida (1 = primero). En un empate va primero la carga urgente, salvo que la otra sea una carga bajo demanda con Antes que las urgentes y con la petición activa."
@@ -366,6 +368,7 @@
                 "request_first": "Antes que las urgentes mientras se pide",
                 "auto_manage": "Volver a gestionar automáticamente",
                 "manage_at": "Volver a gestionar a las",
+                "clear_block_at_day_change": "Quitar el bloqueo por apagado externo al cambiar de día",
                 "seasons": "Temporadas",
                 "urgency_entity": "Entidad de urgencia",
                 "urgency_priority": "Prioridad de urgencia"
@@ -375,6 +378,7 @@
                 "request_first": "Solo bajo demanda. Mientras alguien la tiene encendida, va por delante de una carga urgente con la misma prioridad (por defecto, en el empate gana la urgente). Por ejemplo, un aire acondicionado que debe tener el sol cuando alguien lo enciende, aunque el termo esté urgente.",
                 "auto_manage": "Cuando se apaga Gestionar, se vuelve a encender solo cuando la carga se apaga, o a la hora de abajo.",
                 "manage_at": "Hora local a la que Gestionar se vuelve a encender.",
+                "clear_block_at_day_change": "Una carga que se apaga desde fuera (un corte de seguridad, una persona, una automatización) queda bloqueada con el motivo Apagada desde fuera y SolarSplit no la vuelve a encender. Activado: el bloqueo se quita solo cuando empieza el siguiente día de la carga (el Inicio del día de su objetivo diario, medianoche por defecto) y la carga vuelve a gestionarse con normalidad. Desactivado: el bloqueo sigue hasta que la carga vuelva a estar encendida o se apague y encienda Gestionar. En los dos casos un aviso de reparación indica que la carga está bloqueada.",
                 "seasons": "La carga solo se usa en estas temporadas de la entidad de temporada (ajustes globales). Vacío: todo el año. Fuera de temporada no se usa, y SolarSplit la apaga si la encendió él.",
                 "urgency_entity": "Sensor binario, input boolean o interruptor. Mientras está encendida, la carga usa la prioridad de urgencia en lugar de la normal o la de hasta el mínimo: por ejemplo un termo que pasa primero cuando su plan está en riesgo. Desconocida: sin urgencia.",
                 "urgency_priority": "Prioridad mientras la entidad de urgencia está encendida (1 = primero). En un empate va primero la carga urgente, salvo que la otra sea una carga bajo demanda con Antes que las urgentes y con la petición activa."
@@ -703,6 +707,12 @@
           },
           "available": {
             "name": "Disponible"
+          },
+          "blocked_since": {
+            "name": "Bloqueada desde"
+          },
+          "blocked_until": {
+            "name": "Bloqueada hasta"
           }
         }
       },
@@ -878,6 +888,14 @@
     "mqtt_missing": {
       "title": "{load} no puede recibir su red: MQTT no está configurado",
       "description": "La carga {load} se regula sola con la potencia de red que SolarSplit publica por MQTT, pero la integración MQTT de Home Assistant no está configurada. No se publica nada y la carga se muestra como no disponible.\n\nAñade la integración MQTT en **Ajustes → Dispositivos y servicios**; este aviso desaparece solo cuando funcione."
+    },
+    "load_switched_off": {
+      "title": "{load} está bloqueada: se apagó desde fuera",
+      "description": "La carga {load} se apagó desde fuera de SolarSplit (un corte de seguridad, una persona, una automatización) el {since}. SolarSplit nunca vuelve a encender una carga así, por lo que está bloqueada con el motivo Apagada desde fuera y no se gestiona: no recibe excedente ni horas de red para su mínimo diario.\n\nEl bloqueo se quita solo en el cambio de día de la carga ({until}), o en cuanto la carga se vuelva a encender. Para desbloquearla ahora, apaga y vuelve a encender el interruptor **Gestionar** de la carga. Este aviso desaparece solo cuando se quita el bloqueo."
+    },
+    "load_switched_off_kept": {
+      "title": "{load} está bloqueada: se apagó desde fuera",
+      "description": "La carga {load} se apagó desde fuera de SolarSplit (un corte de seguridad, una persona, una automatización) el {since}. SolarSplit nunca vuelve a encender una carga así, por lo que está bloqueada con el motivo Apagada desde fuera y no se gestiona: no recibe excedente ni horas de red para su mínimo diario.\n\n**Quitar el bloqueo por apagado externo al cambiar de día** está desactivado en esta carga, así que el bloqueo no se quita al cambiar de día: sigue hasta que la carga se vuelva a encender. Para desbloquearla ahora, apaga y vuelve a encender el interruptor **Gestionar** de la carga. Este aviso desaparece solo cuando se quita el bloqueo."
     }
   }
 }
