@@ -400,7 +400,11 @@ try {
     same("editor: hidden", await read(`window.demo.texts(".add", "editor")`), ["+ Timeline Coming soon"]);
     same("editor: what is not there yet cannot be added", await read(`window.demo.one(".add", "editor").disabled`), true);
 
-    // Every control is a real button, big enough and with a name.
+    // Every control is a real button, big enough and with a name. The folded
+    // block is unfolded first: what it holds has no size while it is closed.
+    same("editor: appearance folded at first", await read(`window.demo.one("details.appearance", "editor").open`), false);
+    await read(`window.demo.one("details.appearance", "editor").open = true`);
+    await settle();
     const buttons = await read(`window.demo.all("button", "editor").map(function (n) {
       var box = n.getBoundingClientRect();
       return { name: n.getAttribute("aria-label") || n.textContent.trim(), width: box.width, height: box.height };
@@ -535,7 +539,6 @@ try {
     same("editor: dragged to the end", await read(types), ["footer.sentence", "hero.gauge", "loads.bars", "split_now.bar", "figures.tiles", "header.full"]);
 
     // Appearance.
-    await read(`window.demo.one("details.appearance", "editor").open = true`);
     await read(click('[data-choice="theme.auto"]'));
     await settle();
     await read(click('[data-choice="period.7d"]'));
