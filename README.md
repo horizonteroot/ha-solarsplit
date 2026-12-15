@@ -62,7 +62,7 @@ Unavailable or unknown entities are unknown data, never 0 W:
 - A load regulated externally whose power sensor or regulation entity cannot be read is `unavailable` and left as it is.
 - While the grid is unknown nothing is published to a [grid-feed load](#grid-feed-loads): a made-up value would be worse than none, and the device's own watchdog takes over. A grid-feed load whose power sensor cannot be read is `unavailable` and is told the real grid.
 
-The loop's memory (what it switched, the time of each load's last change and the delay marks) is saved, so a reload or a restart of Home Assistant does not turn its loads into manual ones. A load changed while Home Assistant was stopped is detected as manual. Delay marks older than two minutes are dropped on restart.
+The loop's memory (what it switched, the time of each load's last change, the delay marks, the hours on today, the blocks and what it has learned) is saved, so a reload or a restart of Home Assistant does not turn its loads into manual ones. It is written at once when something that matters changes (a load switches on or off, a block, a request, an objective, **Manage**, the master switch, the day change), every 5 minutes while anything else changed, on unload and when Home Assistant stops; a restart without a clean stop loses 5 minutes of counters at the most. A load changed while Home Assistant was stopped is detected as manual. Delay marks older than two minutes are dropped on restart.
 
 All SolarSplit entities get the label **Surplus management**, created if it does not exist. SolarSplit remembers the label by its ID, so you can rename it. An installation updated from 0.5.0 or earlier keeps the label it already had ("Gestión de excedentes"), and no new one is created.
 
@@ -142,10 +142,10 @@ SolarSplit works on its own. When TankWise is installed too and manages the same
 
 SolarSplit measures how well each day went, without changing any decision:
 
-- **Solar used**, **Avoidable spill** and **Grid with sun** (kWh today): the solar energy the managed loads took, the energy exported that one of them could have taken (it waited for a delay, a minimum off time or the load before it), and the grid they drew while the sun was out. Export with every load full, manual, not eligible or blocked is not avoidable; the export a blocked load could have taken is counted apart (`spill_while_blocked`).
+- **Solar used**, **Avoidable spill** and **Grid with sun** (kWh today): the solar energy the managed loads took, the energy exported that one of them could have taken (it waited for a delay, a minimum off time or the load before it), and the grid they drew while the sun was out. The export a load `blocked` by an external switch-off could have taken is avoidable too (its part is also kept in `spill_while_blocked`): a day lost to a block is a bad day. Export with every load full, manual, not managed, not eligible or out of season is not avoidable.
 - **Solar use** (%): solar used ÷ (solar used + avoidable spill).
-- **Objectives met** (%): minimum hours done, requests of on-demand loads kept, and time out of urgency, as the mean of the loads that have an objective today.
-- **Day score** (%): both together, 60/40 by default.
+- **Objectives met** (%): minimum hours done, requests of on-demand loads kept, and time out of urgency, as the mean of the loads that have an objective today. A blocked load counts with what it has done; a load that is not managed, in manual mode or out of season does not.
+- **Day score** (%): both together, 60/40 by default. Both are `unknown` until the day's first solar production, and a day without any is not kept in the 7-day averages.
 - **Savings today**, with a buy price sensor.
 
 Each one keeps its 7-day average, and the day is also kept as a 5-minute line (production, export, import, the power of every load) that a dashboard card can read with the `solarsplit/day` websocket command. The formulas, what counts as avoidable and why, the command and a real day worked out are in [docs/metrics.md](docs/metrics.md).
@@ -167,11 +167,11 @@ The **SolarSplit** device:
 | Maintenance in progress (binary sensor) | On during a [maintenance window](#maintenance-window); attributes `source`, `until`, `devices` and `blocking` (no load is switched meanwhile). |
 | Grid source (diagnostic sensor) | Where the grid reading comes from: `primary` (the main sensors), `backup` (the backup grid sensor) or `none` (grid unknown); attribute `backup_switches_today`. |
 | Solar used today (sensor, kWh) | Solar energy the managed loads took today; attributes `production` and `loads` (per load: `solar_kwh` and its `objective`). See [Metrics](#metrics). |
-| Avoidable spill today (sensor, kWh) | Energy exported today that a managed load could have taken; attributes `spill_total` and `spill_while_blocked`. |
+| Avoidable spill today (sensor, kWh) | Energy exported today that a managed load could have taken, blocked loads included; attributes `spill_total` and `spill_while_blocked` (the part of it due to a blocked load). |
 | Grid with sun today (sensor, kWh) | Grid energy the managed loads took today while there was solar production. |
 | Solar use (sensor, %) | Solar used ÷ (solar used + avoidable spill); `unknown` on a day without surplus. Attribute `average_7d`. |
-| Objectives met (sensor, %) | Mean of the loads with an objective today; `unknown` when none has one. Attributes `average_7d` and `loads`. |
-| Day score (sensor, %) | Weighted mean of *Solar use* and *Objectives met*; attributes `average_7d`, `use_weight`, `objectives_weight` and `history` (the last 7 days). |
+| Objectives met (sensor, %) | Mean of the loads with an objective today; `unknown` when none has one and before the day's first solar production (hours already done count from before). Attributes `average_7d` and `loads`. |
+| Day score (sensor, %) | Weighted mean of *Solar use* and *Objectives met*; `unknown` until the day's first solar production. Attributes `average_7d`, `use_weight`, `objectives_weight` and `history` (the last 7 days). |
 | Savings today (sensor, currency) | Only with a buy price sensor: what the solar energy used saved, at the buy price less the sell price of each moment. |
 | Coordination (diagnostic sensor) | `independent`, `proposed`, `cooperative` or `degraded`; attributes `agreed_version`, `last_heartbeat`, `last_message`, `peer`, `peer_cooperative`, `cooperative_enabled` and `data_received`. See [Cooperative mode with TankWise](#cooperative-mode-with-tankwise). |
 

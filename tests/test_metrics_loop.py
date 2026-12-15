@@ -162,34 +162,79 @@ async def test_nothing_is_measured_without_sun_or_in_maintenance(
     assert _sensor(hass, "avoidable_spill_today").attributes["spill_total"] == pytest.approx(0.25)
 
 
-async def test_a_blocked_load_spills_apart_and_its_objective_does_not_count(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory
-) -> None:
+async def test_a_blocked_load_is_solarsplit_s_own_failure(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
     _morning(freezer)
     entry = await _setup(hass, shadow=False, loads=[_load("Pool", POOL, 530, 1, **{CONF_MIN_HOURS: 2})])
     entry.runtime_data.memory[_sid(POOL)].switched_off = True  # something else switched it off
     await _run(hass, entry, freezer, 60, export=2000)
+    assert hass.states.get(_entity(hass, f"{_sid(POOL)}_load_state")).state == "blocked"
     assert hass.states.get(_entity(hass, f"{_sid(POOL)}_load_reason")).state == "switched_off"
     spill = _sensor(hass, "avoidable_spill_today")
-    assert float(spill.state) == 0
+    assert float(spill.state) == pytest.approx(0.53)
     assert spill.attributes["spill_total"] == pytest.approx(2.0)
     assert spill.attributes["spill_while_blocked"] == pytest.approx(0.53)
     objectives = _sensor(hass, "objectives_met")
-    assert objectives.state == "unknown"
+    assert float(objectives.state) == 0
     assert objectives.attributes["loads"]["Pool"]["objective"] == {
-        "type": "hours", "value": 0.0, "counted": False, "excluded": "switched_off", "final": False,
+        "type": "hours", "value": 0.0, "counted": True, "excluded": None, "blocked": True, "final": False,
     }
-    assert _sensor(hass, "solar_use").state == "unknown" and _sensor(hass, "day_score").state == "unknown"
+    assert _value(hass, "solar_use") == 0 and _value(hass, "day_score") == 0
+
+
+async def test_a_load_the_user_took_out_does_not_count(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    _morning(freezer)
+    entry = await _setup(hass, shadow=False, loads=[_load("Pool", POOL, 530, 1, **{CONF_MIN_HOURS: 2})])
+    entry.runtime_data.set_managed(_sid(POOL), False)  # its Manage switch off
+    await _run(hass, entry, freezer, 30, export=2000)
+    assert _value(hass, "avoidable_spill_today") == 0
+    assert _sensor(hass, "avoidable_spill_today").attributes["spill_while_blocked"] == 0
+    objectives = _sensor(hass, "objectives_met")
+    assert objectives.state == "unknown"
+    assert objectives.attributes["loads"]["Pool"]["objective"]["excluded"] == "unmanaged"
+    assert _sensor(hass, "day_score").state == "unknown"
+
+    # Managed again, with the master switch off: nothing counts either.
+    entry.runtime_data.set_managed(_sid(POOL), True)
+    entry.runtime_data.set_active(False)
+    await _run(hass, entry, freezer, 30, export=2000)
+    assert _value(hass, "avoidable_spill_today") == 0
+    objectives = _sensor(hass, "objectives_met")
+    assert objectives.state == "unknown"
+    assert objectives.attributes["loads"]["Pool"]["objective"]["excluded"] == "paused"
 
 
 async def test_a_manual_load_is_not_measured(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
     _morning(freezer)
-    entry = await _setup(hass, shadow=False, pool="on", loads=[_load("Pool", POOL, 530, 1)])
+    entry = await _setup(hass, shadow=False, pool="on", loads=[_load("Pool", POOL, 530, 1, **{CONF_MIN_HOURS: 2})])
     entry.runtime_data.memory[_sid(POOL)].commanded = False  # SolarSplit left it off: somebody switched it on
     await _run(hass, entry, freezer, 30, export=1000)
     assert hass.states.get(_entity(hass, f"{_sid(POOL)}_load_state")).state == "manual"
     assert _value(hass, "solar_used_today") == 0 and _value(hass, "avoidable_spill_today") == 0
     assert _sensor(hass, "avoidable_spill_today").attributes["spill_total"] == pytest.approx(0.5)
+    objectives = _sensor(hass, "objectives_met")
+    assert objectives.state == "unknown"  # its hours are the user's business while it is manual
+    assert objectives.attributes["loads"]["Pool"]["objective"]["excluded"] == "manual"
+
+
+async def test_nothing_is_scored_before_the_first_sun(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    freezer.move_to(dt_util.start_of_local_day() + timedelta(hours=1))  # 01:00
+    hass.states.async_set(SUN, "off")
+    entry = await _setup(hass, loads=[_load("Pool", POOL, 530, 1, **{CONF_MIN_HOURS: 2})], **{CONF_SOLAR_ENTITY: SUN})
+    await _run(hass, entry, freezer, 5, imp=400)
+    assert _sensor(hass, "day_score").state == "unknown"
+    assert _sensor(hass, "objectives_met").state == "unknown"
+    assert _sensor(hass, "objectives_met").attributes["loads"]["Pool"]["objective"]["value"] == 0.0
+    hass.states.async_set(SUN, "on")
+    await _run(hass, entry, freezer, 1)
+    assert _value(hass, "objectives_met") == 0 and _value(hass, "day_score") == 0
+    # The next day has no production at all: it is not kept, and the averages do not see it.
+    hass.states.async_set(SUN, "off")
+    freezer.move_to(dt_util.start_of_local_day() + timedelta(days=1, hours=1))
+    await _cycle(hass, entry, imp=400)
+    freezer.move_to(dt_util.start_of_local_day() + timedelta(days=1, hours=1))
+    await _cycle(hass, entry, imp=400)
+    score = _sensor(hass, "day_score")
+    assert score.state == "unknown" and [day["day_score"] for day in score.attributes["history"]] == [0.0]
 
 
 async def test_a_relay_waiting_for_its_delay_makes_the_spill_avoidable(
@@ -215,7 +260,7 @@ async def test_objectives_of_hours_urgency_and_requests(hass: HomeAssistant, fre
     loads = _sensor(hass, "objectives_met").attributes["loads"]
     assert loads["Pool"]["objective"]["value"] == 0.0
     assert loads["Water heater"]["objective"] == {
-        "type": "urgency", "value": 100.0, "counted": True, "excluded": None, "final": False,
+        "type": "urgency", "value": 100.0, "counted": True, "excluded": None, "blocked": False, "final": False,
     }
     assert loads["Living room"]["objective"]["counted"] is False  # nobody asked for it today
     assert _value(hass, "objectives_met") == 50.0

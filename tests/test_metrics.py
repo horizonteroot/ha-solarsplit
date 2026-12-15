@@ -115,13 +115,19 @@ def test_spill_with_everything_full_is_not_avoidable() -> None:
     assert m.solar_use == 1.0
 
 
-def test_spill_while_a_load_is_blocked_is_counted_apart() -> None:
+def test_spill_while_a_load_is_blocked_is_avoidable_and_also_counted_apart() -> None:
     m = Metrics()
     run(m, 60, heater(0), pump(0, blocked_w=530, blocked_need_w=730), export=2000)
     assert m.day.spill_while_blocked == pytest.approx(0.53)
-    assert m.day.spill_avoidable == 0
+    assert m.day.spill_avoidable == pytest.approx(0.53)  # the block is SolarSplit's own: it is its spill
+    assert m.solar_use == 0
+    assert m.line(DAY)[NOON // 5]["avoidable_spill"] == 530
     run(m, 60, heater(0), pump(0, blocked_w=530, blocked_need_w=730), export=600, start=NOON + 60)
-    assert m.day.spill_while_blocked == pytest.approx(0.53)  # not enough export to have started it
+    assert m.day.spill_avoidable == pytest.approx(0.53)  # not enough export to have started it
+    # With a load that was free too, the blocked part is only its own.
+    run(m, 60, heater(1000, room=600), pump(0, blocked_w=530, blocked_need_w=730), export=2000, start=NOON + 120)
+    assert m.day.spill_avoidable == pytest.approx(0.53 + 1.13)
+    assert m.day.spill_while_blocked == pytest.approx(1.06)
 
 
 def test_a_manual_load_is_not_a_managed_load() -> None:
@@ -357,7 +363,7 @@ def test_hours_done_over_the_minimum_capped_at_100() -> None:
     run(m, 1, hours(1.0))
     assert m.objectives_met == 0.5
     assert m.objectives["pump"] == {
-        "type": "hours", "value": 0.5, "counted": True, "excluded": None, "final": False,
+        "type": "hours", "value": 0.5, "counted": True, "excluded": None, "blocked": False, "final": False,
     }
     run(m, 1, hours(3.0))
     assert m.objectives_met == 1.0
@@ -431,6 +437,104 @@ def test_an_excluded_load_does_not_count(load: LoadSample) -> None:
     assert m.objectives_met is None
     assert m.objectives[load.id]["counted"] is False and m.objectives[load.id]["excluded"] == "unmanaged"
     assert m.summary()["loads"][load.name]["objective"]["excluded"] == "unmanaged"
+
+
+def test_a_blocked_load_counts_with_what_it_has_done() -> None:
+    m = Metrics()
+    run(m, 60, hours(0.5, blocked=True), urgency(False))
+    assert m.objectives["pump"] == {
+        "type": "hours", "value": 0.25, "counted": True, "excluded": None, "blocked": True, "final": False,
+    }
+    assert m.objectives_met == pytest.approx((0.25 + 1.0) / 2)
+    run(m, 1, hours(0.5, blocked=True), start=20 * 60)  # the deadline passes with the load still blocked
+    assert m.objectives["pump"]["final"] is True and m.objectives["pump"]["blocked"] is True
+    assert m.summary()["loads"]["Pool pump"]["objective"]["blocked"] is True
+
+
+# 14 December, a sunny winter day: the W exported in every 5 minutes from 10:00 to 16:00, and
+# what the water heater drew from 11:00 to 12:10, from the meters. 17.0 kWh of production.
+EXPORTED = [
+    157, 375, 648, 847, 1205, 1476, 1570, 1613, 1671, 1680, 1686, 1746,  # 10:00
+    497, 255, 352, 410, 442, 451, 474, 525, 539, 471, 525, 548,  # 11:00: the heater takes the surplus
+    357, 539, 1048, 173, 163, 437, 2117, 848, 1205, 119, 989, 2058,  # 12:00: its thermostat cuts at 12:10
+    1979, 1974, 1953, 1882, 1691, 1920, 1933, 1934, 1893, 1858, 1757, 1594,  # 13:00
+    1658, 1620, 1584, 1569, 1511, 1470, 1409, 1358, 1297, 1233, 1178, 1044,  # 14:00
+    996, 892, 825, 763, 728, 664, 608, 528, 404, 336, 283, 0,  # 15:00
+]
+HEATER = [1263, 1571, 1557, 1564, 1558, 1554, 1567, 1570, 1567, 1572, 1580, 1585, 1542, 1539]
+
+
+def test_a_day_with_a_load_blocked_is_a_bad_day() -> None:
+    """That day the pool pump (530 W, a 2 h minimum by 17:00) was blocked by an external switch-off all day.
+
+    The heater was outside its automatic mode until 11:00 (not SolarSplit's), took the
+    surplus for 70 minutes and was full afterwards. With the pump free, 1.9 of the
+    6.4 kWh exported would have been used: that, and its hours not made, must show.
+    """
+    m = Metrics()
+    blocked = ObjectiveSample(
+        OBJECTIVE_HOURS, blocked=True, key="day", done=0.0, minimum=2, deadline=17 * 3600,
+    )
+    for index in range(9 * 12, 17 * 12 + 4):  # production from 09:00 to 17:20
+        export = EXPORTED[index - 120] if 0 <= index - 120 < len(EXPORTED) else 0
+        drawn = HEATER[index - 132] if 0 <= index - 132 < len(HEATER) else 0
+        run(
+            m, 5, heater(drawn), pump(0, blocked_w=530, blocked_need_w=730, objective=blocked),
+            export=export, start=index * 5, pv_w=2040,
+        )
+    day = m.summary()
+    assert day["production"] == pytest.approx(17.0)
+    assert day["spill_total"] == pytest.approx(6.4, abs=0.05)
+    assert day["solar_used"] == pytest.approx(1.8, abs=0.01)
+    assert day["spill_avoidable"] == day["spill_while_blocked"] == pytest.approx(1.9, abs=0.01)
+    assert day["solar_use"] == pytest.approx(48.7, abs=0.2)
+    assert day["objectives_met"] == 0.0
+    assert day["loads"]["Pool pump"]["objective"] == {
+        "type": "hours", "value": 0.0, "counted": True, "excluded": None, "blocked": True, "final": True,
+    }
+    assert day["day_score"] == pytest.approx(29.2, abs=0.2)
+    # With the rules of 0.10.0 the same day read 100 % of solar use and no objective at all.
+
+
+def test_nothing_is_scored_before_the_first_solar_production() -> None:
+    m = Metrics()
+    run(m, 60, hours(0.0), urgency(False), start=60, solar=False, imp=400)  # 01:00
+    assert m.objectives["pump"]["value"] == 0.0  # the breakdown is there
+    assert m.objectives_met is None and m.day_score is None and m.solar_use is None
+    assert m.summary()["objectives_met"] is None and m.summary()["day_score"] is None
+    run(m, 1, hours(0.0), urgency(False), start=9 * 60)  # the first cycle with production
+    # 0 % of the hours and 100 % out of urgency; the heater used all its sun: 60 % + 40 % of a half.
+    assert m.objectives_met == 0.5 and m.day_score == pytest.approx(0.8)
+    again = Metrics()
+    again.restore(json.loads(json.dumps(m.as_dict())))
+    run(again, 1, hours(0.0), urgency(False), start=22 * 60, solar=False)  # after dusk the day is still scored
+    assert again.objectives_met == 0.5 and again.day_score == pytest.approx(0.8)
+
+
+def test_hours_made_before_dawn_count_before_the_first_solar_production() -> None:
+    m = Metrics()
+    run(m, 1, hours(0.5), urgency(False), start=5 * 60, solar=False)  # half an hour of grid fill at night
+    assert m.objectives_met == 0.25
+    assert m.day_score is None  # the day itself is not scored until there is production
+    run(m, 1, hours(2.0), urgency(False), start=6 * 60, solar=False)  # met before dawn
+    assert m.objectives_met == 1.0 and m.day_score is None
+
+
+def test_a_day_without_solar_production_is_not_kept() -> None:
+    m = Metrics()
+    run(m, 60, heater(1000, room=600), hours(2.0), export=400, day="2026-12-01")
+    run(m, 60, heater(0), hours(0.0), imp=500, day="2026-12-02", solar=False)  # no production all day
+    run(m, 60, heater(1000), hours(1.0), day="2026-12-03")
+    run(m, 1, heater(1000), day="2026-12-04")
+    assert [day["date"] for day in m.history] == ["2026-12-01", "2026-12-03"]
+    assert m.average("objectives_met") == 75.0  # the day without sun is not a 0 in the mean
+    assert m.summary_of("2026-12-02") is None
+
+
+def test_the_day_of_an_update_from_0_10_0_keeps_its_score() -> None:
+    m = Metrics()
+    m.restore({"day": {"date": DAY, "solar_used": 2.0, "spill_avoidable": 0.5, "measured_s": 3600.0}})
+    assert m.day.sun is True and m.day_score == pytest.approx(0.8)
 
 
 def test_the_objectives_met_is_the_mean_of_the_loads_that_count() -> None:

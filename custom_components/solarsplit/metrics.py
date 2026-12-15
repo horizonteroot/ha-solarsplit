@@ -10,8 +10,9 @@ the time since the previous cycle:
 - `solar_used`: solar energy the managed loads took. The grid import is charged to the
   managed loads first (the conservative choice): max(0, their power - import).
 - `grid_with_sun`: grid energy the managed loads took with sun: min(import, their power).
-- `spill_avoidable`: export while a managed load could have taken more (`spill_split`).
-- `spill_while_blocked`: export a load blocked by an external switch-off could have taken.
+- `spill_avoidable`: export while a load could have taken more (`spill_split`), a load
+  blocked by an external switch-off included: that block is SolarSplit's own protection.
+- `spill_while_blocked`: the part of `spill_avoidable` due to such a block.
 - `spill_total`: all the export.
 - `production`: energy of the PV sensor, when there is one.
 - `savings`: `solar_used` at the buy price less the sell price of each moment.
@@ -38,17 +39,19 @@ OBJECTIVE_URGENCY = "urgency"  # time with sun out of urgency
 OBJECTIVE_REQUEST = "request"  # an on-demand load: time requested and kept on
 OBJECTIVE_TYPES = [OBJECTIVE_HOURS, OBJECTIVE_URGENCY, OBJECTIVE_REQUEST]
 
-# Why a load's objective does not count today.
-EXCLUDED_UNMANAGED = "unmanaged"
-EXCLUDED_SWITCHED_OFF = "switched_off"
+# Why a load's objective does not count now: always a deliberate choice of the user.
+EXCLUDED_UNMANAGED = "unmanaged"  # its Manage switch is off
 EXCLUDED_MANUAL = "manual"
 EXCLUDED_OUT_OF_SEASON = "out_of_season"
-EXCLUSIONS = [EXCLUDED_UNMANAGED, EXCLUDED_SWITCHED_OFF, EXCLUDED_MANUAL, EXCLUDED_OUT_OF_SEASON]
+EXCLUDED_PAUSED = "paused"  # the master switch is off
+EXCLUSIONS = [EXCLUDED_UNMANAGED, EXCLUDED_MANUAL, EXCLUDED_OUT_OF_SEASON, EXCLUDED_PAUSED]
 
 # A relay load that is off for one of these reasons is off because of SolarSplit's own
 # settings or timing: surplus exported meanwhile that covers it was avoidable. Any other
 # reason (manual, not managed, unavailable, target reached, not eligible, out of season,
-# no request, paused, zero injection…) is outside its control.
+# no request, paused, zero injection…) is outside its control, but for one: a load blocked
+# by an external switch-off (`switched_off`) is held by SolarSplit's own protection, so
+# what it could have taken is avoidable too, and is also counted apart.
 AVOIDABLE_REASONS = frozenset({
     Reason.MIN_OFF_TIME, Reason.ON_DELAY, Reason.OFF_DELAY, Reason.SETTLING, Reason.WAITING_HIGHER,
     Reason.NO_BUDGET, Reason.FITS, Reason.SOURCE_CHANGE,
@@ -63,6 +66,7 @@ class ObjectiveSample:
 
     kind: str  # one of OBJECTIVE_TYPES
     excluded: str | None = None  # one of EXCLUSIONS: it does not count now
+    blocked: bool = False  # blocked by an external switch-off: it counts, and the cause is shown
     # Hours: the objective's day, the hours done, the minimum and the deadline.
     key: str = ""
     done: float | None = None
@@ -84,7 +88,7 @@ class LoadSample:
     managed: bool = False  # its power is SolarSplit's: it counts as a managed load
     room_w: float = 0  # W more it could have taken (avoidable spill)
     need_w: float = 0  # W of export it needs before it can take any of it
-    blocked_w: float = 0  # the same, for a load blocked by an external switch-off
+    blocked_w: float = 0  # the same, for a load blocked by an external switch-off (avoidable too)
     blocked_need_w: float = 0
     objective: ObjectiveSample | None = None
 
@@ -128,7 +132,8 @@ def load_samples(states: list[LoadState], decision: Decision, cfg: EngineConfig)
       it draws nothing, only once the export reaches its minimum.
     - A relay load that is off for one of `AVOIDABLE_REASONS`: its nominal power, once
       the export covers it with the margins the engine asks for.
-    A load blocked by an external switch-off has the same room, counted apart.
+    A load blocked by an external switch-off has the same room, in `blocked_w`: it is
+    avoidable spill too, and counted apart as well.
     """
     samples = []
     for state in states:
@@ -166,12 +171,13 @@ def load_samples(states: list[LoadState], decision: Decision, cfg: EngineConfig)
 def spill_split(
     export_w: float, loads: tuple[LoadSample, ...] | list[LoadSample], margin: float
 ) -> tuple[float, float]:
-    """W of the export that were avoidable, and W a blocked load could have taken.
+    """W of the export the loads that were free could have taken, and W the blocked ones could have.
 
-    Export up to the safety margin is the margin at work: never avoidable. Above it, the
-    loads are walked in priority order and each one takes the export left up to its room,
-    if that export reaches what it needs to start. What is left after them goes, the same
-    way, to the loads blocked by an external switch-off.
+    Both are avoidable spill; the second is the part due to a block. Export up to the
+    safety margin is the margin at work: never avoidable. Above it, the loads are walked
+    in priority order and each one takes the export left up to its room, if that export
+    reaches what it needs to start. What is left after them goes, the same way, to the
+    loads blocked by an external switch-off.
     """
     if export_w <= margin:
         return 0.0, 0.0
@@ -211,9 +217,17 @@ def day_score(
     return (use * use_weight + objectives * objectives_weight) / total
 
 
-def objectives_met(objectives: dict[str, dict[str, Any]]) -> float | None:
-    """Mean of the objectives that count today; None when no load has one."""
-    values = [o["value"] for o in objectives.values() if o.get("counted") and o.get("value") is not None]
+def objectives_met(objectives: dict[str, dict[str, Any]], sun: bool = True) -> float | None:
+    """Mean of the objectives that count today; None when no load has one.
+
+    Before the day's first solar production there is nothing to judge yet: only a load
+    whose hours are already under way (made from the grid before dawn, or met) counts.
+    """
+    values = [
+        o["value"] for o in objectives.values()
+        if o.get("counted") and o.get("value") is not None
+        and (sun or (o.get("type") == OBJECTIVE_HOURS and o["value"] > 0))
+    ]
     return sum(values) / len(values) if values else None
 
 
@@ -249,6 +263,7 @@ class Day:
     production: float | None = None  # None: no PV reading yet
     savings: float | None = None  # None: no price yet
     measured_s: float = 0.0  # s integrated
+    sun: bool = False  # a cycle with solar production was seen: the day can be scored
     loads: dict[str, LoadDay] = field(default_factory=dict)
 
 
@@ -271,7 +286,7 @@ class Metrics:
         self.objectives_weight = objectives_weight
         self.day = Day()
         self.names: dict[str, str] = {}
-        # Latest objective of each load: {type, value (0..1), counted, excluded, final}.
+        # Latest objective of each load: {type, value (0..1), counted, excluded, blocked, final}.
         self.objectives: dict[str, dict[str, Any]] = {}
         # Hours objectives whose deadline has passed: {load: {key, value, excluded}}.
         self.final: dict[str, dict[str, Any]] = {}
@@ -291,6 +306,8 @@ class Metrics:
         for load in sample.loads:
             if load.name:
                 self.names[load.id] = load.name
+        if sample.solar:
+            self.day.sun = True
         measuring = sample.solar and not sample.maintenance
         grid = sample.export_w is not None and sample.import_w is not None
         export = imported = avoidable = 0.0
@@ -306,6 +323,8 @@ class Metrics:
             day.solar_used += solar * kwh
             day.grid_with_sun += min(imported, power) * kwh
             day.spill_total += export * kwh
+            # What a blocked load could have taken is avoidable too, and counted apart as well.
+            avoidable += blocked
             day.spill_avoidable += avoidable * kwh
             day.spill_while_blocked += blocked * kwh
             day.measured_s += seconds
@@ -328,7 +347,7 @@ class Metrics:
                 self.final.pop(load.id, None)
                 continue
             totals = self.day.loads.setdefault(load.id, LoadDay())
-            excluded, final, value = objective.excluded, False, None
+            excluded, blocked, final, value = objective.excluded, objective.blocked, False, None
             if objective.kind == OBJECTIVE_HOURS:
                 kept = self.final.get(load.id)
                 if kept is not None and kept["key"] != objective.key:
@@ -336,12 +355,15 @@ class Metrics:
                     kept = None
                 if kept is not None:
                     value, excluded, final = kept["value"], kept["excluded"], True
+                    blocked = bool(kept.get("blocked"))
                 elif not objective.minimum or objective.minimum <= 0:
                     continue  # no minimum today (or not readable): no objective
                 else:
                     value = ratio(objective.done, objective.minimum)
                     if value is not None and objective.deadline is not None and sample.time >= objective.deadline:
-                        self.final[load.id] = {"key": objective.key, "value": value, "excluded": excluded}
+                        self.final[load.id] = {
+                            "key": objective.key, "value": value, "excluded": excluded, "blocked": blocked,
+                        }
                         final = True
             elif objective.kind == OBJECTIVE_URGENCY:
                 if excluded is None:
@@ -357,7 +379,8 @@ class Metrics:
                     value = min(totals.held_s / totals.requested_s, 1.0)
             current[load.id] = {
                 "type": objective.kind, "value": None if value is None else round(value, 4),
-                "counted": excluded is None and value is not None, "excluded": excluded, "final": final,
+                "counted": excluded is None and value is not None, "excluded": excluded, "blocked": blocked,
+                "final": final,
             }
         self.objectives = current
 
@@ -379,8 +402,8 @@ class Metrics:
                 slot["l"][load.id] = slot["l"].get(load.id, 0.0) + load.power_w * wh
 
     def _new_day(self, date: str) -> None:
-        """Close the day into the history and start `date`."""
-        if self.day.date:
+        """Close the day into the history and start `date`. A day without solar production is not kept."""
+        if self.day.date and self.day.sun:
             self.history = [*[d for d in self.history if d.get("date") != self.day.date], self.summary()]
             self.history = self.history[-HISTORY_DAYS:]
         self.day = Day(date=date)
@@ -404,12 +427,14 @@ class Metrics:
 
     @property
     def objectives_met(self) -> float | None:
-        """Today's objectives met, 0..1."""
-        return objectives_met(self.objectives)
+        """Today's objectives met, 0..1; before the first solar production, only hours already under way."""
+        return objectives_met(self.objectives, self.day.sun)
 
     @property
     def day_score(self) -> float | None:
-        """Today's score, 0..1."""
+        """Today's score, 0..1; None until the day's first solar production."""
+        if not self.day.sun:
+            return None
         return day_score(self.solar_use, self.objectives_met, self.use_weight, self.objectives_weight)
 
     def average(self, key: str) -> float | None:
@@ -512,6 +537,8 @@ class Metrics:
         loads = {load_id: _restore(LoadDay, saved) for load_id, saved in (day.pop("loads", None) or {}).items()}
         self.day = _restore(Day, day)
         self.day.loads = loads
+        if "sun" not in day:  # saved by 0.10.0: a day with something measured had solar production
+            self.day.sun = self.day.measured_s > 0
         self.names = dict(data.get("names") or {})
         self.objectives = dict(data.get("objectives") or {})
         self.final = dict(data.get("final") or {})

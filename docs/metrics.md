@@ -31,8 +31,8 @@ them: SolarSplit did not put its power there.
 | --- | --- | --- |
 | `solar_used` | max(0, power of the managed loads − grid import) | Solar energy the managed loads took. |
 | `grid_with_sun` | min(grid import, power of the managed loads) | Grid energy the managed loads took while the sun was out. The mission wants 0. |
-| `spill_avoidable` | export, up to the room of the managed loads (below) | Energy exported that a managed load could have taken. |
-| `spill_while_blocked` | export left, up to the room of the blocked loads | Energy exported that a load blocked by an external switch-off could have taken. Not avoidable, counted apart. |
+| `spill_avoidable` | export, up to the room of the managed loads (below) | Energy exported that a managed load could have taken, blocked loads included. |
+| `spill_while_blocked` | export left, up to the room of the blocked loads | The part of `spill_avoidable` that a load blocked by an external switch-off could have taken. |
 | `spill_total` | export | Everything exported with solar production. |
 | `production` | PV power | Energy of the PV sensor, if there is one. |
 | `savings` | `solar_used` × (buy price − sell price) | What that solar energy saved, at the prices of each moment. |
@@ -65,7 +65,8 @@ so was SolarSplit itself.
   thermostat cut, a full tank) has no room.
 - A **grid-feed** load (an EV charger) being told its grid and not saturated: up to its
   maximum; while it draws nothing, only once the export reaches its minimum.
-- A **relay** load that is off for one of the reasons below: its nominal power, once the
+- A **relay** load that is off for one of the reasons below, or blocked by an external
+  switch-off: its nominal power, once the
   export covers it with the margins the engine asks for (nominal power + switch-on
   margin + safety margin). A relay cannot take 300 W of a 530 W pump, so a smaller
   export is not avoidable.
@@ -75,7 +76,7 @@ its room. **Export up to the safety margin is never avoidable**: it is the margi
 its job (and a diverter that holds the grid at a few watts of export would otherwise
 count as waste all day).
 
-**Counts as avoidable** (SolarSplit's own settings and timing):
+**Counts as avoidable** (SolarSplit's own settings, timing and protections):
 
 | Reason of the load | Why |
 | --- | --- |
@@ -87,27 +88,38 @@ count as waste all day).
 | `fits` | It was about to be switched on. In shadow mode it never is: the avoidable spill then shows what leaving shadow mode would recover. |
 | `source_change` | The grid reading had just moved to another sensor. |
 | `limited`, `full_power`, `grid_feed`, `grid_feed_reserved` | A regulable or grid-feed load that is not saturated and draws less than it could. |
+| `switched_off` | The load is `blocked` by an external switch-off and SolarSplit will not switch it back on. See below. |
 
 `off_delay` is in the list too, but a load waiting for it is on, so it has no room.
 
-**Does not count** (outside SolarSplit's control):
+**Does not count** (the user's own choices, or nothing to decide):
 
 | Situation | Why not |
 | --- | --- |
-| `manual`, `unmanaged` | Someone else decides for that load. |
+| `manual`, `unmanaged` | The user decides for that load: manual mode, or its **Manage** switch off. |
 | `unavailable`, unknown conditions | Unknown data is unknown: the load is left as it is. |
 | `external` | A regulable load outside its automatic mode. |
 | `target_reached` | It had nothing left to do today. |
 | `not_eligible`, `global_condition`, `out_of_season` | Its usage condition, the global condition or the season say no. |
 | `waiting_request` | An on-demand load nobody asked for. |
 | A saturated regulable load | The heater's thermostat cut: it takes nothing. |
-| `paused`, zero injection, `grid_unknown` | The loop is not deciding. |
+| `paused`, zero injection, `grid_unknown` | The loop is not deciding: the master switch is off, or there is nothing to measure. |
 | A maintenance window | Nothing is measured at all. |
 
 **Blocked loads.** A load blocked by an external switch-off (`blocked`, reason
-`switched_off`) is not avoidable either: SolarSplit never switches back on what
-something else switched off. But a day lost that way must be visible, so the export it
-could have taken is added to `spill_while_blocked`, after the avoidable part.
+`switched_off`: a relay load something else switched off, or a regulable load whose
+switch is off) is SolarSplit's own failure to use the surplus, whatever caused the
+block: the block is its own protection, and a day lost to it must show as a bad day.
+The export the load could have taken, with the same room and thresholds as any other
+load, is **avoidable**. The blocked loads are walked after the others, and their part
+is also kept in `spill_while_blocked`, so it can be told apart: `spill_while_blocked`
+is always a part of `spill_avoidable`, never an addition to it. A blocked load that
+would not run anyway (maximum reached, usage condition off, out of season, no request)
+has no room.
+
+Only what the user chose on purpose stays out: a load with **Manage** off, a load in
+manual mode, a load out of season, air conditioning nobody asked for, and everything
+while the master switch is off.
 
 ## Objectives met
 
@@ -122,12 +134,27 @@ A percentage of the day: the mean of the loads that have an objective today.
 A load has one objective: its minimum hours if it has them; else its requests, if it is
 on demand; else its urgency.
 
-A load does not count while it is **not managed**, **switched off by someone else**
-(`switched_off`: blocked, or a regulable load whose switch is off), **switched off by
-hand against SolarSplit** (`manual` and off) or **out of season**. Its percentage is
-still shown in the breakdown, with `counted: false` and the reason in `excluded`.
+Only the user's own choices take a load out. Its percentage is still shown in the
+breakdown, with `counted: false` and the reason in `excluded`:
+
+| `excluded` | The load does not count while… |
+| --- | --- |
+| `unmanaged` | its **Manage** switch is off. |
+| `manual` | it is in manual mode (someone switched it against SolarSplit, on or off). |
+| `out_of_season` | it is out of season. |
+| `paused` | the master switch is off: no load counts. |
+
+An on-demand load nobody asked for has no objective at all. **A blocked load counts**,
+with what it has done: a pump blocked all day is 0 % of its hours, and it pulls the
+mean down. Its breakdown has `blocked: true`.
 
 If no load has an objective that counts today, the sensor is `unknown`, not 100 %.
+
+**Before the first sun.** Until the day's first cycle with solar production there is
+nothing to judge, so the sensor is `unknown` instead of a 0 % that means nothing. The
+one exception is a load with minimum hours that has already done some (from the grid,
+before dawn): it counts from then on, alone. From the first cycle with solar production
+every load with an objective counts.
 
 ## The sensors
 
@@ -148,22 +175,27 @@ Home Assistant; the websocket command below returns them by key.
   `last_reset` at local midnight. *Savings today* only exists with a buy price sensor.
 - **Solar use** is `unknown` until something was used or avoidably exported: a day
   without surplus has no percentage.
-- **Day score** = (Solar use × its weight + Objectives met × its weight) ÷ (sum of the
+- **Day score** is `unknown` until the day's first cycle with solar production. From
+  then on it is (Solar use × its weight + Objectives met × its weight) ÷ (sum of the
   weights). The weights are the settings *Day score: weight of the solar use* (60) and
   *Day score: weight of the objectives met* (40); only their proportion matters. When
   one of the two percentages is unknown, the other is the whole score; when both are,
   the score is `unknown`.
 - `average_7d` is the mean of that percentage over the days kept in the history (the
-  last 7 days measured, today not included), skipping the days it was unknown.
+  last 7 days measured, today not included), skipping the days it was unknown. A day
+  without a single cycle with solar production (Home Assistant stopped, the PV sensor
+  down, a maintenance window all day) is not kept in the history and is in no average.
 - `loads` is the breakdown by load name: `solar_kwh` and `objective` (`type`: `hours`,
-  `urgency` or `request`; `value` in %; `counted`; `excluded`; `final`).
+  `urgency` or `request`; `value` in %; `counted`; `excluded`; `blocked`; `final`).
 - `history` is one summary per day of the last 7 days, oldest first, with the same
   totals and percentages.
 - `loads` and `history` are not recorded in the database.
 
-The totals of the day, the last 7 days and the line below are saved every 5 minutes and
-when Home Assistant stops, so a restart keeps them. A day that ended while Home
-Assistant was stopped is closed at the next start.
+The totals of the day, the last 7 days and the line below are saved as each 5-minute
+slot closes (if anything changed), at the day change, when the integration is unloaded
+and when Home Assistant stops. A restart keeps them, and one without a clean stop (a
+power cut) loses 5 minutes at the most. A day that ended while Home Assistant was
+stopped is closed at the next start.
 
 ## The line of the day: `solarsplit/day`
 
@@ -188,7 +220,7 @@ Request:
   "loads": {"<load ID>": "Water heater"},
   "slots": [null, null, {"seconds": 300, "production": 2500, "export": 400, "import": 0,
              "loads": {"<load ID>": 1000}, "avoidable": true, "avoidable_spill": 400}],
-  "summary": {"date": "2026-12-14", "solar_used": 1.8, "spill_total": 6.4, "solar_use": 99.0},
+  "summary": {"date": "2026-12-14", "solar_used": 1.8, "spill_total": 6.4, "solar_use": 48.7},
   "entities": {"solar_used_today": "sensor.solarsplit_solar_used_today"}
 }
 ```
@@ -212,7 +244,7 @@ Request:
 ## A real day
 
 14 December, a sunny winter day: **17.0 kWh** of production, **6.4 kWh** exported. Two
-things went wrong, neither of them a sharing decision:
+things went wrong:
 
 - The pool pump (530 W, a 2 h minimum) was `blocked` with reason `switched_off` all
   day, until the evening.
@@ -228,20 +260,20 @@ From the 5-minute means of that day, this is what the metrics give:
 | `solar_used` | 1.8 | The heater's 70 minutes; no import meanwhile. |
 | `grid_with_sun` | 0.0 | |
 | `spill_total` | 6.4 | Exported from 10:00 to 16:00. |
-| `spill_avoidable` | ≈ 0.0 | Only the minute it took to see the heater saturated. |
-| `spill_while_blocked` | ≈ 1.9 | The pump's 530 W in every slot in which the export covered it. |
+| `spill_avoidable` | ≈ 1.9 | The pump's 530 W in every slot in which the export covered it. |
+| `spill_while_blocked` | ≈ 1.9 | All of the avoidable spill was the blocked pump's. |
 
-- **Solar use ≈ 99 %.** Of what SolarSplit could decide, almost nothing was wasted: the
-  heater was not its own for two hours and full afterwards, and it never switches a
-  blocked load back on.
-- **Avoidable spill ≈ 0, spill while blocked ≈ 1.9 kWh.** This is where the day shows:
-  6.4 kWh exported, 1.9 kWh of them with a load blocked that could have taken them. The
-  other 4.5 kWh were exported with the heater outside its automatic mode or full, and
-  no other load to give them to.
-- **Objectives met.** The pump does not count while it is blocked (its breakdown shows
-  `hours`, 0 %, `counted: false`, `excluded: switched_off`), so the percentage is the
-  heater's alone.
+- **Solar use ≈ 49 %.** 1.8 ÷ (1.8 + 1.9): half of what the managed loads could have
+  taken was exported instead, because the pump was blocked.
+- **Avoidable spill ≈ 1.9 kWh, all of it while blocked.** Of the 6.4 kWh exported,
+  1.9 kWh could have gone to the pump. The other 4.5 kWh were exported with the heater
+  outside its automatic mode or full, and no other load to give them to.
+- **Objectives met.** The pump counts with what it did: `hours`, 0 %, `counted: true`,
+  `blocked: true`. With the pump as the only objective the sensor is 0 %; a heater with
+  a source of urgency would be averaged with it.
+- **Day score ≈ 29 %** with the default weights and the pump alone
+  (0.6 × 49 % + 0.4 × 0 %): a bad day, as it was.
 
-A high Solar use with a large `spill_total` therefore does not mean a good day: it means
-the surplus was lost for reasons outside the sharing (a blocked load, a full tank, no
-load to give it to). The breakdown and `spill_while_blocked` say which.
+The first version of these metrics (0.10.0) left the blocked load out of both
+percentages, and scored this same day at about 99 %. A block is SolarSplit's own
+protection, so what it costs is counted as SolarSplit's.

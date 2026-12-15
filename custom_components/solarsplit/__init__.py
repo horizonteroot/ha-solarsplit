@@ -39,10 +39,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: SolarSplitConfigEntry) -
     async_register_websocket(hass)
 
     @callback
-    def _save_metrics(_: Event) -> None:
-        coordinator.save_metrics()  # written with Home Assistant's final write
+    def _save_on_stop(_: Event) -> None:
+        # Written with Home Assistant's final write, whatever was saved before.
+        coordinator.save_memory()
+        coordinator.save_metrics()
 
-    entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _save_metrics))
+    entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _save_on_stop))
     await coordinator.coordination.async_start()
     return True
 

@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.10.1 (2026-12-15)
+
+The metrics of 0.10.0 scored a day with a load blocked from morning to evening at about 99 %. A block is SolarSplit's own protection, so what it costs now counts against it. Also fixed: the loop's memory was not being written while Home Assistant ran.
+
+### Changed
+
+- **A blocked load counts as SolarSplit's failure.** The export a load `blocked` by an external switch-off (reason `switched_off`: a relay load something else switched off, or a regulable load whose switch is off) could have taken is now part of `spill_avoidable`, with the same room and thresholds as any other load. `spill_while_blocked` stays as an attribute and is now the part of the avoidable spill that is due to a block, not an amount apart.
+- **A blocked load counts in *Objectives met*** with what it has done (`counted: true`), and its breakdown has the new field `blocked: true`. Only the user's own choices leave a load out, of the spill and of the objectives: its **Manage** switch off (`unmanaged`), manual mode (`manual`, now whether it was switched on or off), out of season (`out_of_season`), air conditioning nobody asked for, and the master switch off (`paused`, new). The value `switched_off` of `excluded` is gone.
+- **No score before the first sun.** *Day score* is `unknown` until the day's first cycle with solar production. So is *Objectives met*, except for a load with minimum hours that has already done some (from the grid before dawn), which counts from then on.
+- **A day without solar production is not kept**: a day with no cycle with solar production does not enter the history of the last 7 days nor the 7-day averages.
+- The real day in `docs/metrics.md` (14 December, a pool pump blocked all day) is worked out again: avoidable spill ≈ 1.9 kWh, *Solar use* ≈ 49 %, the pump at 0 % of its objective, *Day score* ≈ 29 % with the pump as the only objective. With 0.10.0 it was about 99 %.
+- The `solarsplit/day` websocket command keeps its format; the objectives in `summary` have the new `blocked` field.
+
+### Fixed
+
+- **The loop's memory is really saved.** It was asked to be written every 5-second cycle with a 10-second delay, and each request put the pending write off again, so while Home Assistant ran it was never written: only a clean stop or a reload saved it, and a power cut or a crash lost the hours on today, the blocks, the learned powers and what SolarSplit had switched. Now it is written at once when something that matters changes (a load switches on or off, a block starts or ends, a request, a maximum reached, an objective, **Manage**, the master switch, the day change), every 5 minutes while anything else changed, on unload and when Home Assistant stops. Nothing is written while nothing changes.
+- The metrics file did not have that problem (it was asked for once per 5-minute slot), but it is now also skipped when nothing changed, and written without a delay as each slot closes, at the day change, on unload and when Home Assistant stops.
+
+### When updating
+
+- Nothing to configure. No setting, entity or entity ID changes.
+- Today's figures may change after the update: if a load was blocked today, the export it could have taken from now on counts as avoidable, and the load counts in *Objectives met*, so *Solar use*, *Objectives met* and *Day score* can drop. What was added up before the update is not recalculated, and the days already in the history keep their values.
+- *Day score* and *Objectives met* are `unknown` at night until the first solar production: cards and automations that read them should expect it.
+
 ## 0.10.0 (2026-12-15)
 
 SolarSplit now measures how well it does its job: how much solar energy the managed loads took, how much was exported that they could have taken, and whether every load got what it needed. Only measuring is added: no decision changes.

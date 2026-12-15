@@ -6,6 +6,7 @@ the data that must survive between cycles, and executes the engine's action.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections import deque
 from dataclasses import asdict, dataclass, field, replace
@@ -166,7 +167,7 @@ from .maintenance import UPTIME_BOOT, UPTIME_SECONDS, Device, MaintenanceTracker
 from .metrics import (
     EXCLUDED_MANUAL,
     EXCLUDED_OUT_OF_SEASON,
-    EXCLUDED_SWITCHED_OFF,
+    EXCLUDED_PAUSED,
     EXCLUDED_UNMANAGED,
     OBJECTIVE_HOURS,
     OBJECTIVE_REQUEST,
@@ -193,8 +194,11 @@ from .solar import SolarTracker
 _LOGGER = logging.getLogger(__name__)
 
 STORAGE_VERSION = 1
-SAVE_DELAY = 10  # s, batch memory writes
-METRICS_SAVE_DELAY = 1  # s after a 5-minute slot closes: the metrics are written once per slot
+# The memory is written when something that matters changes (a load switches, the day or
+# an objective changes, a block starts or ends) and otherwise every this many seconds, if
+# anything changed. Never every cycle: Home Assistant puts a delayed write off each time
+# another one is asked for before it runs, so asking every 5 s meant never writing.
+MEMORY_SAVE_INTERVAL = 300
 MARKS_MAX_GAP = 120  # s, delay marks older than this gap are dropped on restore
 FORECAST_REFRESH = 300  # s between two reads of the solar forecast
 FORECAST_WAIT = 900  # s after the start without grid fill while the forecast has not arrived
@@ -683,6 +687,9 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         self.memory = {load.id: LoadMemory() for load in self.loads}
         self.snapshot = config_snapshot(entry)  # configuration this coordinator was built from
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
+        self._memory_saved = 0.0  # time the memory was last written, or last found unchanged
+        self._memory_written: str | None = None  # what was written then, to skip a write that changes nothing
+        self._memory_key: tuple | None = None  # the facts whose change is written at once
         self.engine_config = EngineConfig(
             safety_margin=self.settings[CONF_SAFETY_MARGIN],
             on_margin=self.settings[CONF_ON_MARGIN],
@@ -752,6 +759,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.metrics"
         )
         self._metrics_slot: tuple[str, int] | None = None  # the slot of the last cycle recorded
+        self._metrics_written: str | None = None  # the metrics as last written
         self._metrics_failed = False  # the last cycle could not be measured (logged once)
 
     def _regulator_entities(self) -> list[str]:
@@ -868,12 +876,49 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             "loads": {load_id: asdict(memory) for load_id, memory in self.memory.items()},
         }
 
+    def _memory_fingerprint(self) -> str:
+        """The memory as it would be written, without the time of the write."""
+        data = self._memory_data()
+        del data["saved_at"]
+        return json.dumps(data, default=str)
+
+    def _important(self) -> tuple:
+        """What is written as soon as it changes: a restart must never forget it.
+
+        The master switch, the day, and for every load whether it is managed, on,
+        blocked, what SolarSplit ordered, its request, its maximum reached and its
+        objective (its day, minimum, maximum and deadline).
+        """
+        loads = []
+        for load_id, memory in self.memory.items():
+            objective = self.objectives.get(load_id)
+            loads.append((
+                load_id, memory.managed, memory.last_seen, memory.switched_off, memory.commanded, memory.request,
+                memory.target_done, memory.day_start, memory.rearm_at,
+                None if objective is None else (objective.minimum, objective.maximum, objective.deadline),
+            ))
+        return (self.active, self._today, tuple(loads))
+
     def save_memory(self) -> None:
-        """Save the memory soon, batching changes."""
-        self._store.async_delay_save(self._memory_data, SAVE_DELAY)
+        """Write the memory now. It is called when something changed, never every cycle."""
+        self._memory_saved = dt_util.utcnow().timestamp()
+        self._memory_written = self._memory_fingerprint()
+        self._store.async_delay_save(self._memory_data, 0)
+
+    def _save_memory_if_due(self, now: float) -> None:
+        """At the end of a cycle: write at once after an important change, else every 5 minutes if anything changed."""
+        if (key := self._important()) != self._memory_key:
+            self._memory_key = key
+            self.save_memory()
+        elif now - self._memory_saved >= MEMORY_SAVE_INTERVAL:
+            self._memory_saved = now
+            if self._memory_fingerprint() != self._memory_written:
+                self.save_memory()
 
     async def async_save_memory(self) -> None:
         """Save the memory now (before an unload, so a reload finds it)."""
+        self._memory_saved = dt_util.utcnow().timestamp()
+        self._memory_written = self._memory_fingerprint()
         await self._store.async_save(self._memory_data())
         try:
             await self._metrics_store.async_save(self.metrics.as_dict())
@@ -881,8 +926,9 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             _LOGGER.exception("Could not save the metrics")
 
     def save_metrics(self) -> None:
-        """Write the metrics soon (when a 5-minute slot closes, and when Home Assistant stops)."""
-        self._metrics_store.async_delay_save(self.metrics.as_dict, METRICS_SAVE_DELAY)
+        """Write the metrics now (when a 5-minute slot closes with changes, and when Home Assistant stops)."""
+        self._metrics_written = json.dumps(self.metrics.as_dict())
+        self._metrics_store.async_delay_save(self.metrics.as_dict, 0)
 
     async def async_remove_memory(self) -> None:
         """Delete the saved memory when the entry is removed."""
@@ -1683,7 +1729,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         if decision.action is not Action.NONE and not self.shadow:
             await self._async_execute(decision, now)
         feeds = await self._async_publish_feeds(now, mode, meas, decision, states)
-        self.save_memory()
+        self._save_memory_if_due(now)
         try:
             self._publish_coordination(now, mode, meas, states)
         except Exception:  # never let the messages stop the control loop
@@ -1810,8 +1856,10 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             loads=loads,
         ))
         if slot != self._metrics_slot:
+            # Once per 5-minute slot, and at once when the day changes; not if nothing was added.
             self._metrics_slot = slot
-            self.save_metrics()
+            if json.dumps(self.metrics.as_dict()) != self._metrics_written:
+                self.save_metrics()
 
     def _saving_price(self, local: datetime) -> float | None:
         """What a kWh of surplus used saves now: the buy price less the sell price; None if unknown.
@@ -1834,28 +1882,32 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
 
         Minimum hours before a deadline; else, for an on-demand load, its requests; else,
         with a source of urgency (its urgency entity, or TankWise in a cooperative
-        session), the time out of urgency. It does not count while the load is not
-        managed, was switched off by someone else, or is out of season.
+        session), the time out of urgency. Only the user's own choices leave it out: the
+        master switch off, the load not managed, manual, or out of season. A load blocked
+        by an external switch-off counts with what it has done: the block is SolarSplit's.
         """
         excluded = None
-        if not state.managed:
+        if not self.active:
+            excluded = EXCLUDED_PAUSED
+        elif not state.managed:
             excluded = EXCLUDED_UNMANAGED
         elif state.in_season is False:
             excluded = EXCLUDED_OUT_OF_SEASON
-        elif state.switched_off:
-            excluded = EXCLUDED_SWITCHED_OFF
-        elif state.manual and not state.is_on:
+        elif state.manual:
             excluded = EXCLUDED_MANUAL
+        blocked = state.switched_off
         if load.has_minimum and (objective := self.objectives.get(load.id)) is not None:
             return ObjectiveSample(
-                OBJECTIVE_HOURS, excluded, key=objective.key, done=objective.done,
+                OBJECTIVE_HOURS, excluded, blocked, key=objective.key, done=objective.done,
                 minimum=objective.minimum, deadline=objective.deadline,
             )
         if load.on_demand:
             request = self.memory[load.id].request
-            return ObjectiveSample(OBJECTIVE_REQUEST, excluded, active=request, held=request and state.is_on)
+            return ObjectiveSample(
+                OBJECTIVE_REQUEST, excluded, blocked, active=request, held=request and state.is_on
+            )
         if load.urgency_entity is not None or (load.id in self.heater_ids and self._peer_urgency() is not None):
-            return ObjectiveSample(OBJECTIVE_URGENCY, excluded, active=state.urgent)
+            return ObjectiveSample(OBJECTIVE_URGENCY, excluded, blocked, active=state.urgent)
         return None
 
     async def _async_execute(self, decision: Decision, now: float) -> None:
