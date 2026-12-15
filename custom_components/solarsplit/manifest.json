@@ -2,6 +2,8 @@
   "domain": "solarsplit",
   "name": "SolarSplit",
   "after_dependencies": [
+    "frontend",
+    "lovelace",
     "mqtt"
   ],
   "codeowners": [
@@ -9,6 +11,7 @@
   ],
   "config_flow": true,
   "dependencies": [
+    "http",
     "websocket_api"
   ],
   "documentation": "https://github.com/horizonteroot/ha-solarsplit",

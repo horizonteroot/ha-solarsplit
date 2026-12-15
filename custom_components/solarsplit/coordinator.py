@@ -700,6 +700,8 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         self.shadow: bool = self.settings[CONF_SHADOW_MODE]
         self.active = True  # master switch
         self.last_action: float | None = None
+        # The last switch decided (in shadow mode, only simulated): {action, load, reason, time, shadow}.
+        self.last_switch: dict[str, Any] | None = None
         self.label_id: str | None = None  # the label given to every entity, saved so a rename keeps it
         # Grid readings and each load's consumption, sampled together every cycle
         self._samples: deque[tuple[float, float, float, dict[str, float]]] = deque()
@@ -850,6 +852,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             return
         self.active = data.get("active", True)
         self.last_action = data.get("last_action")
+        self.last_switch = data.get("last_switch")
         self.label_id = data.get("label_id")
         self.profile = HourlyProfile(data.get("surplus", {}))
         self.base = HourlyProfile(data.get("base", {}))
@@ -869,6 +872,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             "saved_at": dt_util.utcnow().timestamp(),
             "active": self.active,
             "last_action": self.last_action,
+            "last_switch": self.last_switch,
             "label_id": self.label_id,
             "surplus": self.profile.days,
             "base": self.base.days,
@@ -1726,6 +1730,12 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
 
         for load_id, value in decision.writes.items():
             await self._async_write_limit(self.load(load_id), value, now)
+        if decision.action is not Action.NONE and decision.load_id is not None:
+            # Kept for the entities and the card: the decision sensor goes back to `none` a cycle later.
+            self.last_switch = {
+                "action": decision.action.value, "load": decision.load_id, "reason": decision.reason.value,
+                "time": now, "shadow": self.shadow,
+            }
         if decision.action is not Action.NONE and not self.shadow:
             await self._async_execute(decision, now)
         feeds = await self._async_publish_feeds(now, mode, meas, decision, states)

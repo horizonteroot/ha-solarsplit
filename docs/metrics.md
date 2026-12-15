@@ -134,8 +134,13 @@ A percentage of the day: the mean of the loads that have an objective today.
 A load has one objective: its minimum hours if it has them; else its requests, if it is
 on demand; else its urgency.
 
-Only the user's own choices take a load out. Its percentage is still shown in the
-breakdown, with `counted: false` and the reason in `excluded`:
+Only the user's own choices take a load out, and only when they cover the whole day:
+**a load counts if it was managed at some moment of the day with solar production**, with
+what it has done. A pump that did its 4 hours with sun and is then handed to another
+integration (its **Manage** switch off) when its deadline arrives still counts, at 100 %.
+A load that was never managed with sun today is left out: its percentage is still shown
+in the breakdown, with `counted: false` and the reason in `excluded`. A load that counts
+although it is excluded right now has `counted: true` and keeps the reason in `excluded`.
 
 | `excluded` | The load does not count while… |
 | --- | --- |
@@ -208,11 +213,13 @@ Request:
 {"type": "solarsplit/day", "entry_id": "<config entry ID>", "date": "2026-12-14"}
 ```
 
-`date` is a local date and optional (today). Response (shortened):
+`entry_id` is optional (the first loaded entry) and so is `date`, a local date (today).
+Response (shortened):
 
 ```json
 {
   "entry_id": "<config entry ID>",
+  "title": "SolarSplit",
   "date": "2026-12-14",
   "start": "2026-12-14T00:00:00+01:00",
   "slot_minutes": 5,
@@ -221,7 +228,9 @@ Request:
   "slots": [null, null, {"seconds": 300, "production": 2500, "export": 400, "import": 0,
              "loads": {"<load ID>": 1000}, "avoidable": true, "avoidable_spill": 400}],
   "summary": {"date": "2026-12-14", "solar_used": 1.8, "spill_total": 6.4, "solar_use": 48.7},
-  "entities": {"solar_used_today": "sensor.solarsplit_solar_used_today"}
+  "entities": {"solar_used_today": "sensor.solarsplit_solar_used_today"},
+  "managed_loads": [{"id": "<load ID>", "name": "Water heater",
+                     "entities": {"load_state": "sensor.water_heater_state"}}]
 }
 ```
 
@@ -237,9 +246,20 @@ Request:
 - `summary` is that day's totals (the same record as an entry of `history`, with
   `loads`); `null` for a day that is no longer kept. A date without a line gets an empty
   `slots` list.
-- `entities` maps each metric sensor's key to its entity ID.
+- `entities` maps a key to its entity ID: the metric sensors (`solar_used_today`,
+  `avoidable_spill_today`, `grid_with_sun_today`, `solar_use`, `objectives_met`,
+  `day_score` and, with a price sensor, `savings_today`), the sensors of the loop
+  (`budget`, `assigned_power`, `mode`, `last_decision`) and the master switch (`active`).
+- `managed_loads` lists the loads SolarSplit switches or regulates, in the order they
+  were added, each with the entity IDs of its own entities by key: `load_state`,
+  `load_reason`, `on_today`, `managed`, `priority` and, when the load has them,
+  `objective_pending`, `objective_deadline` and `request`. A dashboard finds every
+  entity from the entry alone, whatever its name or language.
 - Errors: `not_found` (no loaded SolarSplit entry with that ID) and `invalid_format`
   (the date).
+
+`solarsplit/entries` (no parameters) lists the loaded entries, for the editor of a
+card: `[{"entry_id": "<config entry ID>", "title": "SolarSplit"}]`.
 
 ## A real day
 

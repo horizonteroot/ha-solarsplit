@@ -150,6 +150,39 @@ async def test_switch_off_right_after_manage_is_back_does_not_block(
     assert _issue(hass) is None
 
 
+async def test_handover_of_15_december_does_not_block(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    """A two-hour boost with Manage off; the pump stops at 17:14:20 and Manage is back 19 s later.
+
+    Cycles saw the pump off in between. Nothing that happened while the load was not
+    managed is an external switch-off, whatever the time between the two changes.
+    """
+    entry = await _start(hass, freezer, "2026-12-15 15:10:00+01:00")
+    switch_on = async_mock_service(hass, "switch", "turn_on")
+    await _cycle(hass, entry, export=1000)  # SolarSplit had switched it on itself
+    assert len(switch_on) == 1
+    hass.states.async_set(POOL, "on")
+    await _cycle(hass, entry, export=500)
+    freezer.move_to("2026-12-15 15:14:19+01:00")
+    await _manage(hass, False)
+    await _cycle(hass, entry)
+
+    freezer.move_to("2026-12-15 17:14:20+01:00")
+    hass.states.async_set(POOL, "off")
+    for _ in range(3):  # cycles every 5 s see it off, still not managed
+        await _cycle(hass, entry)
+        freezer.tick(timedelta(seconds=5))
+    freezer.move_to("2026-12-15 17:14:39+01:00")
+    await _manage(hass, True)
+    for _ in range(4):
+        await _cycle(hass, entry)
+        freezer.tick(timedelta(seconds=5))
+    memory = entry.runtime_data.memory[_sid(POOL)]
+    assert memory.switched_off is False and memory.commanded is None
+    assert _state(hass, entry, "load_reason", POOL) != "switched_off"
+    assert _attributes(hass)["blocked_since"] is None
+    assert _issue(hass) is None
+
+
 async def test_auto_manage_handover_does_not_block(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
     """Manage again automatically: the switch-off that brings Manage back is not an external one."""
     entry = await _start(hass, freezer, "2026-12-09 20:22:41+01:00", **{CONF_AUTO_MANAGE: True})

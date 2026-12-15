@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SolarSplit card demo</title>
+    <style>
+      /* Query parameters: see frontend/README.md. */
+      html,
+      body {
+        margin: 0;
+        min-height: 100%;
+        font-family: Roboto, "Helvetica Neue", Helvetica, Arial, sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      body {
+        padding: 24px;
+        box-sizing: border-box;
+        color: #e8f1fa;
+        background:
+          radial-gradient(900px 600px at 10% -10%, #123a7a 0%, transparent 60%),
+          radial-gradient(800px 600px at 100% 100%, #3a2c10 0%, transparent 55%), #070d1a;
+        --primary-text-color: #e8f1fa;
+        --secondary-text-color: #9fb3c8;
+        --card-background-color: #16212e;
+        --ha-card-background: #16212e;
+        --divider-color: rgba(255, 255, 255, 0.14);
+        --primary-color: #3d8bff;
+        --secondary-background-color: #0f1924;
+        --ha-card-border-radius: 16px;
+      }
+      body.light {
+        color: #1c2733;
+        background: #eef2f6;
+        --primary-text-color: #1c2733;
+        --secondary-text-color: #5d6b7a;
+        --card-background-color: #ffffff;
+        --ha-card-background: #ffffff;
+        --divider-color: rgba(0, 0, 0, 0.12);
+        --primary-color: #006fff;
+        --secondary-background-color: #f3f6f9;
+      }
+      #stage {
+        display: grid;
+        gap: 24px;
+        margin: 0 auto;
+        align-items: start;
+      }
+      #panel {
+        padding: 16px;
+        border-radius: 16px;
+        background: var(--card-background-color);
+        border: 1px solid var(--divider-color);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="stage"></div>
+    <script type="module">
+      // Written for old browsers too (no top-level await, no optional
+      // chaining): the smoke test loads this page in an old Chromium.
+      import { createHass } from "./mock.js";
+
+      const params = new URLSearchParams(location.search);
+      const errors = [];
+      window.addEventListener("error", (event) => errors.push(String(event.message)));
+      window.addEventListener("unhandledrejection", (event) => errors.push(String(event.reason)));
+      const logged = console.error.bind(console);
+      console.error = function () {
+        errors.push(Array.prototype.map.call(arguments, String).join(" "));
+        logged.apply(null, arguments);
+      };
+
+      // Home Assistant provides ha-card; the demo needs a stand-in.
+      customElements.define(
+        "ha-card",
+        class extends HTMLElement {
+          connectedCallback() {
+            this.style.display = "block";
+          }
+        },
+      );
+
+      const flag = (name) => params.get(name) === "1";
+      const json = (name) => (params.get(name) ? JSON.parse(params.get(name)) : undefined);
+      const light = params.get("mode") === "light";
+      if (light) document.body.classList.add("light");
+      document.body.style.padding = (params.get("pad") || "24") + "px";
+      // The clock of the page follows the scene, so "12 min ago" is stable.
+      const mock = createHass({
+        scene: params.get("case") || "day",
+        savings: params.get("savings") !== "0",
+        shadow: flag("shadow"),
+        paused: flag("paused"),
+        unknown: flag("unknown"),
+        fail: flag("fail"),
+        noEntry: flag("noentry"),
+        language: params.get("lang") || "en",
+        server: params.get("server") || undefined,
+        dark: !light,
+      });
+      const realNow = Date.now.bind(Date);
+      const offset = mock.now.getTime() - realNow();
+      Date.now = () => realNow() + offset;
+
+      const config = { type: "custom:solarsplit-card" };
+      for (const key of ["preset", "theme", "period", "language", "title", "entry_id"]) {
+        if (params.get(key)) config[key] = params.get(key);
+      }
+      if (params.get("animations") === "0") config.animations = false;
+      if (params.get("sections")) config.sections = json("sections");
+      Object.assign(config, json("extra") || {});
+
+      const view = params.get("view") || "card";
+      const width = params.get("width") || "440";
+      const stage = document.getElementById("stage");
+      const columns = view === "all" ? 2 : 1;
+      stage.style.gridTemplateColumns =
+        width === "fill" ? "repeat(" + columns + ", minmax(0, 1fr))" : "repeat(" + columns + ", " + width + "px)";
+      stage.style.width = width === "fill" ? "auto" : "max-content";
+
+      const demo = (window.demo = { errors, configs: [], calls: mock.calls, config, opened: [] });
+
+      const bundle = params.get("bundle") || "../../custom_components/solarsplit/frontend/solarsplit-card.js";
+      import(bundle)
+        .then(() => {
+          let card = null;
+          let editor = null;
+          if (view !== "editor") {
+            card = document.createElement("solarsplit-card");
+            if (params.get("refresh")) card.refreshMs = Number(params.get("refresh"));
+            card.setConfig(config);
+            card.hass = mock.hass;
+            card.addEventListener("hass-more-info", (event) => demo.opened.push(event.detail.entityId));
+            stage.appendChild(card);
+          }
+          if (view !== "card") {
+            const panel = document.createElement("div");
+            panel.id = "panel";
+            editor = document.createElement("solarsplit-card-editor");
+            editor.hass = mock.hass;
+            editor.setConfig(config);
+            // What Home Assistant does: the new config goes back to the
+            // editor and to the preview.
+            editor.addEventListener("config-changed", (event) => {
+              demo.configs.push(event.detail.config);
+              demo.config = event.detail.config;
+              editor.setConfig(event.detail.config);
+              if (card) card.setConfig(event.detail.config);
+            });
+            panel.appendChild(editor);
+            stage.appendChild(panel);
+          }
+          demo.card = card;
+          demo.editor = editor;
+          // What the tests read: nodes and texts inside the card (or the editor).
+          const root = (which) => (which === "editor" ? editor : card).shadowRoot;
+          demo.all = (selector, which) => Array.prototype.slice.call(root(which).querySelectorAll(selector));
+          demo.one = (selector, which) => root(which).querySelector(selector);
+          demo.texts = (selector, which) =>
+            demo.all(selector, which).map((node) => node.textContent.replace(/\s+/g, " ").trim());
+          demo.text = (selector, which) => demo.texts(selector, which)[0];
+          demo.hass = mock.hass;
+          /** Push new states, as Home Assistant does: a new object every time. */
+          demo.update = (changes) => {
+            const states = Object.assign({}, mock.hass.states);
+            Object.keys(changes).forEach((id) => {
+              states[id] = Object.assign({}, states[id], changes[id]);
+            });
+            mock.hass = Object.assign({}, mock.hass, { states });
+            if (card) card.hass = mock.hass;
+            if (editor) editor.hass = mock.hass;
+          };
+          const settle = () =>
+            Promise.all([card, editor].filter(Boolean).map((element) => element.updateComplete)).then(
+              () => new Promise((resolve) => setTimeout(resolve, 60)),
+            );
+          demo.settle = () => settle().then(settle);
+          return demo.settle();
+        })
+        .catch((error) => errors.push("bundle: " + String(error)))
+        .then(() => {
+          demo.ready = true;
+        });
+    </script>
+  </body>
+</html>

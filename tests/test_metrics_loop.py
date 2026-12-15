@@ -12,11 +12,13 @@ from pytest_homeassistant_custom_component.common import (
     CLIENT_ID,
     MockConfigEntry,
     MockUser,
+    async_mock_service,
 )
 from pytest_homeassistant_custom_component.typing import WebSocketGenerator
 
 from custom_components.solarsplit.const import (
     CONF_BUY_PRICE_SENSOR,
+    CONF_DEADLINE,
     CONF_HVAC_MODE,
     CONF_MAINTENANCE_ENTITY,
     CONF_MIN_HOURS,
@@ -74,6 +76,10 @@ def _sensor(hass: HomeAssistant, key: str) -> Any:
 
 def _value(hass: HomeAssistant, key: str) -> float:
     return float(_sensor(hass, key).state)
+
+
+def _state_of(hass: HomeAssistant, key: str, entity: str = POOL) -> str:
+    return hass.states.get(_entity(hass, f"{_sid(entity)}_{key}")).state
 
 
 async def _held_heater(hass: HomeAssistant, **settings: Any) -> MockConfigEntry:
@@ -183,14 +189,19 @@ async def test_a_blocked_load_is_solarsplit_s_own_failure(hass: HomeAssistant, f
 
 async def test_a_load_the_user_took_out_does_not_count(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
     _morning(freezer)
-    entry = await _setup(hass, shadow=False, loads=[_load("Pool", POOL, 530, 1, **{CONF_MIN_HOURS: 2})])
-    entry.runtime_data.set_managed(_sid(POOL), False)  # its Manage switch off
+    hass.states.async_set(SUN, "off")
+    entry = await _setup(
+        hass, shadow=False, loads=[_load("Pool", POOL, 530, 1, **{CONF_MIN_HOURS: 2})], **{CONF_SOLAR_ENTITY: SUN}
+    )
+    entry.runtime_data.set_managed(_sid(POOL), False)  # its Manage switch off, before the first sun
+    hass.states.async_set(SUN, "on")
     await _run(hass, entry, freezer, 30, export=2000)
     assert _value(hass, "avoidable_spill_today") == 0
     assert _sensor(hass, "avoidable_spill_today").attributes["spill_while_blocked"] == 0
     objectives = _sensor(hass, "objectives_met")
     assert objectives.state == "unknown"
     assert objectives.attributes["loads"]["Pool"]["objective"]["excluded"] == "unmanaged"
+    assert objectives.attributes["loads"]["Pool"]["objective"]["counted"] is False
     assert _sensor(hass, "day_score").state == "unknown"
 
     # Managed again, with the master switch off: nothing counts either.
@@ -203,10 +214,57 @@ async def test_a_load_the_user_took_out_does_not_count(hass: HomeAssistant, free
     assert objectives.attributes["loads"]["Pool"]["objective"]["excluded"] == "paused"
 
 
+async def test_a_load_counts_once_it_was_managed_with_sun(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    """15 December: the pump met its hours with sun; at its deadline something else had taken it from SolarSplit."""
+    await hass.config.async_set_time_zone("Europe/Madrid")
+    freezer.move_to("2026-12-15 11:00:00+01:00")
+    entry = await _setup(hass, shadow=False, loads=[
+        _load("Pool", POOL, 530, 1, **{CONF_MIN_HOURS: 1, CONF_DEADLINE: "17:00:00"}),
+    ])
+    switch_on = async_mock_service(hass, "switch", "turn_on")
+    await _cycle(hass, entry, export=1000)
+    assert len(switch_on) == 1
+    hass.states.async_set(POOL, "on")
+    await _run(hass, entry, freezer, 61, export=400)  # its hour, with surplus
+    assert _value(hass, "objectives_met") == 100
+
+    # 15:14: a boost takes the pump (Manage off) and keeps it running past the deadline.
+    freezer.move_to("2026-12-15 15:14:19+01:00")
+    entry.runtime_data.set_managed(_sid(POOL), False)
+    await _run(hass, entry, freezer, 1, export=400)
+    objective = _sensor(hass, "objectives_met").attributes["loads"]["Pool"]["objective"]
+    assert objective == {
+        "type": "hours", "value": 100.0, "counted": True, "excluded": "unmanaged", "blocked": False, "final": False,
+    }
+    freezer.move_to("2026-12-15 17:00:30+01:00")
+    await _cycle(hass, entry, export=100)
+    objective = _sensor(hass, "objectives_met").attributes["loads"]["Pool"]["objective"]
+    assert objective == {
+        "type": "hours", "value": 100.0, "counted": True, "excluded": "unmanaged", "blocked": False, "final": True,
+    }
+    assert _value(hass, "objectives_met") == 100 and _sensor(hass, "day_score").state != "unknown"
+
+    # 17:14: the boost ends and gives the pump back. The day keeps its result.
+    freezer.move_to("2026-12-15 17:14:20+01:00")
+    hass.states.async_set(POOL, "off")
+    await _cycle(hass, entry, export=0)
+    freezer.move_to("2026-12-15 17:14:39+01:00")
+    entry.runtime_data.set_managed(_sid(POOL), True)
+    await _cycle(hass, entry, export=0)
+    assert _value(hass, "objectives_met") == 100
+    assert _sensor(hass, "objectives_met").attributes["loads"]["Pool"]["objective"]["counted"] is True
+    assert _state_of(hass, "load_reason") != "switched_off"
+
+
 async def test_a_manual_load_is_not_measured(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
     _morning(freezer)
-    entry = await _setup(hass, shadow=False, pool="on", loads=[_load("Pool", POOL, 530, 1, **{CONF_MIN_HOURS: 2})])
+    hass.states.async_set(SUN, "off")
+    entry = await _setup(
+        hass, shadow=False, pool="on", loads=[_load("Pool", POOL, 530, 1, **{CONF_MIN_HOURS: 2})],
+        **{CONF_SOLAR_ENTITY: SUN},
+    )
     entry.runtime_data.memory[_sid(POOL)].commanded = False  # SolarSplit left it off: somebody switched it on
+    hass.states.async_set(SUN, "on")  # manual since before the first sun
     await _run(hass, entry, freezer, 30, export=1000)
     assert hass.states.get(_entity(hass, f"{_sid(POOL)}_load_state")).state == "manual"
     assert _value(hass, "solar_used_today") == 0 and _value(hass, "avoidable_spill_today") == 0
@@ -277,12 +335,12 @@ async def test_objectives_of_hours_urgency_and_requests(hass: HomeAssistant, fre
     assert loads["Living room"]["objective"]["value"] == 100.0
     assert _value(hass, "objectives_met") == pytest.approx((50 + 88.9 + 100) / 3, abs=0.3)
 
-    # A load that is not managed does not count.
+    # Taken out now, after it was managed with sun: it still counts, with its hours.
     entry.runtime_data.set_managed(_sid(POOL), False)
     await _run(hass, entry, freezer, 1)
     loads = _sensor(hass, "objectives_met").attributes["loads"]
-    assert loads["Pool"]["objective"]["excluded"] == "unmanaged"
-    assert _value(hass, "objectives_met") == pytest.approx((89.0 + 100) / 2, abs=0.3)
+    assert loads["Pool"]["objective"]["excluded"] == "unmanaged" and loads["Pool"]["objective"]["counted"] is True
+    assert _value(hass, "objectives_met") == pytest.approx((50 + 89.0 + 100) / 3, abs=0.5)
 
 
 async def test_the_day_survives_a_restart(
@@ -368,6 +426,7 @@ async def test_websocket_day_line(
     }
     assert (measured[285]["seconds"], measured[286]["seconds"]) == (300, 60)
     assert result["summary"]["solar_used"] == pytest.approx(0.8 * 10 / 60, abs=1e-3)
+    assert result["title"] == entry.title
     assert result["entities"] == {
         "solar_used_today": "sensor.solarsplit_solar_used_today",
         "avoidable_spill_today": "sensor.solarsplit_avoidable_spill_today",
@@ -375,7 +434,25 @@ async def test_websocket_day_line(
         "solar_use": "sensor.solarsplit_solar_use",
         "objectives_met": "sensor.solarsplit_objectives_met",
         "day_score": "sensor.solarsplit_day_score",
+        "budget": "sensor.solarsplit_available_budget",
+        "assigned_power": "sensor.solarsplit_assigned_power",
+        "mode": "sensor.solarsplit_mode",
+        "last_decision": "sensor.solarsplit_last_decision",
+        "active": "switch.solarsplit_surplus_management",
     }
+    assert result["managed_loads"] == [{
+        "id": _sid("switch.water_heater"), "name": "Water heater",
+        "entities": {
+            "load_state": "sensor.water_heater_state", "load_reason": "sensor.water_heater_reason",
+            "on_today": "sensor.water_heater_time_on_today", "managed": "switch.water_heater_manage",
+            "priority": "number.water_heater_priority",
+        },
+    }]
+    # Without an entry ID: the first loaded entry. And the entries, for the editor of the card.
+    await client.send_json_auto_id({"type": "solarsplit/day"})
+    assert (await client.receive_json())["result"]["entry_id"] == ENTRY_ID
+    await client.send_json_auto_id({"type": "solarsplit/entries"})
+    assert (await client.receive_json())["result"] == [{"entry_id": ENTRY_ID, "title": entry.title}]
 
     # The next day after a restart, with a gap: yesterday's line is still there, as it was.
     assert await hass.config_entries.async_reload(entry.entry_id)

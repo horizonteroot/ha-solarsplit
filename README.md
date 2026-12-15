@@ -163,7 +163,7 @@ The **SolarSplit** device:
 | Assigned power (sensor, W) | Power of the managed loads that are on, in whole watts. A load that is off adds nothing, whatever its meter reads at rest, and a change of less than 5 W is not published (going back to 0 W always is). |
 | Reserved surplus (sensor, W) | Surplus the loads ahead of the water heater count on in the current hour, from their plans. Attributes `hours`, `loads`, `reference_load`, `reference_urgent` and `hours_if_not_urgent`. See [Reserved surplus](#reserved-surplus). |
 | Mode (sensor) | `normal`, `zero_injection`, `paused` or `no_solar` (no solar production). |
-| Last decision (sensor) | `none`, `turn_on` or `turn_off`; attributes `load`, `reason`, `budget`, `shadow` (true if it was only simulated) and `maintenance`. |
+| Last decision (sensor) | `none`, `turn_on` or `turn_off`; attributes `load`, `reason`, `budget`, `shadow` (true if it was only simulated) and `maintenance`. The state goes back to `none` in the next cycle; `last_action`, `last_load`, `last_reason`, `last_time` and `last_shadow` keep the last switch-on or switch-off. |
 | Maintenance in progress (binary sensor) | On during a [maintenance window](#maintenance-window); attributes `source`, `until`, `devices` and `blocking` (no load is switched meanwhile). |
 | Grid source (diagnostic sensor) | Where the grid reading comes from: `primary` (the main sensors), `backup` (the backup grid sensor) or `none` (grid unknown); attribute `backup_switches_today`. |
 | Solar used today (sensor, kWh) | Solar energy the managed loads took today; attributes `production` and `loads` (per load: `solar_kwh` and its `objective`). See [Metrics](#metrics). |

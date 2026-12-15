@@ -543,8 +543,56 @@ def test_the_objectives_met_is_the_mean_of_the_loads_that_count() -> None:
     run(m, 45, *loads)
     run(m, 15, hours(1.0), request(True, held=True), urgency(True), start=NOON + 45)
     assert m.objectives_met == pytest.approx((0.5 + 1.0 + 0.75) / 3)
+    # Taken out after an hour of sun in SolarSplit's hands: the pump still counts, with its hours.
     run(m, 1, hours(1.0, excluded=EXCLUDED_UNMANAGED), request(True, held=True), urgency(True), start=NOON + 60)
-    assert m.objectives_met == pytest.approx((1.0 + 45 / 61) / 2, abs=1e-3)  # the pump no longer counts
+    assert m.objectives_met == pytest.approx((0.5 + 1.0 + 45 / 61) / 3, abs=1e-3)
+    assert m.objectives["pump"]["counted"] is True and m.objectives["pump"]["excluded"] == EXCLUDED_UNMANAGED
+
+
+def test_a_load_managed_at_some_time_with_sun_counts_when_its_deadline_finds_it_unmanaged() -> None:
+    """15 December: the pump made its hours with sun, and something else had it at the deadline."""
+    m = Metrics()
+    run(m, 60, hours(1.5), start=10 * 60)
+    run(m, 60, hours(2.0), start=14 * 60)  # its 2 h are done, managed
+    run(m, 1, hours(2.4, excluded=EXCLUDED_UNMANAGED), start=19 * 60)  # a boost has taken it
+    assert m.objectives["pump"] == {
+        "type": "hours", "value": 1.0, "counted": True, "excluded": EXCLUDED_UNMANAGED, "blocked": False,
+        "final": False,
+    }
+    run(m, 1, hours(2.6, excluded=EXCLUDED_UNMANAGED), start=20 * 60)  # 20:00: the deadline, still not managed
+    assert m.objectives["pump"]["final"] is True and m.objectives["pump"]["counted"] is True
+    assert m.objectives_met == 1.0
+    run(m, 1, hours(2.8), start=20 * 60 + 30)  # managed again: the result stays
+    assert m.objectives["pump"]["counted"] is True and m.objectives_met == 1.0
+    # It survives a restart.
+    again = Metrics()
+    again.restore(json.loads(json.dumps(m.as_dict())))
+    run(again, 1, hours(2.8, excluded=EXCLUDED_UNMANAGED), start=21 * 60)
+    assert again.objectives_met == 1.0
+
+
+def test_a_load_that_was_never_managed_with_sun_is_left_out() -> None:
+    m = Metrics()
+    run(m, 30, hours(0.0), start=5 * 60, solar=False)  # managed at night only
+    run(m, 60, hours(0.5, excluded=EXCLUDED_UNMANAGED), start=10 * 60)
+    assert m.objectives["pump"]["counted"] is False and m.objectives_met is None
+    run(m, 1, hours(0.5, excluded=EXCLUDED_UNMANAGED), start=20 * 60)  # the deadline
+    assert m.objectives["pump"] == {
+        "type": "hours", "value": 0.25, "counted": False, "excluded": EXCLUDED_UNMANAGED, "blocked": False,
+        "final": True,
+    }
+    assert m.objectives_met is None
+
+
+def test_a_final_result_saved_by_0_10_keeps_whether_it_counted() -> None:
+    m = Metrics()
+    saved = {"key": "day-1", "value": 1.0, "excluded": EXCLUDED_UNMANAGED, "blocked": False}
+    m.restore({"day": {"date": "2026-12-14", "sun": True}, "final": {"pump": dict(saved)}})
+    run(m, 1, hours(2.0), start=21 * 60)
+    assert m.objectives["pump"]["counted"] is False
+    m.restore({"day": {"date": "2026-12-14", "sun": True}, "final": {"pump": {**saved, "excluded": None}}})
+    run(m, 1, hours(2.0), start=21 * 60)
+    assert m.objectives["pump"]["counted"] is True
 
 
 def test_solar_use_and_day_score() -> None:

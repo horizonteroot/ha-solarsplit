@@ -8,8 +8,9 @@ from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import label_registry as lr
 
-from .const import LABEL_NAME, LEGACY_LABEL_ID
+from .const import DOMAIN, LABEL_NAME, LEGACY_LABEL_ID
 from .coordinator import SolarSplitCoordinator
+from .frontend import async_register_frontend, async_unregister_frontend
 from .settings import (
     DEFAULTS,
     LOAD_DEFAULTS,
@@ -37,6 +38,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: SolarSplitConfigEntry) -
     _async_label_entities(hass, entry)
     entry.async_on_unload(entry.add_update_listener(_async_reload))
     async_register_websocket(hass)
+    # The card comes with the integration: served and registered by itself.
+    await async_register_frontend(hass)
 
     @callback
     def _save_on_stop(_: Event) -> None:
@@ -62,8 +65,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: SolarSplitConfigEntry) 
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: SolarSplitConfigEntry) -> None:
-    """Delete the saved memory with the entry."""
+    """Delete the saved memory with the entry, and the card's resource with the last entry."""
     await SolarSplitCoordinator(hass, entry).async_remove_memory()
+    if not hass.config_entries.async_entries(DOMAIN):
+        await async_unregister_frontend(hass)
 
 
 async def _async_reload(hass: HomeAssistant, entry: SolarSplitConfigEntry) -> None:

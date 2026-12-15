@@ -307,15 +307,26 @@ class DecisionSensor(SolarSplitEntity, SensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Load, reason, budget and whether it was only simulated."""
+        """Load, reason, budget and whether it was only simulated; and the last switch decided, with its time.
+
+        The state goes back to `none` in the next cycle; `last_action`, `last_load`,
+        `last_reason`, `last_time` and `last_shadow` keep the last switch-on or
+        switch-off (none before the first one).
+        """
         data: CycleResult = self.coordinator.data
         names = {load.id: load.name for load in self.coordinator.loads}
+        last = self.coordinator.last_switch or {}
         return {
             "load": names.get(data.decision.load_id),
             "reason": data.decision.reason.value,
             "budget": None if data.decision.budget is None else round(data.decision.budget),
             "shadow": data.shadow,
             "maintenance": None if data.maintenance is None else data.maintenance.source,
+            "last_action": last.get("action"),
+            "last_load": names.get(last.get("load")),
+            "last_reason": last.get("reason"),
+            "last_time": _iso(last.get("time")),
+            "last_shadow": last.get("shadow"),
         }
 
 

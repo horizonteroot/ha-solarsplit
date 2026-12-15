@@ -39,7 +39,8 @@ OBJECTIVE_URGENCY = "urgency"  # time with sun out of urgency
 OBJECTIVE_REQUEST = "request"  # an on-demand load: time requested and kept on
 OBJECTIVE_TYPES = [OBJECTIVE_HOURS, OBJECTIVE_URGENCY, OBJECTIVE_REQUEST]
 
-# Why a load's objective does not count now: always a deliberate choice of the user.
+# Why a load is not SolarSplit's now: always a deliberate choice of the user. Its objective is left
+# out only if that was so all the time with sun today (`LoadDay.counted`).
 EXCLUDED_UNMANAGED = "unmanaged"  # its Manage switch is off
 EXCLUDED_MANUAL = "manual"
 EXCLUDED_OUT_OF_SEASON = "out_of_season"
@@ -248,6 +249,7 @@ class LoadDay:
     urgent_s: float = 0.0  # ...of them, s it was urgent
     requested_s: float = 0.0  # request: s with sun it was requested
     held_s: float = 0.0  # ...of them, s it was on
+    counted: bool = False  # its objective counted (the load was SolarSplit's) in a cycle with sun today
 
 
 @dataclass
@@ -287,8 +289,9 @@ class Metrics:
         self.day = Day()
         self.names: dict[str, str] = {}
         # Latest objective of each load: {type, value (0..1), counted, excluded, blocked, final}.
+        # `excluded` is why the load is not SolarSplit's now; it still counts if it was earlier today.
         self.objectives: dict[str, dict[str, Any]] = {}
-        # Hours objectives whose deadline has passed: {load: {key, value, excluded}}.
+        # Hours objectives whose deadline has passed: {load: {key, value, excluded, blocked, counted}}.
         self.final: dict[str, dict[str, Any]] = {}
         self.history: list[dict[str, Any]] = []  # summaries of the last days, oldest first
         self.lines: dict[str, dict[int, dict[str, Any]]] = {}  # {date: {slot: _EMPTY_SLOT and "l"}}
@@ -348,6 +351,11 @@ class Metrics:
                 continue
             totals = self.day.loads.setdefault(load.id, LoadDay())
             excluded, blocked, final, value = objective.excluded, objective.blocked, False, None
+            if excluded is None and sample.solar:
+                totals.counted = True
+            # A load that was SolarSplit's at some time with sun today counts with what it
+            # has done, whatever it is now: only one that never was is left out.
+            counted = excluded is None or totals.counted
             if objective.kind == OBJECTIVE_HOURS:
                 kept = self.final.get(load.id)
                 if kept is not None and kept["key"] != objective.key:
@@ -356,6 +364,8 @@ class Metrics:
                 if kept is not None:
                     value, excluded, final = kept["value"], kept["excluded"], True
                     blocked = bool(kept.get("blocked"))
+                    # Saved before 0.11.0: it counted when it was not excluded at the deadline.
+                    counted = bool(kept.get("counted", excluded is None))
                 elif not objective.minimum or objective.minimum <= 0:
                     continue  # no minimum today (or not readable): no objective
                 else:
@@ -363,6 +373,7 @@ class Metrics:
                     if value is not None and objective.deadline is not None and sample.time >= objective.deadline:
                         self.final[load.id] = {
                             "key": objective.key, "value": value, "excluded": excluded, "blocked": blocked,
+                            "counted": counted,
                         }
                         final = True
             elif objective.kind == OBJECTIVE_URGENCY:
@@ -379,7 +390,7 @@ class Metrics:
                     value = min(totals.held_s / totals.requested_s, 1.0)
             current[load.id] = {
                 "type": objective.kind, "value": None if value is None else round(value, 4),
-                "counted": excluded is None and value is not None, "excluded": excluded, "blocked": blocked,
+                "counted": counted and value is not None, "excluded": excluded, "blocked": blocked,
                 "final": final,
             }
         self.objectives = current

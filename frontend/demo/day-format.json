@@ -1,0 +1,57 @@
+{
+  "day": [
+    "date",
+    "entities",
+    "entry_id",
+    "loads",
+    "managed_loads",
+    "slot_minutes",
+    "slots",
+    "slots_per_day",
+    "start",
+    "summary",
+    "title"
+  ],
+  "entities": [
+    "active",
+    "assigned_power",
+    "avoidable_spill_today",
+    "budget",
+    "day_score",
+    "grid_with_sun_today",
+    "last_decision",
+    "mode",
+    "objectives_met",
+    "savings_today",
+    "solar_use",
+    "solar_used_today"
+  ],
+  "load": [
+    "entities",
+    "id",
+    "name"
+  ],
+  "load_entities": [
+    "load_reason",
+    "load_state",
+    "managed",
+    "objective_deadline",
+    "objective_pending",
+    "on_today",
+    "priority",
+    "request"
+  ],
+  "slot": [
+    "avoidable",
+    "avoidable_spill",
+    "export",
+    "import",
+    "loads",
+    "production",
+    "seconds"
+  ],
+  "entry": [
+    "entry_id",
+    "title"
+  ]
+}
