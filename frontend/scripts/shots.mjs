@@ -15,17 +15,23 @@ const OUT = outArg
   ? resolve(outArg.slice(6))
   : fileURLToPath(new URL("../../images/card/", import.meta.url));
 
-// The card is in English in them, with example data and generic loads.
+// The card is in English in them (texts, numbers and hours), with example
+// data and generic loads. The first ones are the pictures of the README; the
+// others are only written when they are asked for by name.
 const SHOTS = [
   { name: "card-rings", query: "preset=rings" },
   { name: "card-cockpit", query: "preset=cockpit" },
-  { name: "card-rings-light", query: "preset=rings&theme=auto&mode=light" },
+  { name: "card-river", query: "preset=river" },
+  { name: "card-river-light", query: "preset=river&theme=auto&mode=light" },
   { name: "card-cockpit-mobile", query: "preset=cockpit&width=360&pad=12", width: 384 },
-  { name: "card-rings-mobile", query: "preset=rings&width=360&pad=12", width: 384 },
-  { name: "card-night", query: "preset=rings&case=night" },
-  { name: "card-blocked", query: "preset=cockpit&case=blocked" },
-  { name: "card-evening-es", query: "preset=cockpit&case=evening&lang=es" },
   { name: "editor", query: "view=editor&width=520", tag: "solarsplit-card-editor", open: "hero" },
+  { name: "card-rings-mobile", query: "preset=rings&width=360&pad=12", width: 384, extra: true },
+  { name: "card-river-mobile", query: "preset=river&width=360&pad=12", width: 384, extra: true },
+  { name: "card-night", query: "preset=river&case=night", extra: true },
+  { name: "card-blocked", query: "preset=cockpit&case=blocked", extra: true },
+  { name: "card-evening", query: "preset=river&case=evening", extra: true },
+  { name: "card-evening-es", query: "preset=cockpit&case=evening&lang=es", extra: true },
+  { name: "card-tooltip", query: "preset=river", probe: 0.42, extra: true },
 ];
 
 const RECT = (tag) => `(function () {
@@ -48,6 +54,14 @@ async function shoot(tab, shot) {
       `document.querySelector("${tag}").shadowRoot.querySelector('[data-section="${shot.open}"] .expand').click()`,
     );
   }
+  if (shot.probe) {
+    // The tooltip of the curve, as the pointer shows it.
+    await tab.evaluate(`(function () {
+      var plot = document.querySelector("${tag}").shadowRoot.querySelector("[data-plot]");
+      var box = plot.getBoundingClientRect();
+      plot.dispatchEvent(new PointerEvent("pointermove", { clientX: box.left + box.width * ${shot.probe}, clientY: box.top + 10, bubbles: true }));
+    })()`);
+  }
   await sleep(400);
   const clip = await tab.evaluate(RECT(tag));
   const { data } = await tab.send("Page.captureScreenshot", { format: "png", clip: { ...clip, scale: 1 } });
@@ -60,7 +74,7 @@ mkdirSync(OUT, { recursive: true });
 const chrome = await start(PORT);
 console.log(`Browser: ${chrome.browser}`);
 try {
-  for (const shot of SHOTS.filter((item) => !wanted.length || wanted.includes(item.name))) {
+  for (const shot of SHOTS.filter((item) => (wanted.length ? wanted.includes(item.name) : !item.extra))) {
     const tab = await chrome.openTab();
     try {
       await shoot(tab, shot);

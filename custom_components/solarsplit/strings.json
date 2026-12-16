@@ -522,7 +522,15 @@
   "entity": {
     "sensor": {
       "budget": {
-        "name": "Available budget"
+        "name": "Available budget",
+        "state_attributes": {
+          "grid_import": {
+            "name": "Grid import"
+          },
+          "grid_export": {
+            "name": "Grid export"
+          }
+        }
       },
       "assigned_power": {
         "name": "Assigned power"

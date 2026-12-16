@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.11.0 (2026-12-16)
+
+SolarSplit gets its own Lovelace card: how well the surplus is being used, in the sections and styles you pick, all from a visual editor. The integration serves it and registers it by itself. Only showing is added: no decision changes.
+
+### Added
+
+- **Lovelace card `custom:solarsplit-card`** ([docs/card.md](docs/card.md)). The integration serves it at `/solarsplit/solarsplit-card.js` and adds it to the dashboard resources by itself (the resource goes away with the last entry): it is in the card picker as **SolarSplit**, with nothing to install. `type: custom:solarsplit-card` is the whole config of the default card.
+- **Seven sections, each in several styles**, drawn in the order you choose:
+  - header: `full`, `minimal`;
+  - hero: `rings` (solar use, objectives met and no grid around the chosen figure), `gauge`, `curve` (the chosen figure, the grid power now and the curve of the day's surplus) and `number`;
+  - surplus now: `bar`, `flow` (the surplus → a chip per load with its W → what is left);
+  - loads: `bars`, `priorities`, `rings` (a small ring per load with an objective);
+  - figures: `tiles`, `row`, `inline` (savings, avoidable spill, grid with sun, budget, solar used, production);
+  - timeline: `strip` (what each stretch of the day went to) and `curve`;
+  - footer: `sentence` (what SolarSplit is doing and why) and `last_decision`.
+- **The curve of the day's surplus**, from 06:00 to 20:00 (widened to the hours with production): filled with what every load took, the avoidable spill hatched in amber, the grid in purple under the axis and a line at *now*.
+- **Three presets**: `rings` (the default), `cockpit` and `river`; and `custom`, with your own list of sections.
+- **Visual editor**: presets and styles with a miniature, sections reordered by dragging or with the arrow keys, hidden and added back with their options, the figure of the hero, the loads and the figures to show, theme (dark glass or the Home Assistant theme), today or the 7-day mean, language and animations. It writes the shortest YAML: a preset is one line.
+- **Tooltips** on the curve and the strip, with the pointer, by touch and with the keyboard (arrow keys), announced to screen readers: time, production, grid and the W of every load.
+- **Taps**: a load opens the more-info dialog of its state sensor, the hero the one of its figure (the day score by default), a figure its own sensor.
+- **Motion**, none of it with `animations: false` or when the browser asks for reduced motion: the sections come in, the rings and the gauge are drawn, the curve is revealed from left to right the first time, values change smoothly, and a load that has just changed is marked for a moment.
+- English and Spanish, numbers and hours in the format of the language and the user profile. Works from Chromium 80 on (old wall tablets), with no fonts or files from elsewhere.
+
+### Changed
+
+- **`solarsplit/day` says where everything is.** The command takes an optional `entry_id` and also returns `title`, `entities` (the entity ID of every entity of the loop, by key) and `managed_loads` (each load with its entity IDs by key), so a card finds all it reads from the entry alone, whatever the entities are called or the language they were named in. What it already returned is unchanged. New `solarsplit/entries` command: the loaded entries.
+- ***Last decision* keeps the last switch** in the attributes `last_action`, `last_load`, `last_reason`, `last_time` and `last_shadow`, saved across restarts. Its state still goes back to `none` a cycle later.
+- ***Available budget* says what the grid reads**: attributes `grid_import` and `grid_export`, the smoothed grid reading the budget comes from, in W (none while it is missing or frozen).
+
+### Fixed
+
+- **Objectives met: a load that was handed over still counts.** A load that did its hours and then stopped being SolarSplit's (its **Manage** switch off, or manual) before its deadline was left out of *Objectives met*, as if it had no objective. A load now counts, with what it has done, if it was managed at some moment with solar production today; only one that never was is left out. An objective closed at its deadline keeps whether it counted.
+- A regression test now covers a real handover in which the load was switched off 19 s before its **Manage** switch came back: it is not taken for an external switch-off, and the load is not blocked.
+
+### When updating
+
+- Nothing to configure. No setting, entity or entity ID changes; two sensors gain attributes.
+- **The card is ready to use**: after restarting Home Assistant, reload the browser (or the app) once so the dashboard loads the new resource, then add the **SolarSplit** card.
+- If you installed the preview of the card: it is the same card and your YAML stays valid. The styles that were shown as *Coming soon* are drawn now, the `river` preset no longer falls back to `rings`, and the `cockpit` preset shows its timeline strip. Reload the browser to get the new bundle.
+- *Objectives met* and *Day score* can change today for a load that was handed over after doing part of its objective: it counts now. Days already in the history keep their values.
+
 ## 0.10.1 (2026-12-15)
 
 The metrics of 0.10.0 scored a day with a load blocked from morning to evening at about 99 %. A block is SolarSplit's own protection, so what it costs now counts against it. Also fixed: the loop's memory was not being written while Home Assistant ran.

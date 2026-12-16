@@ -166,6 +166,8 @@ const CASES = {
     last: ["turn_off", "Living room A/C", "no_budget", 48],
   },
 };
+// A long summer day, seen after dusk: the sun was up before 06:00 and after 20:00.
+CASES.summer = Object.assign({}, CASES.evening, { time: "21:50", sun: [5.6, 16], budget: -380 });
 
 function local(time, minutesAgo) {
   const [hours, minutes] = time.split(":").map(Number);
@@ -176,6 +178,7 @@ function local(time, minutesAgo) {
 
 /** The line of the day: a bell of production, the loads over it and the grid at the ends. */
 function line(scene) {
+  const [rise, span] = scene.sun || [7, 12.5];
   const [hours, minutes] = scene.time.split(":").map(Number);
   const last = Math.floor((hours * 60 + minutes) / 5);
   const slots = [];
@@ -185,21 +188,27 @@ function line(scene) {
       continue;
     }
     const hour = index / 12;
-    const sun = Math.max(0, Math.sin(((hour - 7) / 12.5) * Math.PI));
-    const production = hour > 7 && hour < 19.5 ? Math.round(3600 * sun * sun) : 0;
+    const sun = Math.max(0, Math.sin(((hour - rise) / span) * Math.PI));
+    // A few clouds around noon, the same every time.
+    const cloud = hour > 11.7 && hour < 13 ? 1 - 0.24 * Math.abs(Math.sin((hour - 11.7) * 4.9)) : 1;
+    const production = hour > rise && hour < rise + span ? Math.round(3600 * sun * sun * cloud) : 0;
     const loads = {};
     if (production > 1500 && hour < 15.5) loads.load_heater = 1030;
-    if (production > 900 && hour > 10.5) loads.load_pump = 530;
+    if (production > 900 && hour > 10.5 && hour < 16.75) loads.load_pump = 530;
+    if (production > 2000 && hour > 14.2 && hour < 15.4) loads.load_ac = 900;
+    // The pool pump finishes its hours from the grid in the evening.
+    if (hour > 18.75 && hour < 19.5) loads.load_pump = 530;
     const used = Object.values(loads).reduce((sum, value) => sum + value, 0);
     const net = production - 420 - used;
+    const avoidable = net > 700 && hour > 9 && hour < 10.5;
     slots.push({
       seconds: 300,
       production,
       export: Math.max(net, 0),
       import: Math.max(-net, 0),
       loads,
-      avoidable: net > 700 && hour > 9 && hour < 10.5,
-      avoidable_spill: net > 700 && hour > 9 && hour < 10.5 ? Math.min(net, 530) : 0,
+      avoidable,
+      avoidable_spill: avoidable ? Math.min(net, 530) : 0,
     });
   }
   return slots;
@@ -209,7 +218,8 @@ function line(scene) {
  * Build the mock. Options: `scene` (a key of CASES), `savings` (false: no
  * price sensor, so no savings entity), `shadow`, `paused`, `unknown` (every
  * sensor unknown, as right after a restart), `fail` (an answer the card cannot
- * draw), `noEntry` (the websocket command fails), `language`, `server`, `dark`.
+ * draw), `noEntry` (the websocket command fails), `empty` (a day without a
+ * line), `language`, `server`, `timeFormat` (`12` or `24`), `dark`.
  */
 export function createHass(options) {
   const scene = CASES[options.scene] || CASES.day;
@@ -257,7 +267,11 @@ export function createHass(options) {
   const paused = options.paused === true;
   const [use, objectives, score] = scene.percents;
   set(IDS.mode, paused ? "paused" : scene.mode);
-  set(IDS.budget, value(scene.budget));
+  const gridNow = scene.budget === null ? null : scene.budget - scene.assigned;
+  set(IDS.budget, value(scene.budget), {
+    grid_import: gridNow === null ? null : Math.max(-gridNow, 0),
+    grid_export: gridNow === null ? null : Math.max(gridNow, 0),
+  });
   set(IDS.assigned_power, value(scene.assigned));
   set(IDS.solar_used_today, scene.solar_used, { production: scene.production, loads: breakdown });
   set(IDS.avoidable_spill_today, scene.spill[0], { spill_total: scene.spill[1], spill_while_blocked: 0 });
@@ -295,8 +309,8 @@ export function createHass(options) {
     start: local("00:00").toISOString(),
     slot_minutes: 5,
     slots_per_day: 288,
-    loads: { load_heater: "Water heater", load_pump: "Pool pump" },
-    slots: line(scene),
+    loads: { load_heater: "Water heater", load_pump: "Pool pump", load_ac: "Living room A/C" },
+    slots: options.empty ? [] : line(scene),
     summary: { date: now.toISOString().slice(0, 10), solar_used: scene.solar_used },
     entities,
     managed_loads: options.fail ? "not a list" : managed,
@@ -306,7 +320,7 @@ export function createHass(options) {
   const hass = {
     states,
     language: options.language || "en",
-    locale: { language: options.language || "en" },
+    locale: { language: options.language || "en", time_format: options.timeFormat || "language" },
     config: { language: options.server || options.language || "en", currency: "EUR" },
     themes: { darkMode: options.dark !== false },
     callWS(message) {

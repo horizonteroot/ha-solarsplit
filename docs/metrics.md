@@ -204,7 +204,7 @@ stopped is closed at the next start.
 
 ## The line of the day: `solarsplit/day`
 
-For a dashboard card. The day is kept in 5-minute slots, for today and the last day
+For the [card](card.md) that comes with the integration, or any other. The day is kept in 5-minute slots, for today and the last day
 before it, and served by a websocket command instead of a sensor attribute.
 
 Request:

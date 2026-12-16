@@ -35,6 +35,8 @@ export interface LoadModel {
   managed: boolean;
   /** It draws power that SolarSplit put there. */
   running: boolean;
+  /** Its colour, the same in every section: `c0` to `c3`, by priority. */
+  tone: string;
 }
 
 export interface Percentage {
@@ -69,6 +71,8 @@ export interface Model {
   assigned: number | null;
   /** Budget left after what the loads already take; null: unknown. */
   free: number | null;
+  /** W taken from the grid now; negative: exported. Null: unknown. */
+  grid: number | null;
   metrics: Record<MetricKey, Percentage>;
   solarUsed: Energy;
   avoidableSpill: Energy;
@@ -158,9 +162,11 @@ export function buildModel(hass: HomeAssistant, day: DayData, period: Period): M
       entity: load.entities.load_state,
       managed: shown !== null && OWN_STATES.has(shown),
       running: (shown === "on" || shown === "waiting") && power !== null && power > 0,
+      tone: "c3",
     };
   });
   loads.sort((a, b) => (a.priority === null ? 999 : a.priority) - (b.priority === null ? 999 : b.priority));
+  loads.forEach((load, index) => (load.tone = `c${Math.min(index, 3)}`));
 
   const decision = hass.states[ids.last_decision];
   const attributes = decision ? decision.attributes : {};
@@ -176,6 +182,9 @@ export function buildModel(hass: HomeAssistant, day: DayData, period: Period): M
   const budget = numeric(hass, ids.budget);
   const assigned = numeric(hass, ids.assigned_power);
   const mode = state("mode");
+  const reading = state("budget");
+  const gridImport = reading ? finite(reading.attributes.grid_import) : null;
+  const gridExport = reading ? finite(reading.attributes.grid_export) : null;
   return {
     period,
     mode: mode ? mode.state : null,
@@ -183,6 +192,7 @@ export function buildModel(hass: HomeAssistant, day: DayData, period: Period): M
     budget,
     assigned,
     free: budget === null ? null : Math.max(budget - (assigned || 0), 0),
+    grid: gridImport === null && gridExport === null ? null : (gridImport || 0) - (gridExport || 0),
     metrics: {
       day_score: percentage("day_score"),
       solar_use: percentage("solar_use"),

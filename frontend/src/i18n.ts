@@ -25,6 +25,19 @@ const EN = {
   vs_average_one: "{arrow} 1 pt vs 7-day mean",
   same_as_average: "Same as the 7-day mean",
   today_value: "Today {value}",
+  grid_from_now: "{power} from the grid now",
+  grid_to_now: "{power} to the grid now",
+  timeline_title: "Surplus today",
+  now: "Now",
+  legend_avoidable: "Avoidable spill",
+  legend_exported: "Exported",
+  legend_grid: "Grid",
+  tip_production: "Production",
+  tip_from_grid: "From the grid",
+  tip_to_grid: "To the grid",
+  tip_none: "No data",
+  chart_label: "Surplus of the day, every 15 minutes. Use the left and right arrow keys to read each time.",
+  flow_sun: "Surplus",
   split_title: "Surplus now",
   split_free: "Free",
   split_none: "No surplus to share now",
@@ -94,7 +107,6 @@ const EN = {
   ed_expand: "Options of {name}",
   ed_collapse: "Close the options of {name}",
   ed_style: "Style",
-  ed_soon: "Coming soon",
   ed_metric: "Figure in the centre",
   ed_loads: "Loads",
   ed_loads_all: "All with something to show",
@@ -122,7 +134,6 @@ const EN = {
   warn_unknown_style: "Unknown style: {where}",
   warn_unknown_value: "Unknown value: {where}",
   warn_curve_twice: "The curve is already the hero: the timeline uses the strip",
-  warn_coming_soon: "Not available yet: {where}",
   section_header: "Header",
   section_hero: "Hero",
   section_split_now: "Surplus now",
@@ -229,6 +240,19 @@ const ES: Record<Key, string> = {
   vs_average_one: "{arrow} 1 punto frente a la media de 7 días",
   same_as_average: "Igual que la media de 7 días",
   today_value: "Hoy {value}",
+  grid_from_now: "{power} de la red ahora",
+  grid_to_now: "{power} a la red ahora",
+  timeline_title: "Excedente de hoy",
+  now: "Ahora",
+  legend_avoidable: "Vertido evitable",
+  legend_exported: "Vertido",
+  legend_grid: "Red",
+  tip_production: "Producción",
+  tip_from_grid: "De la red",
+  tip_to_grid: "A la red",
+  tip_none: "Sin datos",
+  chart_label: "Excedente del día, cada 15 minutos. Usa las flechas izquierda y derecha para leer cada hora.",
+  flow_sun: "Excedente",
   split_title: "Excedente ahora",
   split_free: "Libre",
   split_none: "Ahora no hay excedente que repartir",
@@ -298,7 +322,6 @@ const ES: Record<Key, string> = {
   ed_expand: "Opciones de {name}",
   ed_collapse: "Cerrar las opciones de {name}",
   ed_style: "Estilo",
-  ed_soon: "Próximamente",
   ed_metric: "Cifra central",
   ed_loads: "Cargas",
   ed_loads_all: "Todas las que tengan algo que mostrar",
@@ -326,7 +349,6 @@ const ES: Record<Key, string> = {
   warn_unknown_style: "Estilo desconocido: {where}",
   warn_unknown_value: "Valor desconocido: {where}",
   warn_curve_twice: "La curva ya es el hero: la línea de tiempo usa la franja",
-  warn_coming_soon: "Todavía no disponible: {where}",
   section_header: "Cabecera",
   section_hero: "Hero",
   section_split_now: "Excedente ahora",
@@ -487,6 +509,39 @@ export function watts(language: string, value: number | null | undefined): strin
 export function percent(language: string, value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return "—";
   return `${num(language, Math.round(value))} %`;
+}
+
+/**
+ * Whether hours are written with AM and PM: what the user profile says, or
+ * else what the language does.
+ */
+export function hour12(hass: HomeAssistant | undefined, language: string): boolean {
+  const format = hass && hass.locale ? hass.locale.time_format : undefined;
+  if (format === "12") return true;
+  if (format === "24") return false;
+  try {
+    const locale = format === "system" ? undefined : language;
+    const options = new Intl.DateTimeFormat(locale, { hour: "numeric" }).resolvedOptions();
+    if (typeof options.hour12 === "boolean") return options.hour12;
+  } catch (error) {
+    // An unknown locale: the language decides below.
+  }
+  return !isSpanish(language);
+}
+
+/** Minutes after midnight as `1:30 PM` or `13:30`. */
+export function clock(twelve: boolean, minutes: number): string {
+  const hour = Math.floor(minutes / 60) % 24;
+  const minute = String(Math.floor(minutes % 60)).padStart(2, "0");
+  if (!twelve) return `${String(hour).padStart(2, "0")}:${minute}`;
+  return `${hour % 12 || 12}:${minute} ${hour < 12 ? "AM" : "PM"}`;
+}
+
+/** An hour of an axis: `6 AM` or `06`. */
+export function hourTick(twelve: boolean, hour: number): string {
+  const value = hour % 24;
+  if (!twelve) return String(value).padStart(2, "0");
+  return `${value % 12 || 12} ${value < 12 ? "AM" : "PM"}`;
 }
 
 /** How long ago a time (ms) was. */

@@ -98,6 +98,17 @@ class PowerSensor(SolarSplitEntity, SensorEntity):
         data: CycleResult = self.coordinator.data
         return data.decision.budget if self._attr_translation_key == "budget" else data.assigned_w
 
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Budget: the smoothed grid reading it comes from, in W (none while it is missing or frozen)."""
+        if self._attr_translation_key != "budget":
+            return None
+        data: CycleResult = self.coordinator.data
+        return {
+            "grid_import": None if data.import_w is None else round(data.import_w),
+            "grid_export": None if data.export_w is None else round(data.export_w),
+        }
+
 
 class ReservedSurplusSensor(SolarSplitEntity, SensorEntity):
     """Surplus the loads ahead of the water heater count on, now and per hour of the plans.

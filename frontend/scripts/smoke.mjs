@@ -135,12 +135,12 @@ try {
   });
 
   await page("preset=cockpit", async ({ read }) => {
-    // The timeline of the preset is left out until its styles exist.
     same("cockpit: sections in order", await read(SECTIONS), [
       "header full",
       "hero hero-gauge",
       "figures figures-tiles",
       "loads loads-priorities",
+      "timeline timeline-strip",
       "footer footer-last",
     ]);
     same("cockpit: no errors", await read(ERRORS), []);
@@ -311,6 +311,309 @@ try {
     same("shadow: sentence ends with it", await read(`/Shadow mode: nothing is switched for real\\.$/.test(window.demo.text("[data-sentence]"))`), true);
   });
 
+
+  // ----------------------------------------------------------------
+  // The river preset and the line of the day
+  // ----------------------------------------------------------------
+  const TIP = `window.demo.text("[data-tip]")`;
+  /** Move the real mouse over a chart, at a share of its width. */
+  const hover = async (tab, read, share) => {
+    const box = await read(`(function () {
+      var box = window.demo.one("[data-plot]").getBoundingClientRect();
+      return { x: box.left, y: box.top, width: box.width, height: box.height };
+    })()`);
+    await tab.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + box.width * share, y: box.y + box.height / 2 });
+  };
+  const key = async (tab, name, code) => {
+    await tab.send("Input.dispatchKeyEvent", { type: "keyDown", key: name, code: name, windowsVirtualKeyCode: code });
+    await tab.send("Input.dispatchKeyEvent", { type: "keyUp", key: name, code: name, windowsVirtualKeyCode: code });
+  };
+
+  await page("preset=river", async ({ tab, read, settle }) => {
+    same("river: sections in order", await read(SECTIONS), [
+      "header full",
+      "hero hero-curve",
+      "loads loads-rings",
+      "split split-flow",
+      "figures figures-inline",
+      "footer footer-sentence",
+    ]);
+    same("river: no errors", await read(ERRORS), []);
+    same("river: big figure", await read(`window.demo.texts(".hero-curve .big, .hero-curve .caption")`), ["90%", "Day score"]);
+    same("river: the grid now", await read(`window.demo.text('[data-value="grid_now"]')`), "280 W to the grid now");
+    // The curve: one area per load, the avoidable spill hatched, the export, the grid and the line.
+    same("river: areas", await read(`window.demo.all(".plot.curve .area").map(function (n) { return n.getAttribute("class").replace("area ", ""); })`), ["c0", "c1", "spill", "avoid", "gridc"]);
+    same("river: hatched", await read(`window.demo.all('.plot.curve path[fill="url(#ss-hatch-hero)"]').length`), 1);
+    same("river: the hatch exists", await read(`window.demo.all(".plot.curve pattern#ss-hatch-hero").length`), 1);
+    same("river: the line of the surplus", await read(`window.demo.all(".plot.curve .surplus").length`), 1);
+    check("river: the paths are numbers", await read(`window.demo.all(".plot.curve path").every(function (n) { return n.getAttribute("d").length > 8 && n.getAttribute("d").indexOf("NaN") < 0; })`));
+    same("river: now, at 13:40 of 06:00 to 20:00", await read(`window.demo.one("[data-now]").style.left`), "54.76%");
+    same("river: now is named", await read(`window.demo.text("[data-now]")`), "Now");
+    same("river: hours", await read(`window.demo.texts(".hours span")`), ["6 AM", "9 AM", "12 PM", "3 PM", "6 PM"]);
+    same("river: legend", await read(`window.demo.all("[data-key]").map(function (n) { return n.getAttribute("data-key"); })`), ["Water heater", "Pool pump", "Avoidable spill", "Exported", "Grid"]);
+    // A ring per load with an objective, its figure under it.
+    same("river: rings", await read(`window.demo.all("[data-ring]").map(function (n) { return n.getAttribute("data-ring") + " " + n.textContent.trim(); })`), ["Water heater 100", "Pool pump 65"]);
+    same("river: figures of the rings", await read(`window.demo.texts(".lring .goal")`), ["No urgency 100 %", "2.6 / 4 h"]);
+    same("river: a ring is an arc", await read(`window.demo.all(".lring .ring").map(function (n) { return n.getAttribute("class").replace("ring ", "") + " " + n.getAttribute("stroke-dasharray"); })`), ["ok 163.4 163.4", "blue 106.2 163.4"]);
+    // Sun, a chip per load, what is left.
+    same("river: flow", await read(`window.demo.texts(".flow .node")`), ["Surplus 1,840 W", "Water heater 1,030 W", "Pool pump 530 W", "Free 280 W"]);
+    same("river: arrows", await read(`window.demo.all(".flow .arrow").length`), 2);
+    same("river: figures without a box", await read(`window.demo.texts(".figinline .cell")`), ["1.18EUR Savings", "0.41kWh Avoidable spill", "0.12kWh Grid with sun"]);
+    same("river: no box", await read(`getComputedStyle(window.demo.one(".figinline .cell")).backgroundColor`), "rgba(0, 0, 0, 0)");
+    // The hero opens the day score, a load its state sensor.
+    await read(`window.demo.one(".hero-curve .figure-block").click()`);
+    await read(`window.demo.all(".lring")[1].click()`);
+    await read(`window.demo.all(".flow .chip")[0].dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))`);
+    same("river: more-info", await read("window.demo.opened"), [
+      "sensor.solarsplit_day_score",
+      "sensor.pool_pump_state",
+      "sensor.water_heater_state",
+    ]);
+
+    // The tooltip, with the mouse: time, production, grid and every load.
+    same("river: no tooltip at first", await read(`window.demo.one("[data-tip]").classList.contains("shown")`), false);
+    same("river: the tooltip is announced", await read(`window.demo.one("[data-tip]").getAttribute("role") + " " + window.demo.one("[data-tip]").getAttribute("aria-live")`), "status polite");
+    await hover(tab, read, 0.42);
+    await settle();
+    same("river: tooltip", await read(TIP), "11:45 AM Production 2,723 W To the grid 743 W Water heater 1,030 W Pool pump 530 W");
+    same("river: tooltip shown", await read(`window.demo.one("[data-tip]").classList.contains("shown")`), true);
+    same("river: the time read is marked", await read(`window.demo.all(".cursor").length`), 1);
+    await hover(tab, read, 0.27);
+    await settle();
+    same("river: tooltip of the avoidable spill", await read(TIP), "9:45 AM Production 1,537 W To the grid 431 W Water heater 687 W Avoidable spill 177 W");
+    await hover(tab, read, 0.03);
+    await settle();
+    same("river: tooltip of the grid", await read(TIP), "6:15 AM Production 0 W From the grid 420 W");
+    await hover(tab, read, 0.9);
+    await settle();
+    same("river: tooltip of what is to come", await read(TIP), "6:30 PM No data");
+    await tab.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 5, y: 5 });
+    await settle();
+    same("river: tooltip gone with the mouse", await read(`window.demo.one("[data-tip]").classList.contains("shown")`), false);
+
+    // And with the keyboard: the chart takes the focus and the arrows move the time.
+    same("river: the chart is reachable", await read(`window.demo.one("[data-plot]").getAttribute("tabindex") + " " + window.demo.one("[data-plot]").getAttribute("role")`), "0 group");
+    check("river: the chart has a name", (await read(`window.demo.one("[data-plot]").getAttribute("aria-label")`)).indexOf("arrow keys") > 0);
+    await read(`window.demo.one("[data-plot]").focus()`);
+    await settle();
+    same("river: focus reads now", await read(TIP + ".slice(0, 7)"), "1:30 PM");
+    await key(tab, "ArrowLeft", 37);
+    await settle();
+    same("river: left", await read(TIP + ".slice(0, 7)"), "1:15 PM");
+    await key(tab, "Home", 36);
+    await settle();
+    same("river: home", await read(TIP + ".slice(0, 7)"), "6:00 AM");
+    await key(tab, "End", 35);
+    await key(tab, "ArrowRight", 39);
+    await settle();
+    same("river: end", await read(TIP + ".slice(0, 7)"), "7:45 PM");
+    await key(tab, "Escape", 27);
+    await settle();
+    same("river: escape", await read(`window.demo.one("[data-tip]").classList.contains("shown")`), false);
+    same("river: still no errors", await read(ERRORS), []);
+  });
+  await page("preset=river&time=24", async ({ tab, read, settle }) => {
+    same("24 h: hours", await read(`window.demo.texts(".hours span")`), ["06", "09", "12", "15", "18"]);
+    await hover(tab, read, 0.42);
+    await settle();
+    same("24 h: tooltip", await read(TIP + ".slice(0, 5)"), "11:45");
+  });
+  await page("preset=river&lang=es", async ({ tab, read, settle }) => {
+    same("es: the grid now", await read(`window.demo.text('[data-value="grid_now"]')`), "280 W a la red ahora");
+    same("es: hours", await read(`window.demo.texts(".hours span")`), ["06", "09", "12", "15", "18"]);
+    same("es: legend", await read(`window.demo.all("[data-key]").map(function (n) { return n.getAttribute("data-key"); })`), ["Water heater", "Pool pump", "Vertido evitable", "Vertido", "Red"]);
+    await hover(tab, read, 0.42);
+    await settle();
+    same("es: tooltip", await read(TIP), "11:45 Producción 2723 W A la red 743 W Water heater 1030 W Pool pump 530 W");
+  });
+  await page("preset=river&lang=es&time=12", async ({ read }) => {
+    same("the profile decides the hours", await read(`window.demo.texts(".hours span")[0]`), "6 AM");
+  });
+  await page("preset=river&case=night", async ({ read }) => {
+    same("night river: no figure", await read(`window.demo.texts(".hero-curve .big, .hero-curve .caption")`), ["—", "No data yet"]);
+    same("night river: the grid now", await read(`window.demo.text('[data-value="grid_now"]')`), "420 W from the grid now");
+    same("night river: no surplus drawn", await read(`window.demo.all(".plot.curve .surplus").length`), 0);
+    same("night river: legend", await read(`window.demo.all("[data-key]").map(function (n) { return n.getAttribute("data-key"); })`), ["Grid"]);
+    same("night river: rings without a value", await read(`window.demo.all("[data-ring]").map(function (n) { return n.textContent.trim(); })`), ["—", "0"]);
+    same("night river: no arc", await read(`window.demo.all(".lring .ring").length`), 0);
+    same("night river: nothing flows", await read(`window.demo.texts(".flow .node, .split-flow .empty")`), ["Surplus 0 W", "No surplus to share now"]);
+    same("night river: no errors", await read(ERRORS), []);
+  });
+  await page("preset=river&case=evening", async ({ read }) => {
+    same("evening river: three loads took sun", await read(`window.demo.all(".plot.curve .area").map(function (n) { return n.getAttribute("class").replace("area ", ""); })`), ["c0", "c1", "c2", "spill", "avoid", "gridc"]);
+    same("evening river: rings", await read(`window.demo.all("[data-ring]").map(function (n) { return n.getAttribute("data-ring") + " " + n.textContent.trim(); })`), ["Water heater 100", "Pool pump 100", "Living room A/C 100"]);
+    same("evening river: flow", await read(`window.demo.texts(".flow .node")`), ["Surplus 90 W", "Free 90 W"]);
+  });
+  await page("preset=river&case=blocked", async ({ read }) => {
+    same("blocked river: the ring says so", await read(`window.demo.all(".lring .ring")[1].getAttribute("class")`), "ring bad");
+    same("blocked river: its figure", await read(`window.demo.texts(".lring .goal")[1]`), "0.4 / 4 hblocked");
+  });
+  // A summer day: the hours are widened to the ones with production.
+  await page("preset=river&case=summer", async ({ read }) => {
+    same("summer: hours", await read(`window.demo.texts(".hours span")`), ["6 AM", "9 AM", "12 PM", "3 PM", "6 PM", "9 PM"]);
+    same("summer: now, at 21:50 of 05:00 to 22:00", await read(`window.demo.one("[data-now]").style.left`), "99.02%");
+    same("summer: its name on the left of the line", await read(`window.demo.one("[data-now]").classList.contains("flip")`), true);
+  });
+  await page("preset=river&unknown=1", async ({ read }) => {
+    same("unknown river: sections", await read(SECTIONS), ["header full", "hero hero-curve", "split split-flow", "figures figures-inline", "footer footer-sentence"]);
+    same("unknown river: no grid figure", await read(`window.demo.all(".gridnow").length`), 0);
+    same("unknown river: flow", await read(`window.demo.texts(".flow .node")`), ["Surplus —"]);
+    same("unknown river: no errors", await read(ERRORS), []);
+  });
+  // A day without a line: the hero keeps its figure, the timeline is not drawn.
+  await page("preset=river&empty=1", async ({ read }) => {
+    same("no line: the figure stays", await read(`window.demo.text(".hero-curve .big")`), "90%");
+    same("no line: no chart", await read(`window.demo.all("[data-plot]").length`), 0);
+  });
+  await page("preset=cockpit&empty=1", async ({ read }) => {
+    same("no line: no timeline", await read(SECTIONS), ["header full", "hero hero-gauge", "figures figures-tiles", "loads loads-priorities", "footer footer-last"]);
+  });
+
+  // The strip of the cockpit.
+  await page("preset=cockpit", async ({ tab, read, settle }) => {
+    same("strip: title", await read(`window.demo.text(".timeline .cap")`), "Surplus today");
+    same("strip: stretches", await read(`window.demo.all("[data-run]").map(function (n) { return n.getAttribute("data-run") + " " + n.getAttribute("class"); })`), [
+      "grid gridc",
+      "avoidable hatch",
+      "Water heater c0",
+      "avoidable hatch",
+      "Water heater c0",
+      "Water heater c0",
+      "Pool pump c1",
+    ]);
+    same("strip: what shares a stretch shares its height", await read(`window.demo.all("[data-run]").slice(-2).map(function (n) { return n.style.top + " " + n.style.height; })`), ["0% 50%", "50% 50%"]);
+    same("strip: it ends at now", await read(`(function () { var n = window.demo.all("[data-run]").slice(-1)[0]; return (parseFloat(n.style.left) + parseFloat(n.style.width)).toFixed(2); })()`), "54.76");
+    same("strip: now", await read(`window.demo.one("[data-now]").style.left`), "54.76%");
+    same("strip: hours", await read(`window.demo.texts(".hours span")`), ["6 AM", "9 AM", "12 PM", "3 PM", "6 PM"]);
+    same("strip: legend", await read(`window.demo.all("[data-key]").map(function (n) { return n.getAttribute("data-key"); })`), ["Water heater", "Pool pump", "Avoidable spill", "Grid"]);
+    check("strip: hatched", (await read(`getComputedStyle(window.demo.one('[data-run="avoidable"]')).backgroundImage`)).indexOf("repeating-linear-gradient") === 0);
+    await hover(tab, read, 0.42);
+    await settle();
+    same("strip: tooltip", await read(TIP), "11:45 AM Production 2,723 W To the grid 743 W Water heater 1,030 W Pool pump 530 W");
+    same("cockpit: still no errors", await read(ERRORS), []);
+  });
+
+  // The other styles, in sections of one's own.
+  await page(
+    `sections=${enc([
+      { type: "hero", style: "number", metric: "solar_use" },
+      { type: "timeline", style: "curve" },
+    ])}`,
+    async ({ read }) => {
+      same("number: sections", await read(SECTIONS), ["hero hero-number", "timeline timeline-curve"]);
+      same("number: the figure and its name", await read(`window.demo.texts(".hero-number .big, .hero-number .caption")`), ["94%", "Solar use"]);
+      same("number: compared with the mean", await read(`window.demo.text(".hero-number .compare")`), "▲ 2 pts vs 7-day mean");
+      same("small curve", await read(`window.demo.all(".timeline-curve .plot.curve.small .surplus").length`), 1);
+      check("small curve: smaller than the hero", (await read(`window.demo.one(".plot.curve.small").getBoundingClientRect().height`)) < 110);
+      same("small curve: its own hatch", await read(`window.demo.all("pattern#ss-hatch-timeline").length`), 1);
+    },
+  );
+  await page(`case=night&sections=${enc([{ type: "hero", style: "number" }])}`, async ({ read }) => {
+    same("night number", await read(`window.demo.texts(".hero-number .big, .hero-number .caption")`), ["—", "No data yet"]);
+    same("night number: no comparison", await read(`window.demo.all(".compare").length`), 0);
+  });
+  await page(`period=7d&sections=${enc([{ type: "hero", style: "number" }])}`, async ({ read }) => {
+    same("7 days number", await read(`window.demo.texts(".hero-number .big, .hero-number .caption, .hero-number .compare")`), ["89%", "Day score · 7-day mean", "Today 90 %"]);
+  });
+  // The example of docs/card.md: a custom card with the seven sections.
+  await page(
+    `view=all&title=Solar&theme=auto&sections=${enc([
+      { type: "header", style: "minimal" },
+      { type: "hero", style: "number", metric: "solar_use" },
+      { type: "timeline", style: "curve" },
+      { type: "split_now", style: "flow" },
+      { type: "loads", style: "rings", loads: ["Pool pump", "Water heater"] },
+      { type: "figures", style: "tiles", figures: ["savings", "solar_used", "production", "avoidable_spill"] },
+      { type: "footer", style: "last_decision" },
+    ])}`,
+    async ({ read }) => {
+      same("example: the seven sections", await read(SECTIONS), [
+        "header minimal",
+        "hero hero-number",
+        "timeline timeline-curve",
+        "split split-flow",
+        "loads loads-rings",
+        "figures figures-tiles",
+        "footer footer-last",
+      ]);
+      same("example: the loads asked for, by priority", await read(`window.demo.all("[data-ring]").map(function (n) { return n.getAttribute("data-ring"); })`), ["Water heater", "Pool pump"]);
+      same("example: tiles", await read(`window.demo.texts(".tile .k")`), ["Savings", "Solar used", "Production", "Avoidable spill"]);
+      same("example: nothing ignored", await read(`window.demo.all("[data-warning]", "editor").length`), 0);
+      same("example: no errors", await read(ERRORS), []);
+    },
+  );
+  // The curve is drawn once: with the curve as hero, the timeline uses the strip.
+  await page(
+    `view=all&sections=${enc([
+      { type: "hero", style: "curve" },
+      { type: "timeline", style: "curve" },
+    ])}`,
+    async ({ read, settle }) => {
+      same("curve twice: the strip", await read(SECTIONS), ["hero hero-curve", "timeline timeline-strip"]);
+      same("curve twice: one curve", await read(`window.demo.all(".plot.curve").length`), 1);
+      same("curve twice: told in the editor", await read(`window.demo.all("[data-warning]", "editor").map(function (n) { return n.getAttribute("data-warning"); })`), ["curve_twice"]);
+      await read(`window.demo.one('[data-section="timeline"] .expand', "editor").click()`);
+      await settle();
+      same("curve twice: not offered", await read(`window.demo.all(".styles .choice", "editor").map(function (n) { return n.getAttribute("data-choice"); })`), ["timeline.strip"]);
+    },
+  );
+
+  // ----------------------------------------------------------------
+  // Motion
+  // ----------------------------------------------------------------
+  await page("preset=river", async ({ read }) => {
+    same("motion: the sections come in", await read(`getComputedStyle(window.demo.one(".sections > *")).animationName`), "ss-in");
+    same("motion: the curve is drawn from the left", await read(`getComputedStyle(window.demo.one(".plot.curve svg")).animationName`), "ss-reveal");
+    same("motion: the rings are drawn", await read(`getComputedStyle(window.demo.one(".lring .ring")).animationName`), "ss-draw");
+    check("motion: a ring follows its value", (await read(`getComputedStyle(window.demo.one(".lring .ring")).transitionProperty`)).indexOf("stroke-dasharray") >= 0);
+  });
+  await page("preset=cockpit", async ({ read }) => {
+    same("motion: the gauge is drawn", await read(`getComputedStyle(window.demo.one(".gauge-value")).animationName`), "ss-draw");
+  });
+  await page("", async ({ read }) => {
+    same("motion: the bar is shared by power", await read(`window.demo.all(".bar i").map(function (n) { return n.style.flexGrow; })`), ["1030", "530", "280"]);
+    check("motion: the bar follows its values", (await read(`getComputedStyle(window.demo.one(".bar i")).transitionProperty`)).indexOf("flex-grow") >= 0);
+    check("motion: a bar follows its value", (await read(`getComputedStyle(window.demo.one(".track i")).transitionProperty`)).indexOf("width") >= 0);
+    // Nothing is marked at first: only the load that changes afterwards.
+    same("pulse: none at first", await read(`window.demo.all(".pulse").length`), 0);
+    await read(`window.demo.update({ "sensor.pool_pump_state": { state: "off" } })`);
+    await read(SETTLE);
+    same("pulse: the load that has just changed", await read(`window.demo.all(".load.pulse [data-load]").map(function (n) { return n.getAttribute("data-load"); })`), ["Pool pump"]);
+    same("pulse: animated", await read(`getComputedStyle(window.demo.one(".pulse")).animationName`), "ss-flash");
+    await read(`window.demo.update({ "sensor.pool_pump_state": { state: "on" } })`);
+    await read(SETTLE);
+    same("pulse: in the split too", await read(`window.demo.texts(".key.pulse")`), ["Pool pump 530 W"]);
+    await new Promise((resolve) => setTimeout(resolve, 3600));
+    same("pulse: for a moment", await read(`window.demo.all(".pulse").length`), 0);
+  });
+  await page("preset=river&animations=0", async ({ read }) => {
+    same("no motion: sections", await read(`getComputedStyle(window.demo.one(".sections > *")).animationName`), "none");
+    same("no motion: curve", await read(`getComputedStyle(window.demo.one(".plot.curve svg")).animationName`), "none");
+    same("no motion: rings", await read(`getComputedStyle(window.demo.one(".lring .ring")).animationName + " " + getComputedStyle(window.demo.one(".lring .ring")).transitionDuration`), "none 0s");
+    same("no motion: arrows", await read(`getComputedStyle(window.demo.one(".arrow svg")).animationName`), "none");
+    same("no motion: everything is there", await read(`getComputedStyle(window.demo.one(".sections > *")).opacity`), "1");
+    await read(`window.demo.update({ "sensor.pool_pump_state": { state: "off" } })`);
+    await read(SETTLE);
+    same("no motion: no pulse either", await read(`getComputedStyle(window.demo.one(".pulse")).animationName`), "none");
+  });
+
+  await page("preset=river&width=360&pad=8", async ({ tab, read, settle }) => {
+    check("narrow river: nothing overflows", await read(`window.demo.card.scrollWidth <= window.demo.card.clientWidth`));
+    check("narrow river: the chips fit", await read(`window.demo.all(".flow .node").every(function (n) { return n.getBoundingClientRect().right <= window.demo.one("ha-card").getBoundingClientRect().right; })`));
+    same("narrow river: the grid under the figure", await read(`getComputedStyle(window.demo.one(".hero-curve .top")).gridTemplateColumns.split(" ").length`), 1);
+    await hover(tab, read, 0.95);
+    await settle();
+    check("narrow river: the tooltip stays inside", await read(`(function () { var tip = window.demo.one("[data-tip]").getBoundingClientRect(); var card = window.demo.one("ha-card").getBoundingClientRect(); return tip.left >= card.left && tip.right <= card.right; })()`));
+    await hover(tab, read, 0.04);
+    await settle();
+    check("narrow river: on the other side too", await read(`(function () { var tip = window.demo.one("[data-tip]").getBoundingClientRect(); var card = window.demo.one("ha-card").getBoundingClientRect(); return tip.left >= card.left && tip.right <= card.right; })()`));
+  });
+  await page("preset=cockpit&width=360&pad=8", async ({ tab, read, settle }) => {
+    await hover(tab, read, 0.5);
+    await settle();
+    check("narrow strip: the tooltip stays inside", await read(`(function () { var tip = window.demo.one("[data-tip]").getBoundingClientRect(); var card = window.demo.one("ha-card").getBoundingClientRect(); return tip.left >= card.left && tip.right <= card.right; })()`));
+  });
+
   // ----------------------------------------------------------------
   // Narrow screens
   // ----------------------------------------------------------------
@@ -355,9 +658,6 @@ try {
       same("unknown keys: which", await read(`window.demo.texts("[data-warning]", "editor")[0]`), "Unknown option: colour");
     },
   );
-  await page("preset=river", async ({ read }) => {
-    same("a preset not available yet: the default one", await read(`window.demo.all(".hero-rings").length`), 1);
-  });
   await page("fail=1", async ({ read }) => {
     same("cannot draw: says so", await read(`window.demo.text(".message b")`), "SolarSplit could not draw this card");
     check("cannot draw: the cause", (await read(`window.demo.text(".message code")`)).length > 3);
@@ -392,13 +692,13 @@ try {
     same("editor: presets", await read(`window.demo.all(".presets .choice", "editor").map(function (n) { return n.getAttribute("data-choice") + (n.disabled ? " soon" : "") + (n.getAttribute("aria-pressed") === "true" ? " on" : ""); })`), [
       "preset.rings on",
       "preset.cockpit",
-      "preset.river soon",
+      "preset.river",
       "preset.custom",
     ]);
     same("editor: rows", await read(`window.demo.all(".row", "editor").map(function (n) { return n.getAttribute("data-section"); })`), ["header", "hero", "split_now", "loads", "figures", "footer"]);
     same("editor: summaries", await read(`window.demo.texts(".sum", "editor")`), ["Full", "Rings · Day score", "Bar", "Bars", "Row · 3 of 6", "Sentence"]);
-    same("editor: hidden", await read(`window.demo.texts(".add", "editor")`), ["+ Timeline Coming soon"]);
-    same("editor: what is not there yet cannot be added", await read(`window.demo.one(".add", "editor").disabled`), true);
+    same("editor: hidden", await read(`window.demo.texts(".add", "editor")`), ["+ Timeline"]);
+    same("editor: nothing is announced as coming soon", await read(`window.demo.all("button:disabled, .soon", "editor").length`), 0);
 
     // Every control is a real button, big enough and with a name. The folded
     // block is unfolded first: what it holds has no size while it is closed.
@@ -418,7 +718,7 @@ try {
     await settle();
     same("editor: cockpit is one line of YAML", await read(LAST), { type: "custom:solarsplit-card", preset: "cockpit" });
     same("editor: the preview follows", await read(SECTIONS + "[1]"), "hero hero-gauge");
-    same("editor: summaries of cockpit", await read(`window.demo.texts(".sum", "editor")`), ["Full", "Gauge · Day score", "Tiles · 4 of 6", "Priorities", "Strip · Coming soon", "Last decision"]);
+    same("editor: summaries of cockpit", await read(`window.demo.texts(".sum", "editor")`), ["Full", "Gauge · Day score", "Tiles · 4 of 6", "Priorities", "Strip", "Last decision"]);
     await read(click('[data-choice="preset.rings"]'));
     await settle();
     same("editor: rings is the default", await read(LAST), { type: "custom:solarsplit-card" });
@@ -430,8 +730,8 @@ try {
     same("editor: styles", await read(`window.demo.all(".styles .choice", "editor").map(function (n) { return n.getAttribute("data-choice") + (n.disabled ? " soon" : "") + (n.querySelector("svg.thumb rect, svg.thumb circle, svg.thumb path") ? " drawn" : ""); })`), [
       "hero.rings drawn",
       "hero.gauge drawn",
-      "hero.curve soon drawn",
-      "hero.number soon drawn",
+      "hero.curve drawn",
+      "hero.number drawn",
     ]);
     check("editor: the miniatures have a size", (await read(`window.demo.one(".styles svg.thumb rect, .styles svg.thumb circle", "editor").getBoundingClientRect().width`)) > 0);
     // Changing anything of a preset makes it custom, and keeps everything.
@@ -463,7 +763,7 @@ try {
     await read(click('[data-section="split_now"] .hide'));
     await settle();
     same("editor: hidden section left out", await read(types), ["header.full", "hero.gauge", "loads.bars", "figures.row", "footer.sentence"]);
-    same("editor: offered again", await read(`window.demo.texts(".add", "editor")`), ["+ Surplus now", "+ Timeline Coming soon"]);
+    same("editor: offered again", await read(`window.demo.texts(".add", "editor")`), ["+ Surplus now", "+ Timeline"]);
     same("editor: add button named", await read(`window.demo.one('[data-add="split_now"]', "editor").getAttribute("aria-label")`), "Add Surplus now");
     same("editor: the preview drops it", await read(`window.demo.all(".split").length`), 0);
     await read(click('[data-add="split_now"]'));

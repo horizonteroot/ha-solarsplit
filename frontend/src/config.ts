@@ -30,17 +30,6 @@ export const STYLES: Record<SectionType, string[]> = {
   footer: ["sentence", "last_decision"],
 };
 
-/** Styles this version can draw. The others are offered as "coming soon". */
-export const READY: Record<SectionType, string[]> = {
-  header: ["full", "minimal"],
-  hero: ["rings", "gauge"],
-  split_now: ["bar"],
-  loads: ["bars", "priorities"],
-  figures: ["tiles", "row"],
-  timeline: [],
-  footer: ["sentence", "last_decision"],
-};
-
 export const METRICS: Metric[] = ["day_score", "solar_use", "objectives_met"];
 export const FIGURES: FigureKey[] = [
   "savings",
@@ -97,24 +86,13 @@ export const PRESETS: Record<Exclude<Preset, "custom">, SectionConfig[]> = {
   ],
 };
 
-/** Whether every section of a preset can be drawn by this version. */
-export function presetReady(preset: Preset): boolean {
-  if (preset === "custom") return true;
-  // A preset is offered when at most its timeline is still missing: the
-  // card leaves that section out meanwhile.
-  return PRESETS[preset].every(
-    (section) => section.type === "timeline" || READY[section.type].includes(section.style),
-  );
-}
-
 export type WarningCode =
   | "unknown_key"
   | "unknown_section"
   | "duplicate_section"
   | "unknown_style"
   | "unknown_value"
-  | "curve_twice"
-  | "coming_soon";
+  | "curve_twice";
 
 export interface ConfigWarning {
   code: WarningCode;
@@ -212,16 +190,11 @@ export function resolve(config: CardConfig | Record<string, unknown> | undefined
       warnings.push({ code: "unknown_value", where: key });
     }
   }
-  let preset: Preset = PRESET_NAMES.includes(raw.preset as Preset)
+  const preset: Preset = PRESET_NAMES.includes(raw.preset as Preset)
     ? (raw.preset as Preset)
     : Array.isArray(raw.sections)
       ? "custom"
       : "rings";
-  // A preset this version cannot draw yet falls back to the default one.
-  if (!presetReady(preset)) {
-    warnings.push({ code: "coming_soon", where: `preset.${preset}` });
-    preset = "rings";
-  }
   let listed: SectionConfig[] = [];
   if (preset !== "custom") {
     listed = PRESETS[preset].map((section) => ({ ...section }));
@@ -257,9 +230,9 @@ export function resolve(config: CardConfig | Record<string, unknown> | undefined
   return { preset, sections, warnings };
 }
 
-/** Whether a section is drawn: shown, and in a style this version has. */
+/** Whether a section is drawn. */
 export function drawable(section: SectionConfig): boolean {
-  return !section.hidden && READY[section.type].includes(section.style);
+  return !section.hidden;
 }
 
 /** Figures of a section: the ones it lists, or the default ones of its style. */

@@ -522,7 +522,15 @@
   "entity": {
     "sensor": {
       "budget": {
-        "name": "Presupuesto disponible"
+        "name": "Presupuesto disponible",
+        "state_attributes": {
+          "grid_import": {
+            "name": "Importación de red"
+          },
+          "grid_export": {
+            "name": "Exportación a red"
+          }
+        }
       },
       "assigned_power": {
         "name": "Potencia asignada"

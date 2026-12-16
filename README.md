@@ -148,7 +148,7 @@ SolarSplit measures how well each day went, without changing any decision:
 - **Day score** (%): both together, 60/40 by default. Both are `unknown` until the day's first solar production, and a day without any is not kept in the 7-day averages.
 - **Savings today**, with a buy price sensor.
 
-Each one keeps its 7-day average, and the day is also kept as a 5-minute line (production, export, import, the power of every load) that a dashboard card can read with the `solarsplit/day` websocket command. The formulas, what counts as avoidable and why, the command and a real day worked out are in [docs/metrics.md](docs/metrics.md).
+Each one keeps its 7-day average, and the day is also kept as a 5-minute line (production, export, import, the power of every load) that the [Lovelace card](#lovelace-card) reads with the `solarsplit/day` websocket command. The formulas, what counts as avoidable and why, the command and a real day worked out are in [docs/metrics.md](docs/metrics.md).
 
 Planned: zero-injection mode (probing loads when the inverter limits export), hourly net balance mode and `force_on` / `force_off` / `recalculate` services.
 
@@ -159,7 +159,7 @@ The **SolarSplit** device:
 | Entity | Description |
 | --- | --- |
 | Surplus management (switch) | Master switch. Off: the loop leaves every load as it is. |
-| Available budget (sensor, W) | Budget of the last cycle. |
+| Available budget (sensor, W) | Budget of the last cycle. Attributes `grid_import` and `grid_export`: the smoothed grid reading it comes from, in W (none while it is missing or frozen). |
 | Assigned power (sensor, W) | Power of the managed loads that are on, in whole watts. A load that is off adds nothing, whatever its meter reads at rest, and a change of less than 5 W is not published (going back to 0 W always is). |
 | Reserved surplus (sensor, W) | Surplus the loads ahead of the water heater count on in the current hour, from their plans. Attributes `hours`, `loads`, `reference_load`, `reference_urgent` and `hours_if_not_urgent`. See [Reserved surplus](#reserved-surplus). |
 | Mode (sensor) | `normal`, `zero_injection`, `paused` or `no_solar` (no solar production). |
@@ -193,6 +193,32 @@ One device per load:
 Diagnostics (on the integration's menu) include the settings, every load and the last cycle.
 
 How the loop, the priorities, the plan and the reserved surplus work: [docs/design.md](docs/design.md). The contract with TankWise: [docs/coordination-protocol.md](docs/coordination-protocol.md). What the metrics measure: [docs/metrics.md](docs/metrics.md).
+
+## Lovelace card
+
+![SolarSplit card, river preset: the curve of the day's surplus filled with what every load took, a ring per load, the split now and three figures](images/card/card-river.png)
+
+`custom:solarsplit-card` shows how well the surplus is being used: the day score, what every load takes now, the objectives of the day and the day's surplus as a curve. It comes with the integration, which serves it and adds it to the dashboard resources by itself: pick **SolarSplit** in the card picker, or write
+
+```yaml
+type: custom:solarsplit-card
+```
+
+A card is a list of sections (header, hero, surplus now, loads, figures, timeline, footer), each in one of several styles. Three presets put them together, and everything is set from the visual editor: drag the sections to reorder them, hide them, and pick the style of each.
+
+| Rings (default) | Cockpit | River |
+| --- | --- | --- |
+| ![Rings preset: three rings around the day score, the split now as a bar, a row per load with its objective, three figures and a sentence](images/card/card-rings.png) | ![Cockpit preset: a gauge of the day score, four tiles, the loads by priority, the strip of the day and the last decision](images/card/card-cockpit.png) | ![River preset: the curve of the day's surplus, a ring per load, the split now as a flow and three figures](images/card/card-river.png) |
+
+| Home Assistant theme, light | Phone |
+| --- | --- |
+| ![River preset with the light theme of Home Assistant](images/card/card-river-light.png) | ![Cockpit preset on a phone 360 px wide, with the tiles in one column](images/card/card-cockpit-mobile.png) |
+
+- Dark glass look or the colours of the Home Assistant theme; English and Spanish; today or the 7-day mean.
+- The curve and the strip of the day have a tooltip (time, production, grid and every load), also with the keyboard. Tapping a load opens its state sensor; tapping the hero opens the day score.
+- Unknown is never drawn as 0, a section with nothing to show is left out, and the card works on old wall tablets (Chromium 80 or later).
+
+Every option, section, style and rule, the editor and a full YAML example are in [docs/card.md](docs/card.md).
 
 ## Installation
 

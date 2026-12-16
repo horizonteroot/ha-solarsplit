@@ -4,9 +4,11 @@ import { LitElement, html, nothing, type PropertyValues, type TemplateResult } f
 
 import { drawable, resolve, type Resolved } from "./config";
 import { fetchDay } from "./data";
-import { profileLanguage, resolveLanguage, t } from "./i18n";
-import { buildModel } from "./model";
-import { RENDERERS, type Context } from "./sections";
+import type { Context, Probe } from "./context";
+import { hour12, profileLanguage, resolveLanguage, t } from "./i18n";
+import { buildLine } from "./line";
+import { buildModel, type Model } from "./model";
+import { RENDERERS } from "./sections";
 import { NARROW, cardStyles } from "./styles";
 import type { CardConfig, DayData, HomeAssistant } from "./types";
 
@@ -15,6 +17,8 @@ const RETRY_MS = 30000;
 const REFRESH_MS = 5 * 60000;
 /** "12 min ago" moves on by itself. */
 const TICK_MS = 30000;
+/** How long a load that has just changed is marked. */
+const PULSE_MS = 3200;
 
 const CONTAINER_QUERIES =
   typeof CSS !== "undefined" &&
@@ -28,6 +32,7 @@ export class SolarSplitCard extends LitElement {
     _day: { state: true },
     _failed: { state: true },
     _tick: { state: true },
+    _probe: { state: true },
   };
 
   static styles = cardStyles;
@@ -40,8 +45,13 @@ export class SolarSplitCard extends LitElement {
   protected _day?: DayData;
   protected _failed = false;
   protected _tick = 0;
+  /** The time of a chart being read with the pointer or the keyboard. */
+  protected _probe: Probe | null = null;
 
   private _loading = false;
+  /** State of every load at the last drawing, and when each one changed. */
+  private _states?: Record<string, string>;
+  private _changed: Record<string, number> = {};
   private _loadedEntry?: string | null;
   private _retryAt = 0;
   private _sizer?: ResizeObserver;
@@ -160,6 +170,40 @@ export class SolarSplitCard extends LitElement {
       });
   }
 
+  private _setProbe = (probe: Probe | null): void => {
+    const current = this._probe;
+    if (probe === current) return;
+    if (probe && current && probe.key === current.key && probe.index === current.index) return;
+    this._probe = probe;
+  };
+
+  /**
+   * The loads whose state changed since the last drawing, marked for a
+   * moment. Nothing is marked at the first drawing.
+   */
+  private _pulsing(model: Model): Set<string> {
+    const now = Date.now();
+    const states: Record<string, string> = {};
+    for (const load of model.loads) states[load.id] = `${load.state}/${load.running}`;
+    const before = this._states;
+    this._states = states;
+    if (before) {
+      for (const id of Object.keys(states)) {
+        // A state that was unknown has not changed: it has arrived.
+        if (before[id] === undefined || before[id] === states[id]) continue;
+        if (before[id].indexOf("null/") === 0 || states[id].indexOf("null/") === 0) continue;
+        this._changed[id] = now;
+        window.setTimeout(() => this.requestUpdate(), PULSE_MS + 50);
+      }
+    }
+    const pulsing = new Set<string>();
+    for (const id of Object.keys(this._changed)) {
+      if (now - this._changed[id] < PULSE_MS) pulsing.add(id);
+      else delete this._changed[id];
+    }
+    return pulsing;
+  }
+
   private _open = (entityId?: string): void => {
     if (!entityId) return;
     this.dispatchEvent(
@@ -201,11 +245,25 @@ export class SolarSplitCard extends LitElement {
         </div>
       </ha-card>`;
     }
+    const model = buildModel(this.hass, this._day, config.period === "7d" ? "7d" : "today");
+    const now = Date.now();
+    const line = buildLine(
+      this._day,
+      now,
+      model.loads.map((load) => load.id),
+    );
+    // A day that was asked again may have fewer buckets than the one being read.
+    const probe = this._probe && line && this._probe.index < line.buckets.length ? this._probe : null;
     const ctx: Context = {
       lang,
-      model: buildModel(this.hass, this._day, config.period === "7d" ? "7d" : "today"),
+      model,
       title: config.title || t(lang, "title"),
-      now: Date.now(),
+      now,
+      line,
+      hour12: hour12(this.hass, lang),
+      probe,
+      setProbe: this._setProbe,
+      pulsing: this._pulsing(model),
       open: this._open,
     };
     const drawn = this._resolved.sections

@@ -2,52 +2,13 @@
 
 import { html, nothing, svg, type TemplateResult } from "lit";
 
+import { curve, legend, strip } from "./charts";
 import { figuresOf } from "./config";
+import { tap, type Context, type Drawn, type Renderer } from "./context";
 import { clamp } from "./data";
 import { ago, label, num, percent, t, watts, type TextKey } from "./i18n";
 import { pickLoads, type LoadModel, type MetricKey, type Model } from "./model";
 import type { FigureKey, Metric, SectionConfig } from "./types";
-
-export interface Context {
-  lang: string;
-  model: Model;
-  title: string;
-  /** Now, in ms. */
-  now: number;
-  /** Open the more-info dialog of an entity. */
-  open: (entityId?: string) => void;
-}
-
-type Drawn = TemplateResult | typeof nothing;
-type Renderer = (ctx: Context, section: SectionConfig) => Drawn;
-
-/** Enter and space press an element that stands in for a button. */
-function activate(event: KeyboardEvent): void {
-  if (event.key !== "Enter" && event.key !== " ") return;
-  event.preventDefault();
-  (event.currentTarget as HTMLElement).click();
-}
-
-/** A block that opens an entity when it has one; a plain block otherwise. */
-function tap(
-  ctx: Context,
-  entity: string | undefined,
-  classes: string,
-  name: string,
-  content: TemplateResult,
-): TemplateResult {
-  if (!entity) return html`<div class=${classes}>${content}</div>`;
-  return html`<div
-    class=${classes}
-    role="button"
-    tabindex="0"
-    aria-label=${name}
-    @click=${() => ctx.open(entity)}
-    @keydown=${activate}
-  >
-    ${content}
-  </div>`;
-}
 
 const ICONS = {
   // The sun over the split: the mark of SolarSplit.
@@ -59,6 +20,13 @@ const ICONS = {
   info: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
     <circle cx="12" cy="12" r="9"></circle>
     <path d="M12 11v5.5M12 7.6v.1"></path>
+  </svg>`,
+  sun: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+    <circle cx="12" cy="12" r="4.2" fill="currentColor" stroke="none"></circle>
+    <path d="M12 2.5v2.2M12 19.300v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.300l1.5 1.500M17.2 17.200l1.5 1.500M5.3 18.700l1.5-1.500M17.2 6.800l1.5-1.5"></path>
+  </svg>`,
+  arrow: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 12h15M13.5 6.500L19 12l-5.5 5.5"></path>
   </svg>`,
   clock: html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
     <circle cx="12" cy="12" r="9"></circle>
@@ -204,31 +172,33 @@ const heroRings: Renderer = (ctx, section) => {
   </div>`;
 };
 
+/** The chosen figure against the mean of 7 days (or today under the mean, when the mean is shown). */
+function comparison(ctx: Context, metric: MetricKey): Drawn {
+  const { model, lang } = ctx;
+  const { today, average } = model.metrics[metric];
+  if (model.period === "7d") {
+    if (today === null) return nothing;
+    return html`<div class="compare">${t(lang, "today_value", { value: percent(lang, today) })}</div>`;
+  }
+  if (today === null || average === null) return nothing;
+  const points = Math.round(today - average);
+  if (points === 0) return html`<div class="compare">${t(lang, "same_as_average")}</div>`;
+  return html`<div class="compare ${points > 0 ? "up" : "down"}">
+    ${t(lang, Math.abs(points) === 1 ? "vs_average_one" : "vs_average", {
+      arrow: points > 0 ? "▲" : "▼",
+      points: num(lang, Math.abs(points)),
+    })}
+  </div>`;
+}
+
 // A 270° arc, open at the bottom.
 const GAUGE_ARC = "M43.43 156.57 A80 80 0 1 1 156.57 156.57";
 
 const heroGauge: Renderer = (ctx, section) => {
   const { model, lang } = ctx;
   const metric = chosen(section);
-  const { value, today, average } = model.metrics[metric];
-  let compare: TemplateResult | typeof nothing = nothing;
-  if (model.period === "7d") {
-    // The gauge shows the mean: the line under it gives today's value.
-    if (today !== null) {
-      compare = html`<div class="compare">${t(lang, "today_value", { value: percent(lang, today) })}</div>`;
-    }
-  } else if (today !== null && average !== null) {
-    const points = Math.round(today - average);
-    compare =
-      points === 0
-        ? html`<div class="compare">${t(lang, "same_as_average")}</div>`
-        : html`<div class="compare ${points > 0 ? "up" : "down"}">
-            ${t(lang, Math.abs(points) === 1 ? "vs_average_one" : "vs_average", {
-              arrow: points > 0 ? "▲" : "▼",
-              points: num(lang, Math.abs(points)),
-            })}
-          </div>`;
-  }
+  const { value } = model.metrics[metric];
+  const compare = comparison(ctx, metric);
   const share = value === null ? 0 : clamp(value, 0, 100);
   return html`<div class="hero hero-gauge" data-metric=${metric}>
     ${tap(
@@ -283,35 +253,133 @@ const heroGauge: Renderer = (ctx, section) => {
   </div>`;
 };
 
+/** What the grid gives or takes now; nothing when it is not known. */
+function gridNow(ctx: Context): Drawn {
+  const { model, lang } = ctx;
+  if (model.grid === null) return nothing;
+  const exporting = model.grid < 0;
+  return tap(
+    ctx,
+    model.budgetEntity,
+    `gridnow ${exporting ? "" : "in"}`,
+    t(lang, exporting ? "grid_to_now" : "grid_from_now", { power: watts(lang, Math.abs(model.grid)) }),
+    html`<span data-value="grid_now"
+      >${t(lang, exporting ? "grid_to_now" : "grid_from_now", { power: watts(lang, Math.abs(model.grid)) })}</span
+    >`,
+  );
+}
+
+const heroCurve: Renderer = (ctx, section) => {
+  const { model, lang, line } = ctx;
+  const metric = chosen(section);
+  return html`<div class="hero hero-curve" data-metric=${metric}>
+    <div class="top">
+      ${tap(
+        ctx,
+        model.metrics[metric].entity,
+        "figure-block",
+        t(lang, METRIC_NAME[metric]),
+        html`${bigFigure(ctx, metric)}`,
+      )}
+      ${gridNow(ctx)}
+    </div>
+    ${line ? html`${curve(ctx, line, "hero", "")} ${legend(ctx, line, true)}` : nothing}
+  </div>`;
+};
+
+const heroNumber: Renderer = (ctx, section) => {
+  const { model, lang } = ctx;
+  const metric = chosen(section);
+  return html`<div class="hero hero-number" data-metric=${metric}>
+    ${tap(
+      ctx,
+      model.metrics[metric].entity,
+      "figure-block",
+      t(lang, METRIC_NAME[metric]),
+      html`${bigFigure(ctx, metric)}`,
+    )}
+    ${comparison(ctx, metric)}
+  </div>`;
+};
+
 // ----------------------------------------------------------------------
 // Surplus now
 // ----------------------------------------------------------------------
+
+/** Marks the load whose state has just changed. */
+function pulse(ctx: Context, load: LoadModel): string {
+  return ctx.pulsing.has(load.id) ? "pulse" : "";
+}
+
+const splitFlow: Renderer = (ctx) => {
+  const { model, lang } = ctx;
+  const running = model.loads.filter((load) => load.running);
+  const free = model.free || 0;
+  const total = running.reduce((sum, load) => sum + (load.power || 0), 0) + free;
+  const known = model.budget !== null || running.length > 0;
+  const arrow = html`<span class="arrow" aria-hidden="true">${ICONS.arrow}</span>`;
+  return html`<div class="split split-flow">
+    <div class="flow">
+      <div class="node source">
+        ${ICONS.sun}
+        <span class="ellipsis">${t(lang, "flow_sun")}</span>
+        <b data-value="split_total">${known ? watts(lang, total) : "—"}</b>
+      </div>
+      ${running.map(
+        (load, index) =>
+          html`<span class="hop"
+            >${index === 0 ? arrow : nothing}${tap(
+              ctx,
+              load.entity,
+              `node chip ${pulse(ctx, load)}`,
+              `${load.name} ${watts(lang, load.power)}`,
+              html`<span class="dot ${load.tone}"></span>
+                <span class="ellipsis">${load.name}</span>
+                <b>${watts(lang, load.power)}</b>`,
+            )}</span
+          >`,
+      )}
+      ${free > 0
+        ? html`<span class="hop"
+            >${arrow}${tap(
+              ctx,
+              model.budgetEntity,
+              "node chip left",
+              `${t(lang, "split_free")} ${watts(lang, free)}`,
+              html`<span class="dot cfree"></span>
+                <span class="ellipsis">${t(lang, "split_free")}</span>
+                <b>${watts(lang, free)}</b>`,
+            )}</span
+          >`
+        : nothing}
+    </div>
+    ${running.length || free > 0 ? nothing : html`<div class="empty">${t(lang, "split_none")}</div>`}
+  </div>`;
+};
 
 const splitBar: Renderer = (ctx) => {
   const { model, lang } = ctx;
   const running = model.loads.filter((load) => load.running);
   const free = model.free || 0;
-  const parts: Array<{ name: string; power: number; tone: string; entity?: string }> = running.map(
-    (load, index) => ({
+  const parts: Array<{ name: string; power: number; tone: string; entity?: string; pulse: string }> =
+    running.map((load) => ({
       name: load.name,
       power: load.power || 0,
-      tone: `c${Math.min(index, 3)}`,
+      tone: load.tone,
       entity: load.entity,
-    }),
-  );
-  if (free > 0) parts.push({ name: t(lang, "split_free"), power: free, tone: "cfree", entity: model.budgetEntity });
+      pulse: pulse(ctx, load),
+    }));
+  if (free > 0) {
+    parts.push({ name: t(lang, "split_free"), power: free, tone: "cfree", entity: model.budgetEntity, pulse: "" });
+  }
   const total = parts.reduce((sum, part) => sum + part.power, 0);
   return html`<div class="split split-bar">
     <div class="cap">
       <span>${t(lang, "split_title")}</span>
       <b data-value="split_total">${model.budget === null && !running.length ? "—" : watts(lang, total)}</b>
     </div>
-    <div
-      class="bar"
-      style="grid-template-columns:${parts.map((part) => `minmax(3px,${Math.max(part.power, 1)}fr)`).join(" ") ||
-      "1fr"}"
-    >
-      ${parts.map((part) => html`<i class=${part.tone}></i>`)}
+    <div class="bar">
+      ${parts.map((part) => html`<i class=${part.tone} style="flex-grow:${Math.max(Math.round(part.power), 1)}"></i>`)}
     </div>
     ${parts.length
       ? html`<div class="keys">
@@ -319,7 +387,7 @@ const splitBar: Renderer = (ctx) => {
             tap(
               ctx,
               part.entity,
-              "key",
+              `key ${part.pulse}`,
               `${part.name} ${watts(lang, part.power)}`,
               html`<span class="dot ${part.tone}"></span>
                 <span class="ellipsis">${part.name}</span>
@@ -392,7 +460,7 @@ const loadsBars: Renderer = (ctx, section) => {
       return tap(
         ctx,
         load.entity,
-        "load",
+        `load ${pulse(ctx, load)}`,
         load.name,
         html`<span class="prio" title=${t(ctx.lang, "priority", { priority: priority(load) })}
             >${priority(load)}</span
@@ -431,7 +499,7 @@ const loadsPriorities: Renderer = (ctx, section) => {
       return tap(
         ctx,
         load.entity,
-        "prow",
+        `prow ${pulse(ctx, load)}`,
         load.name,
         html`<span class="n">${priority(load)}</span>
           <span class="dot ${mark.tone}" title=${t(lang, mark.key)} data-dot=${mark.key}></span>
@@ -439,6 +507,49 @@ const loadsPriorities: Renderer = (ctx, section) => {
             ${load.name}<small class="ellipsis">${label(lang, "reason", load.reason)}</small>
           </div>
           <span class="w">${load.running ? watts(lang, load.power) : ""}</span>
+          ${goal(ctx, load)}`,
+      );
+    })}
+  </div>`;
+};
+
+const loadsRings: Renderer = (ctx, section) => {
+  // A ring is the progress of an objective: the loads without one are left out.
+  const loads = pickLoads(ctx.model, section.loads).filter((load) => load.objective !== null);
+  if (!loads.length) return nothing;
+  const { lang } = ctx;
+  const radius = 26;
+  const length = 2 * Math.PI * radius;
+  return html`<div class="loads loads-rings">
+    ${loads.map((load) => {
+      const objective = load.objective!;
+      const share = objective.value === null ? 0 : clamp(objective.value, 0, 100) / 100;
+      const tone = objective.blocked ? "bad" : share >= 0.9995 ? "ok" : "blue";
+      return tap(
+        ctx,
+        load.entity,
+        `lring ${pulse(ctx, load)}`,
+        load.name,
+        html`<div class="lring-dial">
+            <svg viewBox="0 0 64 64" aria-hidden="true">
+              <circle class="ring-track" cx="32" cy="32" r=${radius} stroke-width="6"></circle>
+              ${share > 0.004
+                ? svg`<circle
+                    class="ring ${tone}"
+                    cx="32"
+                    cy="32"
+                    r=${radius}
+                    stroke-width="6"
+                    stroke-dasharray="${(length * share).toFixed(1)} ${length.toFixed(1)}"
+                    transform="rotate(-90 32 32)"
+                  ></circle>`
+                : nothing}
+            </svg>
+            <span class="pct" data-ring=${load.name}
+              >${objective.value === null ? "—" : num(lang, Math.round(objective.value))}</span
+            >
+          </div>
+          <div class="name ellipsis" data-load=${load.name}>${load.name}</div>
           ${goal(ctx, load)}`,
       );
     })}
@@ -591,6 +702,45 @@ const figuresRow: Renderer = (ctx, section) => {
   </div>`;
 };
 
+const figuresInline: Renderer = (ctx, section) => {
+  // Three at the most, like the row, without a box.
+  const list = figures(ctx, section).slice(0, 3);
+  if (!list.length) return nothing;
+  return html`<div
+    class="figures figures-inline figinline"
+    style="grid-template-columns:repeat(${list.length},minmax(0,1fr))"
+  >
+    ${list.map((item) =>
+      tap(
+        ctx,
+        item.entity,
+        "cell",
+        item.name,
+        html`<div class="v ${item.tone}" data-figure=${item.key}>${item.value}<small>${item.unit}</small></div>
+          <div class="k ellipsis">${item.name}</div>`,
+      ),
+    )}
+  </div>`;
+};
+
+// ----------------------------------------------------------------------
+// Timeline
+// ----------------------------------------------------------------------
+
+function timeline(ctx: Context, style: string): Drawn {
+  const { line, lang } = ctx;
+  // Nothing measured in the hours of the day: nothing to draw.
+  if (!line) return nothing;
+  return html`<div class="timeline timeline-${style}">
+    <div class="cap"><span>${t(lang, "timeline_title")}</span></div>
+    ${style === "curve" ? curve(ctx, line, "timeline", "small") : strip(ctx, line, "timeline")}
+    ${legend(ctx, line, style === "curve")}
+  </div>`;
+}
+
+const timelineStrip: Renderer = (ctx) => timeline(ctx, "strip");
+const timelineCurve: Renderer = (ctx) => timeline(ctx, "curve");
+
 // ----------------------------------------------------------------------
 // Footer
 // ----------------------------------------------------------------------
@@ -705,13 +855,13 @@ const footerLastDecision: Renderer = (ctx) => {
 
 // ----------------------------------------------------------------------
 
-/** The styles this version draws, by section and style (see READY in config.ts). */
+/** Every style, by section and style. */
 export const RENDERERS: Record<string, Record<string, Renderer>> = {
   header: { full: headerFull, minimal: headerMinimal },
-  hero: { rings: heroRings, gauge: heroGauge },
-  split_now: { bar: splitBar },
-  loads: { bars: loadsBars, priorities: loadsPriorities },
-  figures: { tiles: figuresTiles, row: figuresRow },
-  timeline: {},
+  hero: { rings: heroRings, gauge: heroGauge, curve: heroCurve, number: heroNumber },
+  split_now: { bar: splitBar, flow: splitFlow },
+  loads: { bars: loadsBars, priorities: loadsPriorities, rings: loadsRings },
+  figures: { tiles: figuresTiles, row: figuresRow, inline: figuresInline },
+  timeline: { strip: timelineStrip, curve: timelineCurve },
   footer: { sentence: footerSentence, last_decision: footerLastDecision },
 };

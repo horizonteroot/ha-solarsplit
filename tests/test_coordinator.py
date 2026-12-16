@@ -142,6 +142,10 @@ async def test_shadow_mode_decides_without_acting(hass: HomeAssistant) -> None:
     assert decision.state == "turn_on"
     assert decision.attributes["load"] == "Pool" and decision.attributes["shadow"] is True
     assert float(_state(hass, entry, "budget")) == 1400
+    # The grid reading the budget comes from, for the card ("to the grid now").
+    budget = hass.states.get(_entity(hass, f"{entry.entry_id}_budget"))
+    assert budget.attributes["grid_export"] == 1500 and budget.attributes["grid_import"] == 0
+    assert "grid_export" not in hass.states.get(_entity(hass, f"{entry.entry_id}_assigned_power")).attributes
     assert _state(hass, entry, "mode") == "normal"
     assert _state(hass, entry, "load_state", POOL) == "waiting"
     assert _state(hass, entry, "load_reason", POOL) == "fits"
@@ -250,6 +254,7 @@ async def test_editing_a_load_still_reloads(hass: HomeAssistant) -> None:
 
 def _assert_grid_unknown(hass: HomeAssistant, entry: MockConfigEntry) -> None:
     assert hass.states.get(_entity(hass, f"{ENTRY_ID}_budget")).state == STATE_UNKNOWN
+    assert hass.states.get(_entity(hass, f"{ENTRY_ID}_budget")).attributes["grid_import"] is None
     decision = hass.states.get(_entity(hass, f"{ENTRY_ID}_last_decision"))
     assert decision.state == "none" and decision.attributes["reason"] == "grid_unknown"
     assert _state(hass, entry, "load_reason", POOL) == "grid_unknown"

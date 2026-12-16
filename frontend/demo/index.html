@@ -95,8 +95,10 @@
         unknown: flag("unknown"),
         fail: flag("fail"),
         noEntry: flag("noentry"),
+        empty: flag("empty"),
         language: params.get("lang") || "en",
         server: params.get("server") || undefined,
+        timeFormat: params.get("time") || undefined,
         dark: !light,
       });
       const realNow = Date.now.bind(Date);

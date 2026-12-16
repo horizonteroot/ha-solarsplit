@@ -11,12 +11,10 @@ import {
   PERIODS,
   PRESETS,
   PRESET_NAMES,
-  READY,
   STYLES,
   THEMES,
   compose,
   figuresOf,
-  presetReady,
   resolve,
   type Resolved,
 } from "./config";
@@ -131,7 +129,6 @@ export class SolarSplitCardEditor extends LitElement {
   }
 
   private _pickPreset(preset: Preset): void {
-    if (!presetReady(preset)) return;
     const sections =
       preset === "custom" ? this._resolved.sections : PRESETS[preset].map((section) => ({ ...section }));
     this._emit(compose(this._config, preset, sections));
@@ -156,7 +153,6 @@ export class SolarSplitCardEditor extends LitElement {
     const section = sections.find((item) => item.type === type);
     if (!section) return;
     delete section.hidden;
-    if (!READY[type].includes(section.style)) section.style = READY[type][0] || section.style;
     const rest = sections.filter((item) => item !== section);
     const shown = rest.filter((item) => !item.hidden);
     this._saveSections([...shown, section, ...rest.filter((item) => item.hidden)]);
@@ -285,22 +281,19 @@ export class SolarSplitCardEditor extends LitElement {
     name: string,
     pressed: boolean,
     pick: () => void,
-    options: { thumb?: TemplateResult; soon?: boolean } = {},
+    options: { thumb?: TemplateResult } = {},
   ): TemplateResult {
-    const lang = this._lang;
     return html`<button
       type="button"
       class="choice ${pressed ? "on" : ""} ${options.thumb ? "pic" : ""}"
       data-choice=${key}
       aria-pressed=${pressed ? "true" : "false"}
-      aria-label=${options.soon ? `${name} (${t(lang, "ed_soon")})` : name}
-      ?disabled=${options.soon === true}
+      aria-label=${name}
       @click=${pick}
     >
       <span class="in">
         ${options.thumb || nothing}
         <span class="txt">${name}</span>
-        ${options.soon ? html`<span class="soon">${t(lang, "ed_soon")}</span>` : nothing}
       </span>
     </button>`;
   }
@@ -308,7 +301,6 @@ export class SolarSplitCardEditor extends LitElement {
   private _summary(section: SectionConfig): string {
     const lang = this._lang;
     const style = t(lang, `style_${section.style}` as TextKey);
-    if (!READY[section.type].includes(section.style)) return `${style} · ${t(lang, "ed_soon")}`;
     if (section.type === "hero") {
       return `${style} · ${t(lang, `metric_${section.metric || "day_score"}` as TextKey)}`;
     }
@@ -339,7 +331,7 @@ export class SolarSplitCardEditor extends LitElement {
             t(lang, `style_${style}` as TextKey),
             section.style === style,
             () => this._change(type, (item) => (item.style = style)),
-            { thumb: THUMBS[`${type}.${style}`], soon: !READY[type].includes(style) },
+            { thumb: THUMBS[`${type}.${style}`] },
           );
         })}
       </div>
@@ -509,7 +501,7 @@ export class SolarSplitCardEditor extends LitElement {
               t(lang, `ed_preset_${preset}` as TextKey),
               resolved.preset === preset,
               () => this._pickPreset(preset),
-              { thumb: THUMBS[`preset.${preset}`], soon: !presetReady(preset) },
+              { thumb: THUMBS[`preset.${preset}`] },
             ),
           )}
         </div>
@@ -530,21 +522,14 @@ export class SolarSplitCardEditor extends LitElement {
               <div class="choices adds">
                 ${hidden.map((section) => {
                   const name = t(lang, `section_${section.type}` as TextKey);
-                  const soon = !READY[section.type].length;
                   return html`<button
                     type="button"
                     class="choice add"
                     data-add=${section.type}
-                    aria-label=${soon
-                      ? `${name} (${t(lang, "ed_soon")})`
-                      : t(lang, "ed_add", { name })}
-                    ?disabled=${soon}
+                    aria-label=${t(lang, "ed_add", { name })}
                     @click=${() => this._add(section.type)}
                   >
-                    <span class="in">
-                      <span class="txt">+ ${name}</span>
-                      ${soon ? html`<span class="soon">${t(lang, "ed_soon")}</span>` : nothing}
-                    </span>
+                    <span class="in"><span class="txt">+ ${name}</span></span>
                   </button>`;
                 })}
               </div>`
@@ -694,13 +679,6 @@ export class SolarSplitCardEditor extends LitElement {
       display: block;
       width: 48px;
       height: 30px;
-    }
-    .soon {
-      font-size: 10.5px;
-      font-weight: 600;
-      letter-spacing: 0.02em;
-      text-transform: uppercase;
-      color: var(--secondary-text-color);
     }
     .list {
       display: grid;
