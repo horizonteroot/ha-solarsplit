@@ -626,10 +626,12 @@ def test_the_line_has_one_entry_per_slot_with_gaps() -> None:
     assert line[144] == {
         "seconds": 300, "production": 2500, "export": 400, "import": 0,
         "loads": {"heater": 1000, "pump": 530}, "avoidable": True, "avoidable_spill": 400,
+        "export_limited": False, "curtailed": 0,
     }
     assert line[147] == {
         "seconds": 120, "production": None, "export": 0, "import": 300,
         "loads": {"heater": 200}, "avoidable": False, "avoidable_spill": 0,  # the pump drew nothing
+        "export_limited": False, "curtailed": 0,
     }
     assert m.line("2026-12-13") == []
 

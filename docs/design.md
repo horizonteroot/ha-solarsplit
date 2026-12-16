@@ -15,10 +15,11 @@ switch on.
 | `maintenance.py` | The maintenance window: the maintenance entity and its margin (which hold every switch), and devices of loads unavailable or restarted (learning only). No Home Assistant imports. |
 | `coordinator.py` | Reads Home Assistant, builds the engine's inputs, keeps the memory that survives restarts, runs the plan and executes the decision. It never decides. |
 | `coordination.py` | The coordination with TankWise (phases 2 and 3 of [the protocol](coordination-protocol.md)): detection, hello, heartbeat, bye, the mode states and the data messages. It only talks through events on the bus; the same module is kept in TankWise. |
+| `export_control.py` | [Export control](export-control.md): when the inverter's export is limited (`manage_step`, with the closed loop of a limit in %), the probing of loads while something else limits it (`probe_step`) and the estimate of the curtailment. No Home Assistant imports; it knows no inverter, only "limit" and "release". |
 | `metrics.py` | How well the surplus is used ([metrics](metrics.md)): energy per cycle, avoidable spill, objectives met, the day's 5-minute line. It only observes: nothing goes back into a decision, and a failure is logged and never stops a cycle. No Home Assistant imports. |
 | `websocket.py` | The websocket commands of the card (`docs/card.md`): `solarsplit/day`, the day's line and the entities it reads, and `solarsplit/entries`. |
 | `frontend.py` | Serves the bundle of the card and adds it to the dashboard resources. Its sources are in `frontend/`. |
-| `sensor.py`, `switch.py`, `number.py`, `binary_sensor.py` | Entities that show the last cycle. |
+| `sensor.py`, `switch.py`, `number.py`, `binary_sensor.py`, `select.py` | Entities that show the last cycle. |
 
 ## When nothing is switched
 
@@ -224,6 +225,31 @@ SolarSplit gives the heater the surplus first; but TankWise raises that urgency 
 when the sun the reserve leaves is not enough, so it plans with the reserve as it would
 be without the urgency, and keeps the urgency on while it counts on the whole surplus.
 Reading `hours` instead would make the urgency switch itself off.
+
+## Export control
+
+The full description is in [export-control.md](export-control.md). The decisions behind it:
+
+- **No inverter in the code.** The coordinator limits and releases through a switch, two
+  scripts or a number; what each brand needs is a recipe in the documentation.
+- **The engine is not changed.** While the export is limited the engine still receives
+  measurements and returns one decision. In follow mode the coordinator gives it
+  *virtual* measurements for the decision only: the real export plus the estimated
+  curtailment on offer. Metrics, learning, grid-feed loads and the messages to TankWise
+  use the real ones.
+- **Loads first.** In manage mode the limit waits until what is exported is leftover no
+  managed load can take (the same `spill_split` the metrics use), so limiting never
+  competes with a load in its switch-on delay.
+- **Measure, do not guess, when it is possible.** With an actuator the real surplus is
+  measured by releasing the export for a short window. The estimate from the forecast
+  is only used where nothing can be released (follow mode, a limit in %).
+- **A wrong estimate costs one probe.** A probe that ends in import withdraws the whole
+  offer and doubles the wait, so a bad forecast cannot make the loads cycle.
+- **Fail free.** Every doubt (unknown grid or price, no solar production, an actuator
+  that does not answer, unload, stop) releases the export. The order given is saved at
+  once, so a restart without a clean stop knows the inverter may be limited.
+- **The mode sensor keeps `zero_injection`** for "the export is limited", whoever limits
+  it, so dashboards and the protocol with TankWise see no new state.
 
 ## Coordination with TankWise
 

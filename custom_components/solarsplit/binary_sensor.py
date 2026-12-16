@@ -1,4 +1,4 @@
-"""Binary sensors: maintenance in progress, and whether an on-demand load has an active request."""
+"""Binary sensors: maintenance in progress, export limited, and whether an on-demand load has an active request."""
 
 from __future__ import annotations
 
@@ -19,6 +19,8 @@ async def async_setup_entry(
     """Add the maintenance sensor, and a request sensor to every on-demand load."""
     coordinator = entry.runtime_data
     async_add_entities([MaintenanceSensor(coordinator, "maintenance")])
+    if coordinator.export_entities:
+        async_add_entities([ExportLimitedSensor(coordinator, "export_limited")])
     for load in coordinator.loads:
         if load.on_demand:
             async_add_entities([RequestSensor(coordinator, "request", load)], config_subentry_id=load.id)
@@ -31,6 +33,25 @@ class RequestSensor(SolarSplitEntity, BinarySensorEntity):
     def is_on(self) -> bool:
         """Whether the request is active."""
         return self.coordinator.memory[self.load.id].request
+
+
+class ExportLimitedSensor(SolarSplitEntity, BinarySensorEntity):
+    """On while the inverter's export is limited, by SolarSplit or by something else (docs/export-control.md)."""
+
+    @property
+    def is_on(self) -> bool:
+        """Whether the export is limited now."""
+        return self.coordinator.data.export.limited
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Why, the phase of a limit SolarSplit manages (free, limited or measuring), what shadow mode
+        would do, and the limit in % when the actuator is one."""
+        export = self.coordinator.data.export
+        return {
+            "reason": export.reason, "phase": export.phase, "would_limit": export.would_limit,
+            "limit_percent": None if export.percent is None else round(export.percent, 1),
+        }
 
 
 class MaintenanceSensor(SolarSplitEntity, BinarySensorEntity):

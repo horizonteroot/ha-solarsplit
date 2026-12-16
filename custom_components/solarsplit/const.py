@@ -40,11 +40,56 @@ CONF_SOLAR_OFF_DELAY = "solar_off_delay"  # s without production seen before ent
 CONF_COOPERATIVE_MODE = "cooperative_mode"  # cooperative mode with TankWise (docs/coordination-protocol.md)
 CONF_SCORE_USE_WEIGHT = "score_use_weight"  # weight of the solar use in the day score (docs/metrics.md)
 CONF_SCORE_OBJECTIVES_WEIGHT = "score_objectives_weight"  # weight of the objectives met
+# Export control (docs/export-control.md). Nothing here knows about an inverter brand.
+CONF_EXPORT_MODE = "export_mode"  # off, follow or manage
+CONF_EXPORT_ACTUATOR = "export_actuator"  # manage: what limits the export
+CONF_EXPORT_SWITCH = "export_switch"  # switch or input_boolean: on = limited
+CONF_EXPORT_LIMIT_SCRIPT = "export_limit_script"  # script run to limit
+CONF_EXPORT_RELEASE_SCRIPT = "export_release_script"  # script run to release
+CONF_EXPORT_NUMBER = "export_number"  # number with the export limit in W, or the production limit in %
+CONF_EXPORT_LIMITED_VALUE = "export_limited_value"  # number W: value while limited
+CONF_EXPORT_FREE_VALUE = "export_free_value"  # number W: value while free; none = the entity's maximum
+CONF_EXPORT_TARGET = "export_target"  # number %: W of export the loop holds
+CONF_EXPORT_STEP = "export_step"  # number %: largest change per cycle, in %
+CONF_EXPORT_DEADBAND = "export_deadband"  # number %: W around the target left alone
+CONF_EXPORT_PERCENT_MIN = "export_percent_min"
+CONF_EXPORT_PERCENT_MAX = "export_percent_max"
+CONF_EXPORT_PRICE_THRESHOLD = "export_price_threshold"  # limit while the sell price is below it
+CONF_EXPORT_WAIT = "export_wait"  # min of export no load can take before limiting
+CONF_EXPORT_MIN_POWER = "export_min_power"  # W exported above which that time counts
+CONF_EXPORT_CONDITION = "export_condition"  # while off, the export is not limited
+CONF_EXPORT_MEASURE_INTERVAL = "export_measure_interval"  # min between two releases to measure
+CONF_EXPORT_MEASURE_TIME = "export_measure_time"  # s a release to measure lasts
 PEER_DOMAIN = "tankwise"  # the other integration of the coordination protocol
 
 GRID_SIGN_EXPORT_NEGATIVE = "export_negative"  # negative = export, positive = import
 GRID_SIGN_EXPORT_POSITIVE = "export_positive"
 GRID_SIGNS = [GRID_SIGN_EXPORT_NEGATIVE, GRID_SIGN_EXPORT_POSITIVE]
+
+EXPORT_MODE_OFF = "off"  # the export-limited entity, if any, only pauses the loop
+EXPORT_MODE_FOLLOW = "follow"  # something else limits; SolarSplit keeps sharing by probing
+EXPORT_MODE_MANAGE = "manage"  # SolarSplit decides when to limit and does it
+EXPORT_MODES = [EXPORT_MODE_OFF, EXPORT_MODE_FOLLOW, EXPORT_MODE_MANAGE]
+EXPORT_ACTUATOR_SWITCH = "switch"
+EXPORT_ACTUATOR_SCRIPTS = "scripts"
+EXPORT_ACTUATOR_NUMBER_W = "number_w"
+EXPORT_ACTUATOR_NUMBER_PERCENT = "number_percent"
+EXPORT_ACTUATORS = [
+    EXPORT_ACTUATOR_SWITCH, EXPORT_ACTUATOR_SCRIPTS, EXPORT_ACTUATOR_NUMBER_W, EXPORT_ACTUATOR_NUMBER_PERCENT,
+]
+DEFAULT_EXPORT_MODE = EXPORT_MODE_OFF  # an installation that updates behaves as before
+DEFAULT_EXPORT_ACTUATOR = EXPORT_ACTUATOR_SWITCH
+DEFAULT_EXPORT_LIMITED_VALUE = 0  # W
+DEFAULT_EXPORT_TARGET = 0  # W
+DEFAULT_EXPORT_STEP = 10  # %
+DEFAULT_EXPORT_DEADBAND = 100  # W
+DEFAULT_EXPORT_PERCENT_MIN = 0
+DEFAULT_EXPORT_PERCENT_MAX = 100
+DEFAULT_EXPORT_PRICE_THRESHOLD = 0.0  # per kWh
+DEFAULT_EXPORT_WAIT = 5  # min
+DEFAULT_EXPORT_MIN_POWER = 300  # W
+DEFAULT_EXPORT_MEASURE_INTERVAL = 10  # min
+DEFAULT_EXPORT_MEASURE_TIME = 45  # s
 
 DEFAULT_GRID_SIGN = GRID_SIGN_EXPORT_NEGATIVE
 DEFAULT_SHADOW_MODE = True  # decide and publish, but never switch a load

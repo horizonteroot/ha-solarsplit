@@ -27,11 +27,15 @@ from custom_components.solarsplit import frontend
 from custom_components.solarsplit.const import (
     CONF_BUY_PRICE_SENSOR,
     CONF_DEADLINE,
+    CONF_EXPORT_MODE,
+    CONF_EXPORT_SWITCH,
     CONF_HVAC_MODE,
     CONF_MIN_HOURS,
     CONF_ON_DEMAND,
     CONF_PV_SENSOR,
+    CONF_SELL_PRICE_SENSOR,
     DOMAIN,
+    EXPORT_MODE_MANAGE,
 )
 from custom_components.solarsplit.websocket import LOAD_ENTITIES, LOOP_ENTITIES
 
@@ -212,13 +216,19 @@ async def test_the_demo_of_the_card_has_the_format_of_the_day_command(
     freezer.move_to(dt_util.start_of_local_day() + timedelta(hours=12))
     for entity in ("sensor.pv_power", "sensor.price"):
         hass.states.async_set(entity, "2000" if "pv" in entity else "0.2", {"unit_of_measurement": "W"})
+    # With export control managed by SolarSplit, so every export entity is in the answer.
+    hass.states.async_set("switch.export_limit", "off")
     entry = await _setup(
         hass, pool="on",
         loads=[
             _load("Pool", POOL, 750, 1, **{CONF_MIN_HOURS: 4, CONF_DEADLINE: "17:00"}),
             _load("Living room", AC, 900, 2, **{CONF_HVAC_MODE: "cool", CONF_ON_DEMAND: True}),
         ],
-        **{CONF_PV_SENSOR: "sensor.pv_power", CONF_BUY_PRICE_SENSOR: "sensor.price"},
+        **{
+            CONF_PV_SENSOR: "sensor.pv_power", CONF_BUY_PRICE_SENSOR: "sensor.price",
+            CONF_EXPORT_MODE: EXPORT_MODE_MANAGE, CONF_SELL_PRICE_SENSOR: "sensor.price",
+            CONF_EXPORT_SWITCH: "switch.export_limit",
+        },
     )
     for _ in range(3):
         freezer.tick(timedelta(seconds=60))

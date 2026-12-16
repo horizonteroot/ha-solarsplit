@@ -42,7 +42,26 @@ from .const import (
     CONF_DAY_START,
     CONF_DEADLINE,
     CONF_DEADLINE_ENTITY,
+    CONF_EXPORT_ACTUATOR,
+    CONF_EXPORT_CONDITION,
+    CONF_EXPORT_DEADBAND,
+    CONF_EXPORT_FREE_VALUE,
+    CONF_EXPORT_LIMIT_SCRIPT,
+    CONF_EXPORT_LIMITED_VALUE,
+    CONF_EXPORT_MEASURE_INTERVAL,
+    CONF_EXPORT_MEASURE_TIME,
+    CONF_EXPORT_MIN_POWER,
+    CONF_EXPORT_MODE,
+    CONF_EXPORT_NUMBER,
+    CONF_EXPORT_PERCENT_MAX,
+    CONF_EXPORT_PERCENT_MIN,
+    CONF_EXPORT_PRICE_THRESHOLD,
+    CONF_EXPORT_RELEASE_SCRIPT,
     CONF_EXPORT_SENSOR,
+    CONF_EXPORT_STEP,
+    CONF_EXPORT_SWITCH,
+    CONF_EXPORT_TARGET,
+    CONF_EXPORT_WAIT,
     CONF_FEED_AVAILABLE_ENTITY,
     CONF_FEED_AVAILABLE_STATE,
     CONF_FEED_INTERVAL,
@@ -115,6 +134,12 @@ from .const import (
     CONF_WINDOW_START,
     CONF_ZERO_INJECTION_ENTITY,
     DOMAIN,
+    EXPORT_ACTUATOR_NUMBER_PERCENT,
+    EXPORT_ACTUATOR_NUMBER_W,
+    EXPORT_ACTUATOR_SCRIPTS,
+    EXPORT_MODE_FOLLOW,
+    EXPORT_MODE_MANAGE,
+    EXPORT_MODE_OFF,
     GRID_SIGN_EXPORT_NEGATIVE,
     GRID_SOURCE_BACKUP,
     GRID_SOURCE_NONE,
@@ -149,6 +174,28 @@ from .engine import (
     Regulator,
     decide,
 )
+from .export_control import (
+    CAUSE_ACTUATOR,
+    CAUSE_NO_SOLAR,
+    CAUSE_PAUSED,
+    PHASE_FREE,
+    REASON_FOLLOW,
+    REASON_NONE,
+    SELECT_AUTO,
+    SELECTS,
+    ForecastFactor,
+    ManageConfig,
+    ManageInput,
+    ManageOutput,
+    ManageState,
+    ProbeConfig,
+    ProbeState,
+    curtailment,
+    forecast_power,
+    manage_step,
+    probe_reset,
+    probe_step,
+)
 from .forecast import async_read_forecast
 from .learning import AFTER_END, BEFORE, KEEP, Change, CircuitLearner, learned_power
 from .loads import (
@@ -177,6 +224,7 @@ from .metrics import (
     Metrics,
     ObjectiveSample,
     load_samples,
+    spill_split,
 )
 from .planner import (
     HourlyProfile,
@@ -219,9 +267,13 @@ ADOPT_WINDOW = 10  # s
 ISSUE_MQTT = "mqtt_missing"  # a grid-feed load cannot publish: the MQTT integration is not set up
 ISSUE_SWITCHED_OFF = "load_switched_off"  # a load is blocked because something else switched it off
 ISSUE_SWITCHED_OFF_KEPT = "load_switched_off_kept"  # the same, when the block does not end at the day change
+ISSUE_EXPORT_ESTIMATE = "export_no_estimate"  # follow mode cannot estimate the curtailment: it only pauses
+ISSUE_EXPORT_ACTUATOR = "export_actuator_failed"  # the export actuator did not do what it was told
+EXPORT_RETRY = 300  # s without limiting after the export actuator failed
+EXPORT_VERIFY = 60  # s a switch or a number may take to show what was written to it
 
 MODE_NORMAL = "normal"
-MODE_ZERO_INJECTION = "zero_injection"
+MODE_ZERO_INJECTION = "zero_injection"  # the inverter's export is limited (docs/export-control.md)
 MODE_PAUSED = "paused"
 MODE_NO_SOLAR = "no_solar"  # no solar production: only SolarSplit's own loads and grid fill are managed
 MODES = [MODE_NORMAL, MODE_ZERO_INJECTION, MODE_PAUSED, MODE_NO_SOLAR]
@@ -653,6 +705,26 @@ class LoadView:
     blocked_until: float | None = None  # that block ends then; None: not blocked, or kept across days
 
 
+class ExportActuatorError(HomeAssistantError):
+    """The export actuator cannot be used, or did not do what it was told."""
+
+
+@dataclass(frozen=True)
+class ExportView:
+    """Export control as the entities show it after a cycle (docs/export-control.md)."""
+
+    limited: bool = False  # the inverter's export is limited now, by SolarSplit or by something else
+    reason: str = REASON_NONE
+    curtailed_w: float | None = 0.0  # W it is estimated to hold back; None: limited and not known
+    phase: str = PHASE_FREE  # manage: free, limited or measuring
+    would_limit: bool = False  # manage in shadow mode: it would be limited
+    percent: float | None = None  # manage with a limit in %: the limit held
+    offered_w: float = 0.0  # follow: W of the estimate offered to the loads as surplus
+    retry_at: float | None = None  # follow: nothing is offered before this time, after a probe that imported
+    possible_w: float | None = None  # W the inverter could produce now, estimated
+    factor: float = 1.0  # real production over the forecast, as learned
+
+
 @dataclass(frozen=True)
 class CycleResult:
     """Everything a cycle produced."""
@@ -669,6 +741,7 @@ class CycleResult:
     maintenance: Window | None = None
     grid_source: str = GRID_SOURCE_PRIMARY  # where the grid reading came from, or none
     backup_switches: int = 0  # times the reading moved to the backup sensor today
+    export: ExportView = field(default_factory=ExportView)
 
 
 class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
@@ -763,6 +836,38 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         self._metrics_slot: tuple[str, int] | None = None  # the slot of the last cycle recorded
         self._metrics_written: str | None = None  # the metrics as last written
         self._metrics_failed = False  # the last cycle could not be measured (logged once)
+        # Export control (docs/export-control.md). The decisions are export_control's; here
+        # the entities are read and the actuator is told.
+        self.export_mode: str = self.settings[CONF_EXPORT_MODE]
+        self.export_select = SELECT_AUTO  # the Export select, saved across restarts
+        # The last order SolarSplit gave the actuator: True limited, False released, None never.
+        self.export_commanded: bool | None = None
+        self.forecast_factor = ForecastFactor()
+        self._export_config = ManageConfig(
+            price_threshold=float(self.settings[CONF_EXPORT_PRICE_THRESHOLD]),
+            wait_s=float(self.settings[CONF_EXPORT_WAIT]) * 60,
+            min_export_w=float(self.settings[CONF_EXPORT_MIN_POWER]),
+            measure_interval_s=float(self.settings[CONF_EXPORT_MEASURE_INTERVAL]) * 60,
+            measure_time_s=float(self.settings[CONF_EXPORT_MEASURE_TIME]),
+            stale_s=float(self.settings[CONF_STALE_TIMEOUT]),
+            percent=self.settings[CONF_EXPORT_ACTUATOR] == EXPORT_ACTUATOR_NUMBER_PERCENT,
+            target_w=float(self.settings[CONF_EXPORT_TARGET]),
+            step=float(self.settings[CONF_EXPORT_STEP]),
+            deadband_w=float(self.settings[CONF_EXPORT_DEADBAND]),
+            percent_min=float(self.settings[CONF_EXPORT_PERCENT_MIN]),
+            percent_max=float(self.settings[CONF_EXPORT_PERCENT_MAX]),
+        )
+        self._export_state = ManageState()
+        self._probe_config = ProbeConfig(
+            tolerance_w=float(self.settings[CONF_IMPORT_TOLERANCE]), settle_s=float(self.settings[CONF_SETTLE_TIME])
+        )
+        self._probe = ProbeState()
+        self._export_takeable = 0.0  # W of the export a managed load could take, as of the last cycle
+        self._export_wanting: frozenset[str] = frozenset()  # loads that would take sun, as of the last cycle
+        self._export_probe_w = 0.0  # W the first of them needs
+        self._export_written: float | None = None  # time of the last order to the actuator
+        self._export_fault_until = 0.0  # the actuator failed: nothing is limited before this time
+        self._export_issue_checked = False
 
     def _regulator_entities(self) -> list[str]:
         """Entities of the regulable loads' regulators, announced to TankWise to tell the same heater."""
@@ -854,6 +959,13 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         self.last_action = data.get("last_action")
         self.last_switch = data.get("last_switch")
         self.label_id = data.get("label_id")
+        export = data.get("export", {})
+        if export.get("select") in SELECTS:
+            self.export_select = export["select"]
+        self.export_commanded = export.get("commanded")
+        self.forecast_factor = ForecastFactor({
+            day: [float(sums[0]), float(sums[1])] for day, sums in (export.get("factor") or {}).items()
+        })
         self.profile = HourlyProfile(data.get("surplus", {}))
         self.base = HourlyProfile(data.get("base", {}))
         grid = data.get("grid", {})
@@ -874,6 +986,10 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             "last_action": self.last_action,
             "last_switch": self.last_switch,
             "label_id": self.label_id,
+            "export": {
+                "select": self.export_select, "commanded": self.export_commanded,
+                "factor": {day: [round(v, 1) for v in sums] for day, sums in self.forecast_factor.days.items()},
+            },
             "surplus": self.profile.days,
             "base": self.base.days,
             "grid": {"day": self._backup_day, "backup_switches": self.backup_switches},
@@ -901,7 +1017,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
                 memory.target_done, memory.day_start, memory.rearm_at,
                 None if objective is None else (objective.minimum, objective.maximum, objective.deadline),
             ))
-        return (self.active, self._today, tuple(loads))
+        return (self.active, self._today, tuple(loads), self.export_select, self.export_commanded)
 
     def save_memory(self) -> None:
         """Write the memory now. It is called when something changed, never every cycle."""
@@ -942,6 +1058,16 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
     def set_active(self, active: bool) -> None:
         """Master switch."""
         self.active = active
+        self.save_memory()
+
+    @property
+    def export_entities(self) -> bool:
+        """Whether the export entities exist: export control is in use, or an entity tells when it is limited."""
+        return self.export_mode != EXPORT_MODE_OFF or self.settings[CONF_ZERO_INJECTION_ENTITY] is not None
+
+    def set_export_select(self, option: str) -> None:
+        """The Export select: auto, limited or free."""
+        self.export_select = option
         self.save_memory()
 
     def set_managed(self, load_id: str, managed: bool) -> None:
@@ -1421,7 +1547,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         return self.hass.services.has_service(MQTT_DOMAIN, "publish")
 
     async def _async_publish_feeds(
-        self, now: float, mode: str, meas: Measurements | None, decision: Decision, states: list[LoadState]
+        self, now: float, reserving: bool, meas: Measurements | None, decision: Decision, states: list[LoadState]
     ) -> dict[str, FeedView]:
         """Publish the grid every grid-feed load is told: the real one plus what the loads ahead still claim.
 
@@ -1438,7 +1564,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             mqtt = self._mqtt_ready()
             self._mqtt_issue(load, missing=not mqtt)
             grid = decision.feeds.get(load.id)
-            reserved = grid is not None and self.window is None and mode == MODE_NORMAL
+            reserved = grid is not None and self.window is None and reserving
             real = None if meas is None else -meas.net_now
             reserve = grid.reserve if reserved else 0.0
             virtual = None if real is None else real + reserve
@@ -1533,6 +1659,8 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             ir.async_delete_issue(self.hass, DOMAIN, f"{ISSUE_SWITCHED_OFF}_{load.id}")
             if load.grid_feed:
                 ir.async_delete_issue(self.hass, DOMAIN, f"{ISSUE_MQTT}_{load.id}")
+        for issue_id in (ISSUE_EXPORT_ESTIMATE, ISSUE_EXPORT_ACTUATOR):
+            ir.async_delete_issue(self.hass, DOMAIN, issue_id)
 
     async def _async_update_forecast(self, now: float) -> None:
         """Read the solar forecast of the chosen entries every few minutes; None without one."""
@@ -1657,7 +1785,11 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
 
         global_entity = self.settings[CONF_GLOBAL_CONDITION]
         global_on = True if global_entity is None else entity_is_on(self._state(global_entity))
-        zero_entity = self.settings[CONF_ZERO_INJECTION_ENTITY]
+        elapsed = 0.0 if self._last_cycle is None else min(max(now - self._last_cycle, 0.0), 120.0)
+        self._last_cycle = now
+        # The entity that is on while something else limits the export. With a limit
+        # SolarSplit manages itself it is not read: SolarSplit knows when it limits.
+        zero_entity = None if self.export_mode == EXPORT_MODE_MANAGE else self.settings[CONF_ZERO_INJECTION_ENTITY]
         zero_injection = False if zero_entity is None else entity_is_on(self._state(zero_entity))
         pause_reason = Reason.PAUSED
         if not self.active:
@@ -1665,11 +1797,14 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         elif zero_injection is None:
             mode, pause_reason = MODE_PAUSED, Reason.MODE_UNKNOWN
         elif zero_injection:
-            mode = MODE_ZERO_INJECTION  # probing is not implemented yet: the engine stays paused
+            mode = MODE_ZERO_INJECTION
         else:
             mode = MODE_NORMAL
         self.solar = self._solar_production(now)
-        if mode == MODE_NORMAL and not self.solar:
+        if not self.solar and (
+            mode == MODE_NORMAL or (mode == MODE_ZERO_INJECTION and self.export_mode == EXPORT_MODE_FOLLOW)
+        ):
+            # Without solar production there is nothing to limit nor to probe.
             mode = MODE_NO_SOLAR
 
         self.window = self._update_maintenance(now)
@@ -1699,11 +1834,29 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             hold = Reason.MAINTENANCE
         elif self._source_hold(now):
             hold = Reason.SOURCE_CHANGE
+        pv_w = read_watts(self._state(self.settings[CONF_PV_SENSOR]))
+        export, order, offered, sharing = self._export_decide(
+            now, mode, bool(zero_injection), grid, meas, pv_w, elapsed
+        )
+        if order is not None:
+            await self._async_export_apply(order, now)
+        if export.limited and mode == MODE_NORMAL:
+            mode = MODE_ZERO_INJECTION
+        # While the export is limited the engine keeps sharing: with the real grid during a
+        # release to measure, or with the estimated curtailment offered on top of it.
+        active = mode in (MODE_NORMAL, MODE_NO_SOLAR) or (mode == MODE_ZERO_INJECTION and sharing)
+        engine_meas = meas
+        if meas is not None and offered > 0:
+            engine_meas = Measurements(
+                meas.export_w + offered, meas.import_w,
+                None if meas.export_now_w is None else meas.export_now_w + offered, meas.import_now_w,
+            )
         decision = decide(
-            now, meas, states, self.engine_config,
-            self.last_action, active=mode in (MODE_NORMAL, MODE_NO_SOLAR), pause_reason=pause_reason,
+            now, engine_meas, states, self.engine_config,
+            self.last_action, active=active, pause_reason=pause_reason,
             hold=hold,
         )
+        self._export_observe(meas, states, decision)
         for load in self.loads:
             memory = self.memory[load.id]
             memory.on_since = decision.on_since.get(load.id)
@@ -1713,8 +1866,6 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             memory.saturated_w = None if self.window else decision.saturated_w.get(load.id)
             if load.id in decision.target_reached:
                 memory.target_done = self.objectives[load.id].key
-        elapsed = 0.0 if self._last_cycle is None else min(max(now - self._last_cycle, 0.0), 120.0)
-        self._last_cycle = now
         for state in states:
             if state.regulator is not None and state.controlled and self.solar:
                 self.memory[state.id].solar_today += state.consumption * elapsed / 3_600_000
@@ -1723,10 +1874,10 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             used = sum(state.consumption for state in states if state.controlled or state.filling)
             local = dt_util.as_local(dt_util.utc_from_timestamp(now))
             self.profile.add(self._today, local.hour, meas.export_w - meas.import_w + used)
-            if (pv := read_watts(self._state(self.settings[CONF_PV_SENSOR]))) is not None:
+            if pv_w is not None:
                 # The house's base load: what it uses without any of SolarSplit's loads.
                 loads = sum(state.consumption for state in states if state.available)
-                self.base.add(self._today, local.hour, pv + meas.import_w - meas.export_w - loads)
+                self.base.add(self._today, local.hour, pv_w + meas.import_w - meas.export_w - loads)
 
         for load_id, value in decision.writes.items():
             await self._async_write_limit(self.load(load_id), value, now)
@@ -1738,14 +1889,14 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             }
         if decision.action is not Action.NONE and not self.shadow:
             await self._async_execute(decision, now)
-        feeds = await self._async_publish_feeds(now, mode, meas, decision, states)
+        feeds = await self._async_publish_feeds(now, active and mode != MODE_NO_SOLAR, meas, decision, states)
         self._save_memory_if_due(now)
         try:
             self._publish_coordination(now, mode, meas, states)
         except Exception:  # never let the messages stop the control loop
             _LOGGER.exception("Could not publish the coordination data")
         try:
-            self._record_metrics(now, elapsed, meas, states, decision)
+            self._record_metrics(now, elapsed, meas, states, decision, export)
             self._metrics_failed = False
         except Exception:  # measuring never stops nor changes the control loop
             if not self._metrics_failed:
@@ -1760,6 +1911,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             maintenance=self.window,
             grid_source=self.grid_source,
             backup_switches=self.backup_switches,
+            export=export,
             loads={
                 s.id: self._view(
                     s, decision, self.memory[s.id].on_time(now, self._midnight) / 3600,
@@ -1769,6 +1921,253 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
                 for s in states
             },
         )
+
+    # ------------------------------------------------------------------
+    # Export control (docs/export-control.md)
+    # ------------------------------------------------------------------
+
+    def _export_decide(
+        self, now: float, mode: str, follow_on: bool, grid: tuple[float, float] | None,
+        meas: Measurements | None, pv_w: float | None, elapsed: float,
+    ) -> tuple[ExportView, ManageOutput | None, float, bool]:
+        """Export control for this cycle.
+
+        Returns what the entities show, the order for the actuator (only with a limit
+        SolarSplit manages, outside shadow mode and while the actuator works), the W of
+        estimated curtailment the engine may hand out as surplus, and whether the engine
+        keeps sharing while the export is limited.
+        """
+        self._export_issue()
+        forecast_w = forecast_power(self.forecast, now)
+        factor = self.forecast_factor.value
+        possible = None if forecast_w is None else forecast_w * factor
+        estimate = curtailment(possible, pv_w)
+        view = ExportView(possible_w=possible, factor=factor)
+        order: ManageOutput | None = None
+        offered, sharing = 0.0, False
+        if self.export_mode == EXPORT_MODE_MANAGE:
+            config = self._export_config
+            if now < self._export_fault_until:
+                # The actuator failed: nothing is limited until it is tried again; the
+                # release is still owed if it could not be given.
+                order = ManageOutput(PHASE_FREE, REASON_NONE, config.percent_max if config.percent else None)
+            else:
+                hour = dt_util.as_local(dt_util.utc_from_timestamp(now)).replace(minute=0, second=0, microsecond=0)
+                condition_entity = self.settings[CONF_EXPORT_CONDITION]
+                percent_now = None
+                if config.percent:
+                    percent_now = read_number(self._state(self.settings[CONF_EXPORT_NUMBER]))
+                order = manage_step(config, self._export_state, ManageInput(
+                    now=now, select=self.export_select, enabled=self.active, solar=self.solar,
+                    export_w=None if grid is None else grid[0], import_w=None if grid is None else grid[1],
+                    price=_price_now(self._state(self.settings[CONF_SELL_PRICE_SENSOR]), hour),
+                    condition=True if condition_entity is None else entity_is_on(self._state(condition_entity)),
+                    takeable_w=self._export_takeable, wanting=self._export_wanting, probe_w=self._export_probe_w,
+                    pv_w=pv_w, percent_now=percent_now,
+                ))
+                if order.cause is not None:
+                    level = logging.INFO if order.cause in (CAUSE_NO_SOLAR, CAUSE_PAUSED) else logging.WARNING
+                    _LOGGER.log(level, "The export limit is released: %s", order.cause)
+            if self.shadow:
+                # Shadow mode never touches the inverter: it only says what it would do.
+                view = replace(view, would_limit=order.phase != PHASE_FREE, phase=order.phase)
+                order = None
+            else:
+                held = None
+                if order.limited:
+                    # What the limit holds back: what was exported when it was set or, with
+                    # a limit in %, the production possible less the real one.
+                    measured = None if config.percent else self._export_state.measured_w
+                    held = measured if measured is not None else estimate
+                view = replace(
+                    view, limited=order.limited, reason=order.reason, phase=order.phase, percent=order.percent,
+                    curtailed_w=held if order.limited else 0.0,
+                )
+                sharing = True
+        else:
+            limited = follow_on
+            held: float | None = 0.0
+            if limited:
+                held = estimate if self.solar else 0.0
+            if self.export_mode == EXPORT_MODE_FOLLOW and limited and mode == MODE_ZERO_INJECTION:
+                # Probing needs the estimate; without it the loop only pauses, as it always did.
+                sharing = estimate is not None
+                offered = probe_step(
+                    self._probe_config, self._probe, now, estimate, None if meas is None else meas.import_w,
+                    self.last_action,
+                )
+            else:
+                probe_reset(self._probe)
+            view = replace(
+                view, limited=limited, reason=REASON_FOLLOW if limited else REASON_NONE, curtailed_w=held,
+                offered_w=offered,
+                retry_at=self._probe.backoff_until if self._probe.backoff_until > now else None,
+            )
+        if (
+            self.solar and not view.limited and self.window is None and pv_w is not None
+            and forecast_w is not None and mode in (MODE_NORMAL, MODE_PAUSED)
+        ):
+            # Hours without a limit teach how the real production compares with the forecast.
+            self.forecast_factor.add(self._today, pv_w, forecast_w, elapsed)
+        return view, order, offered, sharing
+
+    def _export_observe(self, meas: Measurements | None, states: list[LoadState], decision: Decision) -> None:
+        """What the next cycle's export decision needs from this one: what the loads could still take."""
+        if self.export_mode != EXPORT_MODE_MANAGE:
+            return
+        try:
+            samples = sorted(load_samples(states, decision, self.engine_config), key=lambda sample: sample.order)
+            export_now = 0.0 if meas is None else max(meas.net_now, 0.0)
+            self._export_takeable = spill_split(export_now, samples, self.engine_config.safety_margin)[0]
+            wanting = [sample for sample in samples if sample.room_w > 0]
+            self._export_wanting = frozenset(sample.id for sample in wanting)
+            self._export_probe_w = (wanting[0].need_w or wanting[0].room_w) if wanting else 0.0
+        except Exception:  # never let it stop the control loop: nothing can take, nothing wants
+            _LOGGER.exception("Could not work out what the loads could take of the export")
+            self._export_takeable, self._export_wanting, self._export_probe_w = 0.0, frozenset(), 0.0
+
+    def _export_issue(self) -> None:
+        """A repair issue while follow mode cannot estimate the curtailment (no PV sensor, or no forecast)."""
+        if self._export_issue_checked:
+            return
+        self._export_issue_checked = True
+        if self.export_mode == EXPORT_MODE_FOLLOW and (
+            self.settings[CONF_PV_SENSOR] is None or not self.settings[CONF_FORECAST_ENTRIES]
+        ):
+            ir.async_create_issue(
+                self.hass, DOMAIN, ISSUE_EXPORT_ESTIMATE, is_fixable=False, severity=ir.IssueSeverity.WARNING,
+                translation_key=ISSUE_EXPORT_ESTIMATE,
+            )
+        else:
+            ir.async_delete_issue(self.hass, DOMAIN, ISSUE_EXPORT_ESTIMATE)
+
+    async def _async_export_apply(self, order: ManageOutput, now: float) -> None:
+        """Tell the actuator what `order` asks for, and check that it did it.
+
+        Only a change is written. An actuator SolarSplit never limited is never released:
+        it is not its to touch. If it fails (an entity that cannot be used, a service that
+        raises, a switch or a number that does not hold what was written), the export is
+        released, nothing is limited for EXPORT_RETRY, and a repair issue says so.
+        """
+        percent = self.settings[CONF_EXPORT_ACTUATOR] == EXPORT_ACTUATOR_NUMBER_PERCENT
+        try:
+            if percent:
+                await self._async_export_percent(order, now)
+            elif order.limit != (self.export_commanded is True):
+                if order.limit or self.export_commanded is True:
+                    await self._async_export_command(order.limit, now)
+                    _LOGGER.info("Export %s (%s)", "limited" if order.limit else "released", order.reason)
+            elif order.limit:
+                self._export_verify(now)
+        except (HomeAssistantError, vol.Invalid) as err:
+            _LOGGER.warning(
+                "The export actuator failed (%s): the export is released and not limited for %d s (%s)",
+                err, EXPORT_RETRY, CAUSE_ACTUATOR,
+            )
+            self._export_fault_until = now + EXPORT_RETRY
+            self._export_state = ManageState()
+            ir.async_create_issue(
+                self.hass, DOMAIN, ISSUE_EXPORT_ACTUATOR, is_fixable=False, severity=ir.IssueSeverity.ERROR,
+                translation_key=ISSUE_EXPORT_ACTUATOR, translation_placeholders={"error": str(err)},
+            )
+            await self.async_release_export(CAUSE_ACTUATOR)
+            return
+        if now >= self._export_fault_until and self._export_fault_until:
+            self._export_fault_until = 0.0
+        if self._export_fault_until == 0.0 and self.export_commanded is not None:
+            ir.async_delete_issue(self.hass, DOMAIN, ISSUE_EXPORT_ACTUATOR)
+
+    def _export_entity(self, key: str) -> tuple[str, State]:
+        """An entity of the actuator and its state; it must exist and be available."""
+        entity_id = self.settings[key]
+        state = self._state(entity_id)
+        if entity_id is None or state is None or state.state == STATE_UNAVAILABLE:
+            raise ExportActuatorError(f"{entity_id or key} is not available")
+        return entity_id, state
+
+    async def _async_export_command(self, limit: bool, now: float) -> None:
+        """Limit or release the export with the actuator chosen (not a limit in %)."""
+        actuator = self.settings[CONF_EXPORT_ACTUATOR]
+        if actuator == EXPORT_ACTUATOR_SCRIPTS:
+            entity_id, _ = self._export_entity(CONF_EXPORT_LIMIT_SCRIPT if limit else CONF_EXPORT_RELEASE_SCRIPT)
+            await self.hass.services.async_call("script", "turn_on", {"entity_id": entity_id}, blocking=True)
+        elif actuator == EXPORT_ACTUATOR_NUMBER_W:
+            entity_id, state = self._export_entity(CONF_EXPORT_NUMBER)
+            await async_set_limit(self.hass, entity_id, self._export_value(limit, state))
+        else:
+            entity_id, _ = self._export_entity(CONF_EXPORT_SWITCH)
+            await async_switch_load(self.hass, entity_id, limit, "")
+        self.export_commanded = limit
+        self._export_written = now
+
+    def _export_value(self, limit: bool, state: State) -> float:
+        """The W written to the export limit: the limited value, or the free one (the entity's maximum without one)."""
+        if limit:
+            return float(self.settings[CONF_EXPORT_LIMITED_VALUE])
+        if (free := self.settings[CONF_EXPORT_FREE_VALUE]) is not None:
+            return float(free)
+        try:
+            return float(state.attributes["max"])
+        except (KeyError, TypeError, ValueError):
+            raise ExportActuatorError(f"{state.entity_id} has no maximum to release the export to") from None
+
+    def _export_verify(self, now: float) -> None:
+        """A switch or a number must still hold the limit some time after it was written."""
+        if self._export_written is None or now - self._export_written < EXPORT_VERIFY:
+            return
+        actuator = self.settings[CONF_EXPORT_ACTUATOR]
+        if actuator == EXPORT_ACTUATOR_SCRIPTS:
+            return
+        if actuator == EXPORT_ACTUATOR_NUMBER_W:
+            entity_id, state = self._export_entity(CONF_EXPORT_NUMBER)
+            value = read_number(state)
+            step = float(state.attributes.get("step") or 1)
+            held = value is not None and abs(value - self._export_value(True, state)) <= step
+        else:
+            entity_id, state = self._export_entity(CONF_EXPORT_SWITCH)
+            held = entity_is_on(state) is True
+        if not held:
+            raise ExportActuatorError(f"{entity_id} does not hold the limit written to it")
+
+    async def _async_export_percent(self, order: ManageOutput, now: float) -> None:
+        """Write the production limit in % the loop asks for, when it moves by a step of the entity."""
+        entity_id, state = self._export_entity(CONF_EXPORT_NUMBER)
+        current = read_number(state)
+        if current is None or order.percent is None:
+            raise ExportActuatorError(f"{entity_id} cannot be read")
+        top = self._export_config.percent_max
+        if order.phase == PHASE_FREE and self.export_commanded is not True:
+            return  # never lowered by SolarSplit: left as it is
+        step = float(state.attributes.get("step") or 1)
+        if abs(order.percent - current) < step and not (order.percent >= top > current):
+            return
+        written = await async_set_limit(self.hass, entity_id, order.percent)
+        lowered = written < top
+        if lowered != (self.export_commanded is True):
+            _LOGGER.info("Export %s (%s)", "limited" if lowered else "released", order.reason)
+        self.export_commanded = lowered
+        self._export_written = now
+
+    async def async_release_export(self, cause: str) -> None:
+        """Release a limit SolarSplit set: on unload, when Home Assistant stops, and when the actuator fails.
+
+        The inverter is never left limited with nobody watching it.
+        """
+        if self.export_mode != EXPORT_MODE_MANAGE or self.export_commanded is not True or self.shadow:
+            return
+        now = dt_util.utcnow().timestamp()
+        try:
+            if self.settings[CONF_EXPORT_ACTUATOR] == EXPORT_ACTUATOR_NUMBER_PERCENT:
+                entity_id, _ = self._export_entity(CONF_EXPORT_NUMBER)
+                await async_set_limit(self.hass, entity_id, self._export_config.percent_max)
+                self.export_commanded = False
+            else:
+                await self._async_export_command(False, now)
+        except (HomeAssistantError, vol.Invalid) as err:
+            _LOGGER.error("Could not release the export (%s): %s", cause, err)
+            return
+        self._export_state = ManageState()
+        _LOGGER.warning("The export limit is released: %s", cause)
 
     # ------------------------------------------------------------------
     # Coordination data messages (docs/coordination-protocol.md, phase 3)
@@ -1843,7 +2242,8 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
     # ------------------------------------------------------------------
 
     def _record_metrics(
-        self, now: float, elapsed: float, meas: Measurements | None, states: list[LoadState], decision: Decision
+        self, now: float, elapsed: float, meas: Measurements | None, states: list[LoadState], decision: Decision,
+        export: ExportView | None = None,
     ) -> None:
         """Hand the cycle to the metrics, and save them when a 5-minute slot closes."""
         local = dt_util.as_local(dt_util.utc_from_timestamp(now))
@@ -1864,6 +2264,8 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             price=self._saving_price(local),
             safety_margin=self.engine_config.safety_margin,
             loads=loads,
+            export_limited=export is not None and export.limited,
+            curtailed_w=None if export is None else export.curtailed_w,
         ))
         if slot != self._metrics_slot:
             # Once per 5-minute slot, and at once when the day changes; not if nothing was added.
@@ -2017,6 +2419,12 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             "grid_source": self.grid_source,
             "backup_switches_today": self.backup_switches,
             "metrics": {"today": self.metrics.summary(), "history": self.metrics.history},
+            "export": {
+                "mode": self.export_mode, "select": self.export_select, "commanded": self.export_commanded,
+                "state": {**asdict(self._export_state), "seen": sorted(self._export_state.seen)},
+                "probe": asdict(self._probe),
+                "forecast_factor": self.forecast_factor.days,
+            },
         }
 
 

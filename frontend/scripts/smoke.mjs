@@ -493,6 +493,64 @@ try {
     same("cockpit: still no errors", await read(ERRORS), []);
   });
 
+  // ----------------------------------------------------------------
+  // Export control: the inverter's export is limited
+  // ----------------------------------------------------------------
+  const CURTAILED = enc([
+    { type: "header", style: "full" },
+    { type: "figures", style: "row", figures: ["curtailed", "solar_used"] },
+    { type: "footer", style: "sentence" },
+  ]);
+  await page(`case=limited&sections=${CURTAILED}`, async ({ read }) => {
+    same("limited: no errors", await read(ERRORS), []);
+    same("limited: chip with the reason", await read(`window.demo.text("[data-export-chip]")`), "Export limited · Sell price");
+    same("limited: the chip is the pill", await read(`window.demo.texts(".pill")`), ["Export limited · Sell price"]);
+    same("limited: figure", await read(`window.demo.text('[data-figure="curtailed"]')`), "1.86kWh");
+    same(
+      "limited: sentence",
+      await read(`window.demo.text("[data-sentence]")`),
+      "Export limited (sell price). The inverter holds back about 1,240 W. Sharing 1,560 W of surplus: Water heater 1,030 W, Pool pump 530 W. Towel rail waits: switch-on delay.",
+    );
+    await read(`window.demo.one("[data-export-chip]").click()`);
+    same("limited: the chip opens its entity", await read(`window.demo.opened.slice(-1)[0]`), "binary_sensor.solarsplit_export_limited");
+  });
+  await page(`case=limited&period=7d&sections=${CURTAILED}`, async ({ read }) => {
+    same("limited: mean of 7 days", await read(`window.demo.text('[data-figure="curtailed"]')`), "0.76kWh");
+  });
+  await page(`case=limited&lang=es&shadow=1&sections=${CURTAILED}`, async ({ read }) => {
+    same("limited: chip in Spanish", await read(`window.demo.text("[data-export-chip]")`), "Exportación limitada · Precio de venta · Modo sombra");
+    same("limited: sentence in Spanish", await read(`/^Exportación limitada \\(precio de venta\\)\\. El inversor recorta unos 1\\.?240 W\\./.test(window.demo.text("[data-sentence]"))`), true);
+  });
+  // Without export control the figure has no entity: it is not drawn.
+  await page(`sections=${CURTAILED}`, async ({ read }) => {
+    same("not limited: no chip", await read(`window.demo.all("[data-export-chip]").length`), 0);
+    same("not limited: no figure", await read(`window.demo.all('[data-figure="curtailed"]').length`), 0);
+  });
+  await page("preset=river&case=limited", async ({ tab, read, settle }) => {
+    same("limited river: no errors", await read(ERRORS), []);
+    same("limited river: one band", await read(`window.demo.all(".plot.curve rect.limit-band").length`), 1);
+    check("limited river: the band has a width", (await read(`parseFloat(window.demo.one(".plot.curve rect.limit-band").getAttribute("width"))`)) > 10);
+    same("limited river: the curtailed area and its line", await read(`[window.demo.all(".plot.curve .area.curtail").length, window.demo.all(".plot.curve .curtail-line").length]`), [1, 1]);
+    check("limited river: the paths are numbers", await read(`window.demo.all(".plot.curve path").every(function (n) { return n.getAttribute("d").length > 8 && n.getAttribute("d").indexOf("NaN") < 0; })`));
+    same("limited river: legend", await read(`window.demo.all("[data-key]").map(function (n) { return n.getAttribute("data-key"); }).slice(-2)`), ["Export limited", "Curtailed (estimated)"]);
+    await hover(tab, read, 0.5);
+    await settle();
+    check("limited river: tooltip", /Curtailed \(est\.\) [\d,]+ W$/.test(await read(TIP)), await read(TIP));
+  });
+  await page("preset=river", async ({ read }) => {
+    same("river: no band without a limit", await read(`window.demo.all(".limit-band, .curtail-line, .area.curtail").length`), 0);
+  });
+  await page("preset=cockpit&case=limited", async ({ tab, read, settle }) => {
+    same("limited strip: no errors", await read(ERRORS), []);
+    same("limited strip: one band", await read(`window.demo.all("i.limit-band[data-limited]").length`), 1);
+    check("limited strip: it ends at now", Math.abs((await read(`(function () { var n = window.demo.one("[data-limited]"); return parseFloat(n.style.left) + parseFloat(n.style.width); })()`)) - 54.76) < 0.02);
+    same("limited strip: legend", await read(`window.demo.all("[data-key]").map(function (n) { return n.getAttribute("data-key"); }).slice(-1)`), ["Export limited"]);
+    same("limited strip: mode", await read(`window.demo.text(".pill")`), "Export limited · Sell price");
+    await hover(tab, read, 0.5);
+    await settle();
+    check("limited strip: tooltip", /Curtailed \(est\.\) [\d,]+ W$/.test(await read(TIP)), await read(TIP));
+  });
+
   // The other styles, in sections of one's own.
   await page(
     `sections=${enc([
@@ -696,7 +754,7 @@ try {
       "preset.custom",
     ]);
     same("editor: rows", await read(`window.demo.all(".row", "editor").map(function (n) { return n.getAttribute("data-section"); })`), ["header", "hero", "split_now", "loads", "figures", "footer"]);
-    same("editor: summaries", await read(`window.demo.texts(".sum", "editor")`), ["Full", "Rings · Day score", "Bar", "Bars", "Row · 3 of 6", "Sentence"]);
+    same("editor: summaries", await read(`window.demo.texts(".sum", "editor")`), ["Full", "Rings · Day score", "Bar", "Bars", "Row · 3 of 7", "Sentence"]);
     same("editor: hidden", await read(`window.demo.texts(".add", "editor")`), ["+ Timeline"]);
     same("editor: nothing is announced as coming soon", await read(`window.demo.all("button:disabled, .soon", "editor").length`), 0);
 
@@ -718,7 +776,7 @@ try {
     await settle();
     same("editor: cockpit is one line of YAML", await read(LAST), { type: "custom:solarsplit-card", preset: "cockpit" });
     same("editor: the preview follows", await read(SECTIONS + "[1]"), "hero hero-gauge");
-    same("editor: summaries of cockpit", await read(`window.demo.texts(".sum", "editor")`), ["Full", "Gauge · Day score", "Tiles · 4 of 6", "Priorities", "Strip", "Last decision"]);
+    same("editor: summaries of cockpit", await read(`window.demo.texts(".sum", "editor")`), ["Full", "Gauge · Day score", "Tiles · 4 of 7", "Priorities", "Strip", "Last decision"]);
     await read(click('[data-choice="preset.rings"]'));
     await settle();
     same("editor: rings is the default", await read(LAST), { type: "custom:solarsplit-card" });
@@ -778,7 +836,8 @@ try {
     await read(click('[data-choice="figures.production"]'));
     await settle();
     same("editor: figures", await read(`${LAST}.sections[3]`), { type: "figures", style: "tiles", figures: ["savings", "avoidable_spill", "grid_with_sun", "budget", "production"] });
-    same("editor: summary of the figures", await read(`window.demo.text('[data-summary="figures"]', "editor")`), "Tiles · 5 of 6");
+    same("editor: summary of the figures", await read(`window.demo.text('[data-summary="figures"]', "editor")`), "Tiles · 5 of 7");
+    same("editor: the curtailed energy is offered", await read(`window.demo.text('[data-choice="figures.curtailed"]', "editor")`), "Curtailed");
     await read(click('[data-section="figures"] .hide'));
     await settle();
     same("editor: hidden with its options", await read(`${LAST}.sections.filter(function (s) { return s.hidden; })`), [

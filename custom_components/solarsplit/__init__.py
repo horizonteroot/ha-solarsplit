@@ -10,6 +10,7 @@ from homeassistant.helpers import label_registry as lr
 
 from .const import DOMAIN, LABEL_NAME, LEGACY_LABEL_ID
 from .coordinator import SolarSplitCoordinator
+from .export_control import CAUSE_STOP, CAUSE_UNLOAD
 from .frontend import async_register_frontend, async_unregister_frontend
 from .settings import (
     DEFAULTS,
@@ -22,7 +23,9 @@ from .websocket import async_register as async_register_websocket
 
 __all__ = ["DEFAULTS", "LOAD_DEFAULTS", "get_settings", "load_settings"]
 
-PLATFORMS: list[Platform] = [Platform.BINARY_SENSOR, Platform.NUMBER, Platform.SENSOR, Platform.SWITCH]
+PLATFORMS: list[Platform] = [
+    Platform.BINARY_SENSOR, Platform.NUMBER, Platform.SELECT, Platform.SENSOR, Platform.SWITCH,
+]
 
 type SolarSplitConfigEntry = ConfigEntry[SolarSplitCoordinator]
 
@@ -47,18 +50,26 @@ async def async_setup_entry(hass: HomeAssistant, entry: SolarSplitConfigEntry) -
         coordinator.save_memory()
         coordinator.save_metrics()
 
+    async def _release_on_stop(_: Event) -> None:
+        # Nobody watches the inverter once Home Assistant is down: a limit SolarSplit set is released.
+        await coordinator.async_release_export(CAUSE_STOP)
+        coordinator.save_memory()
+
     entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _save_on_stop))
+    entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _release_on_stop))
     await coordinator.coordination.async_start()
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: SolarSplitConfigEntry) -> bool:
-    """Unload a config entry: give regulable loads their maximum back and save the loop's memory and the metrics.
+    """Unload a config entry: give regulable loads their maximum back, release an export limit SolarSplit
+    set, and save the loop's memory and the metrics.
 
     Nothing is published to a grid-feed load from here on: its own watchdog takes over.
     """
     await entry.runtime_data.coordination.async_stop()
     await entry.runtime_data.async_release_limits()
+    await entry.runtime_data.async_release_export(CAUSE_UNLOAD)
     entry.runtime_data.clear_issues()
     await entry.runtime_data.async_save_memory()
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)

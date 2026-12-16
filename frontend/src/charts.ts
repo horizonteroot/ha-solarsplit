@@ -5,7 +5,7 @@ import { html, nothing, svg, type TemplateResult } from "lit";
 import type { Context, Drawn } from "./context";
 import { clamp } from "./data";
 import { clock, hourTick, t, watts } from "./i18n";
-import { bucketAt, runs, type Bucket, type Line } from "./line";
+import { bucketAt, limitedRuns, runs, type Bucket, type Line } from "./line";
 
 const WIDTH = 1000;
 const HEIGHT = 300;
@@ -81,6 +81,13 @@ export function tipLines(ctx: Context, line: Line, bucket: Bucket): Array<{ tone
   }
   if (bucket.avoidable >= 1) {
     rows.push({ tone: "hatch", name: t(lang, "legend_avoidable"), value: watts(lang, bucket.avoidable) });
+  }
+  if (bucket.limited) {
+    rows.push({
+      tone: "limited",
+      name: t(lang, bucket.curtailed >= 1 ? "tip_curtailed" : "legend_limited"),
+      value: bucket.curtailed >= 1 ? watts(lang, bucket.curtailed) : "",
+    });
   }
   return rows;
 }
@@ -190,6 +197,8 @@ export function legend(ctx: Context, line: Line, exported: boolean): Drawn {
   if (line.avoidable) keys.push(["hatch", t(lang, "legend_avoidable")]);
   if (exported && line.exported) keys.push(["spill", t(lang, "legend_exported")]);
   if (line.grid) keys.push(["gridc", t(lang, "legend_grid")]);
+  if (line.limited) keys.push(["limited", t(lang, "legend_limited")]);
+  if (exported && line.curtailed) keys.push(["curtail", t(lang, "legend_curtailed")]);
   if (!keys.length) return nothing;
   return html`<div class="keys chart-keys">
     ${keys.map(
@@ -213,6 +222,16 @@ export function curve(ctx: Context, line: Line, key: string, classes: string): T
   const ids = line.loads;
   const layers: TemplateResult[] = [];
   const tops: string[] = [];
+  const held: string[] = [];
+  // The stretches with the export limited, shaded behind everything else.
+  const bands = limitedRuns(line).map((run) => {
+    const left = (run.first / count) * WIDTH;
+    let right = ((run.first + run.count) / count) * WIDTH;
+    if (now !== null && now < right) right = Math.max(now, left + 2);
+    return svg`<rect class="limit-band" x=${fixed(left)} y="0" width=${fixed(right - left)} height=${fixed(
+      base,
+    )}></rect>`;
+  });
 
   // Stretches of consecutive buckets with data: a gap breaks the curve.
   let i = 0;
@@ -249,6 +268,16 @@ export function curve(ctx: Context, line: Line, key: string, classes: string): T
       layers.push(svg`<path class="area avoid" d=${area(avoidable, lower)}></path>
         <path d=${area(avoidable, lower)} fill="url(#ss-hatch-${key})"></path>`);
     }
+    if (line.curtailed) {
+      // What the inverter held back, estimated: over the surplus that was measured.
+      const possible = level(
+        (bucket) => Math.max(bucket.surplus, taken(bucket) + bucket.avoidable) + bucket.curtailed,
+      );
+      layers.push(svg`<path class="area curtail" d=${area(possible, top)}></path>`);
+      const any = padded.map((bucket) => bucket.curtailed >= 1);
+      const from = any.indexOf(true);
+      if (from >= 0) held.push(along(possible.slice(Math.max(from - 1, 0), any.lastIndexOf(true) + 2), true));
+    }
     if (line.grid) {
       const grid = level(() => 0).map(
         ([x], index): Point => [x, base + Math.min(padded[index].import * scale, below)],
@@ -278,14 +307,19 @@ export function curve(ctx: Context, line: Line, key: string, classes: string): T
           <rect class="hatch-ink" width="6" height="14"></rect>
         </pattern>
       </defs>
-      ${layers}
+      ${bands} ${layers}
       <path class="axis" d="M0 ${fixed(base)}H${WIDTH}"></path>
+      ${held.map((d) => svg`<path class="curtail-line" d=${d}></path>`)}
       ${tops.map((d) => svg`<path class="surplus" d=${d}></path>`)}
     </svg>`,
   );
 }
 
-/** The strip of the day: what each stretch went to, one colour per load. */
+/**
+ * The strip of the day: what each stretch went to, one colour per load. The
+ * stretches with the export limited are marked over them, so a loaded stretch
+ * does not hide it.
+ */
 export function strip(ctx: Context, line: Line, key: string): TemplateResult {
   const count = line.buckets.length;
   const end = line.now === null ? 100 : place(line, line.now);
@@ -313,6 +347,13 @@ export function strip(ctx: Context, line: Line, key: string): TemplateResult {
             )}%;height:${share.toFixed(2)}%"
           ></i>`;
         });
+      })}
+      ${limitedRuns(line).map((run) => {
+        const left = (run.first / count) * 100;
+        const width = Math.min(((run.first + run.count) / count) * 100, Math.max(end, left + 0.4)) - left;
+        return html`<i class="limit-band" data-limited style="left:${left.toFixed(2)}%;width:${width.toFixed(
+          2,
+        )}%;top:0;height:100%"></i>`;
       })}
     </div>`,
   );

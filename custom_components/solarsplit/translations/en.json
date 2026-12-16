@@ -11,7 +11,6 @@
           "export_sensor": "Grid export sensor",
           "import_sensor": "Grid import sensor",
           "pv_sensor": "PV power sensor",
-          "zero_injection_entity": "Zero-injection mode entity",
           "global_condition": "Global condition",
           "cycle_interval": "Cycle interval",
           "safety_margin": "Safety margin",
@@ -45,8 +44,7 @@
         "data_description": {
           "export_sensor": "Power exported to the grid, in W. With the import sensor, instead of a signed grid sensor.",
           "import_sensor": "Power imported from the grid, in W. With the export sensor, instead of a signed grid sensor.",
-          "pv_sensor": "PV production, in W. Needed for zero-injection mode.",
-          "zero_injection_entity": "When this entity is on, the inverter limits export and the loop probes loads instead.",
+          "pv_sensor": "PV production, in W. Needed to learn the house's base load and to estimate what the inverter holds back while its export is limited.",
           "global_condition": "When this entity is off, the loop switches off the loads it switched on that respect it, and leaves the rest as they are.",
           "cycle_interval": "How often the control loop runs.",
           "safety_margin": "Power never handed out to loads.",
@@ -92,7 +90,6 @@
           "export_sensor": "Grid export sensor",
           "import_sensor": "Grid import sensor",
           "pv_sensor": "PV power sensor",
-          "zero_injection_entity": "Zero-injection mode entity",
           "global_condition": "Global condition",
           "cycle_interval": "Cycle interval",
           "safety_margin": "Safety margin",
@@ -126,8 +123,7 @@
         "data_description": {
           "export_sensor": "Power exported to the grid, in W. With the import sensor, instead of a signed grid sensor.",
           "import_sensor": "Power imported from the grid, in W. With the export sensor, instead of a signed grid sensor.",
-          "pv_sensor": "PV production, in W. Needed for zero-injection mode.",
-          "zero_injection_entity": "When this entity is on, the inverter limits export and the loop probes loads instead.",
+          "pv_sensor": "PV production, in W. Needed to learn the house's base load and to estimate what the inverter holds back while its export is limited.",
           "global_condition": "When this entity is off, the loop switches off the loads it switched on that respect it, and leaves the rest as they are.",
           "cycle_interval": "How often the control loop runs.",
           "safety_margin": "Power never handed out to loads.",
@@ -158,11 +154,62 @@
           "score_use_weight": "Weight of the Solar use percentage in the Day score sensor (see docs/metrics.md). Only the proportion between the two weights matters: 60 and 40 is the same as 3 and 2. It changes nothing in how the surplus is shared.",
           "score_objectives_weight": "Weight of the Objectives met percentage in the Day score sensor. When one of the two percentages is unknown, the other one is the whole score. With both weights at 0 the score is their plain mean."
         }
+      },
+      "export_control": {
+        "title": "Export control",
+        "description": "Whether and how the inverter's export is limited, and how SolarSplit keeps sharing the surplus meanwhile. With the mode off nothing changes. See docs/export-control.md for the modes, the actuators and recipes for each inverter brand.",
+        "data": {
+          "export_mode": "Mode",
+          "zero_injection_entity": "Export-limited entity",
+          "export_actuator": "Actuator",
+          "export_switch": "Limit switch",
+          "export_limit_script": "Script that limits",
+          "export_release_script": "Script that releases",
+          "export_number": "Limit number entity",
+          "export_limited_value": "Value while limited",
+          "export_free_value": "Value while free",
+          "export_target": "Export target",
+          "export_step": "Maximum step per cycle",
+          "export_deadband": "Dead band",
+          "export_percent_min": "Minimum limit",
+          "export_percent_max": "Maximum limit",
+          "export_price_threshold": "Sell price threshold",
+          "export_wait": "Time with leftover export",
+          "export_min_power": "Leftover export power",
+          "export_condition": "Condition entity",
+          "export_measure_interval": "Release to measure every",
+          "export_measure_time": "Length of a release to measure"
+        },
+        "data_description": {
+          "export_mode": "Off: as before, the export-limited entity (if any) only pauses the loop. Follow: something else limits the export; SolarSplit does not touch the inverter and keeps sharing by probing loads. Manage: SolarSplit decides when to limit and does it with the actuator below.",
+          "zero_injection_entity": "Off and follow modes. An entity that is on while something else limits the export. In follow mode it also needs the PV power sensor and a solar forecast, to estimate what the inverter holds back.",
+          "export_actuator": "Manage mode. Switch: a switch or input boolean that is on while limited. Scripts: one script to limit and one to release. Number in W: an export limit in W. Number in %: a production limit in %, regulated in a closed loop.",
+          "export_switch": "Switch actuator. A switch or input boolean: SolarSplit turns it on to limit the export and off to release it.",
+          "export_limit_script": "Scripts actuator. Run once every time the export must be limited.",
+          "export_release_script": "Scripts actuator. Run once every time the export must be released.",
+          "export_number": "Number actuators. The number with the export limit in W, or with the production limit in %.",
+          "export_limited_value": "Number in W. Written to the entity to limit the export.",
+          "export_free_value": "Number in W. Written to the entity to release the export. Empty: the maximum of the entity.",
+          "export_target": "Number in %. The export the loop holds while limited.",
+          "export_step": "Number in %. The largest change of the limit in one cycle.",
+          "export_deadband": "Number in %. The limit is not moved while the export is within this distance of the target.",
+          "export_percent_min": "Number in %. The limit never goes below it.",
+          "export_percent_max": "Number in %. The limit while free, and its top while limited.",
+          "export_price_threshold": "Manage mode. The export is limited only while the price of the sell price sensor is below this value, per kWh.",
+          "export_wait": "Manage mode. The export is limited only after this long exporting more than the power below while no managed load could take it: loads are filled first.",
+          "export_min_power": "Manage mode. Export above which that time counts.",
+          "export_condition": "Manage mode, optional. While this entity is off, or cannot be read, the export is not limited.",
+          "export_measure_interval": "Manage mode. While limited, the export is released for a short window at least this often, to measure the real surplus and share it; also as soon as a load starts to want the sun.",
+          "export_measure_time": "Manage mode. How long that window lasts; it is held longer while a load can still take what is exported."
+        }
       }
     },
     "error": {
       "grid_sensors": "Choose either the signed grid sensor, or both the export and the import sensors.",
-      "backup_grid_sensor": "The backup grid sensor must be different from the main grid sensors."
+      "backup_grid_sensor": "The backup grid sensor must be different from the main grid sensors.",
+      "export_entity_required": "This entity is needed for the mode and the actuator chosen.",
+      "export_price_sensor": "Manage mode needs the sell price sensor, set in the previous step.",
+      "export_percent_range": "The minimum limit must be below the maximum limit."
     }
   },
   "config_subentries": {
@@ -517,6 +564,21 @@
         "export_negative": "Export is negative",
         "export_positive": "Export is positive"
       }
+    },
+    "export_mode": {
+      "options": {
+        "off": "Off",
+        "follow": "Follow (something else limits)",
+        "manage": "Manage (SolarSplit limits)"
+      }
+    },
+    "export_actuator": {
+      "options": {
+        "switch": "Switch",
+        "scripts": "Scripts",
+        "number_w": "Number in W (export limit)",
+        "number_percent": "Number in % (production limit)"
+      }
     }
   },
   "entity": {
@@ -559,7 +621,7 @@
         "name": "Mode",
         "state": {
           "normal": "Normal",
-          "zero_injection": "Zero injection",
+          "zero_injection": "Export limited",
           "paused": "Paused",
           "no_solar": "No solar production"
         }
@@ -609,7 +671,7 @@
               "variable": "Regulated externally",
               "global_shutdown": "Global condition off: switching off",
               "grid_unknown": "Grid reading missing or frozen",
-              "mode_unknown": "Zero-injection entity unknown",
+              "mode_unknown": "Export-limited entity unknown",
               "global_unknown": "Global condition unknown",
               "condition_unknown": "Usage condition unknown",
               "switched_off": "Switched off externally",
@@ -675,7 +737,7 @@
               "variable": "Regulated externally",
               "global_shutdown": "Global condition off: switching off",
               "grid_unknown": "Grid reading missing or frozen",
-              "mode_unknown": "Zero-injection entity unknown",
+              "mode_unknown": "Export-limited entity unknown",
               "global_unknown": "Global condition unknown",
               "condition_unknown": "Usage condition unknown",
               "switched_off": "Switched off externally",
@@ -811,7 +873,7 @@
           "variable": "Regulated externally",
           "global_shutdown": "Global condition off: switching off",
           "grid_unknown": "Grid reading missing or frozen",
-          "mode_unknown": "Zero-injection entity unknown",
+          "mode_unknown": "Export-limited entity unknown",
           "global_unknown": "Global condition unknown",
           "condition_unknown": "Usage condition unknown",
           "switched_off": "Switched off externally",
@@ -971,6 +1033,40 @@
       },
       "savings_today": {
         "name": "Savings today"
+      },
+      "export_reason": {
+        "name": "Export limit reason",
+        "state": {
+          "price": "Sell price",
+          "manual": "Manual",
+          "follow": "Limited by something else",
+          "none": "None"
+        }
+      },
+      "curtailment": {
+        "name": "Estimated curtailment",
+        "state_attributes": {
+          "possible": {
+            "name": "Possible production"
+          },
+          "forecast_factor": {
+            "name": "Forecast factor"
+          },
+          "offered": {
+            "name": "Offered to the loads"
+          },
+          "retry_at": {
+            "name": "Next probe"
+          }
+        }
+      },
+      "curtailed_today": {
+        "name": "Curtailed energy today",
+        "state_attributes": {
+          "average_7d": {
+            "name": "7-day average"
+          }
+        }
       }
     },
     "switch": {
@@ -1011,6 +1107,44 @@
             "name": "Decisions on hold"
           }
         }
+      },
+      "export_limited": {
+        "name": "Export limited",
+        "state_attributes": {
+          "reason": {
+            "name": "Reason",
+            "state": {
+              "price": "Sell price",
+              "manual": "Manual",
+              "follow": "Limited by something else",
+              "none": "None"
+            }
+          },
+          "phase": {
+            "name": "Phase",
+            "state": {
+              "free": "Free",
+              "limited": "Limited",
+              "measuring": "Released to measure"
+            }
+          },
+          "would_limit": {
+            "name": "Would limit (shadow mode)"
+          },
+          "limit_percent": {
+            "name": "Production limit"
+          }
+        }
+      }
+    },
+    "select": {
+      "export": {
+        "name": "Export",
+        "state": {
+          "auto": "Auto",
+          "limited": "Limited",
+          "free": "Free"
+        }
       }
     }
   },
@@ -1034,6 +1168,14 @@
     "load_switched_off_kept": {
       "title": "{load} is blocked: something else switched it off",
       "description": "The load {load} was switched off by something other than SolarSplit (a safety cut, a person, an automation) at {since}. SolarSplit never switches such a load back on, so it is blocked with the reason Switched off externally and is not managed: it gets no surplus, and no grid hours for its daily minimum.\n\n**Clear external-off block at day change** is off for this load, so the block does not end at the day change: it stays until the load is switched on again. To unblock it now, switch the **Manage** switch of the load off and on again. This notice goes away by itself when the block ends."
+    },
+    "export_no_estimate": {
+      "title": "Follow mode cannot probe: no PV sensor or no solar forecast",
+      "description": "Export control is in follow mode, but SolarSplit cannot estimate what the inverter holds back: that needs the **PV power sensor** and at least one **solar forecast** entry. Until both are set, the loop only pauses while the export is limited, as it did before.\n\nSet them in **Settings → Devices & services → SolarSplit → Configure**; this notice goes away after that."
+    },
+    "export_actuator_failed": {
+      "title": "The export actuator failed",
+      "description": "SolarSplit could not limit or release the export with the actuator chosen: {error}.\n\nThe export has been released and is not limited for a few minutes; then it is tried again. Check the entities of the actuator in **Settings → Devices & services → SolarSplit → Configure → Export control**. To control the export by hand, use the **Export** select instead of the actuator's own entities. This notice goes away once the actuator works."
     }
   }
 }

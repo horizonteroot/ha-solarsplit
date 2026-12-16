@@ -29,6 +29,7 @@ from .coordination import STATES as COORDINATION_STATES
 from .coordinator import LOAD_STATES, MODES, CycleResult, LoadView
 from .engine import Action, Reason
 from .entity import SolarSplitEntity
+from .export_control import REASONS as EXPORT_REASONS
 from .learning import MIN_MEASUREMENTS
 
 ACTION_OPTIONS = [action.value for action in Action]
@@ -36,7 +37,7 @@ REASON_OPTIONS = [reason.value for reason in Reason]
 # Energy sensors of the day and the total of the metrics each one shows.
 ENERGY_FIELDS = {
     "solar_used_today": "solar_used", "avoidable_spill_today": "spill_avoidable",
-    "grid_with_sun_today": "grid_with_sun",
+    "grid_with_sun_today": "grid_with_sun", "curtailed_today": "curtailed",
 }
 
 
@@ -60,6 +61,12 @@ async def async_setup_entry(
         PercentSensor(coordinator, "objectives_met"),
         PercentSensor(coordinator, "day_score"),
     ])
+    if coordinator.export_entities:
+        async_add_entities([
+            ExportReasonSensor(coordinator, "export_reason"),
+            CurtailmentSensor(coordinator, "curtailment"),
+            EnergyTodaySensor(coordinator, "curtailed_today"),
+        ])
     if coordinator.settings[CONF_BUY_PRICE_SENSOR] is not None:
         async_add_entities([SavingsSensor(coordinator, "savings_today")])
     for load in coordinator.loads:
@@ -168,6 +175,44 @@ class ModeSensor(SolarSplitEntity, SensorEntity):
         return self.coordinator.data.mode
 
 
+class ExportReasonSensor(SolarSplitEntity, SensorEntity):
+    """Why the export is limited: the price, the user, something else, or none (docs/export-control.md)."""
+
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = EXPORT_REASONS
+
+    @property
+    def native_value(self) -> str:
+        """Reason of the last cycle."""
+        return self.coordinator.data.export.reason
+
+
+class CurtailmentSensor(SolarSplitEntity, SensorEntity):
+    """Solar power the inverter is estimated to hold back while its export is limited."""
+
+    _attr_device_class = SensorDeviceClass.POWER
+    _attr_native_unit_of_measurement = UnitOfPower.WATT
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 0
+
+    @property
+    def native_value(self) -> float | None:
+        """W held back; 0 while not limited, unknown while limited and not estimable."""
+        value = self.coordinator.data.export.curtailed_w
+        return None if value is None else round(value)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """The production possible now, the learned forecast factor, and what probing offers the loads."""
+        export = self.coordinator.data.export
+        return {
+            "possible": None if export.possible_w is None else round(export.possible_w),
+            "forecast_factor": round(export.factor, 3),
+            "offered": round(export.offered_w),
+            "retry_at": None if export.retry_at is None else _iso(export.retry_at),
+        }
+
+
 class GridSourceSensor(SolarSplitEntity, SensorEntity):
     """Where the grid reading comes from: the main sensors, the backup one, or none of them."""
 
@@ -228,7 +273,7 @@ class TodaySensor(SolarSplitEntity, SensorEntity):
 
 
 class EnergyTodaySensor(TodaySensor):
-    """Energy of the day: solar used by the managed loads, avoidable spill, or grid they took with sun."""
+    """Energy of the day: solar used by the managed loads, avoidable spill, grid they took with sun, or curtailed."""
 
     _attr_device_class = SensorDeviceClass.ENERGY
     _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
@@ -249,6 +294,8 @@ class EnergyTodaySensor(TodaySensor):
                 "production": None if day.production is None else round(day.production, 3),
                 "loads": metrics.load_breakdown(),
             }
+        if self._attr_translation_key == "curtailed_today":
+            return {"average_7d": metrics.average("curtailed", 3)}
         if self._attr_translation_key == "avoidable_spill_today":
             return {
                 "spill_total": round(day.spill_total, 3),

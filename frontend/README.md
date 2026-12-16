@@ -181,5 +181,5 @@ npm run shots -- --out=/tmp/card
 writes the pictures of the README and of `docs/card.md` into the directory
 given (`images/card/` without `--out`): the three presets, the light theme, a
 360 px phone and the editor. Other moments (`card-night`, `card-blocked`,
-`card-evening`, `card-tooltip`…) are written when asked for by name. The card
+`card-evening`, `card-tooltip`, `card-export-limited`…) are written when asked for by name. The card
 is in English in them (texts, numbers and hours), with example data.

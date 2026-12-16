@@ -110,6 +110,8 @@ class CycleSample:
     price: float | None = None  # buy less sell price now, per kWh; None: unknown
     safety_margin: float = 0  # W: export up to it is the margin at work, never avoidable
     loads: tuple[LoadSample, ...] = ()
+    export_limited: bool = False  # the inverter's export is limited now (docs/export-control.md)
+    curtailed_w: float | None = None  # W it is estimated to hold back; None: unknown, or not limited
 
 
 def shown_reason(state: LoadState, decision: Decision) -> Reason:
@@ -262,6 +264,7 @@ class Day:
     spill_avoidable: float = 0.0
     spill_total: float = 0.0
     spill_while_blocked: float = 0.0
+    curtailed: float = 0.0  # solar energy the inverter held back while its export was limited (estimated)
     production: float | None = None  # None: no PV reading yet
     savings: float | None = None  # None: no price yet
     measured_s: float = 0.0  # s integrated
@@ -270,8 +273,8 @@ class Day:
 
 
 # A 5-minute slot: seconds measured, Wh exported, imported and avoidable, Wh and seconds
-# of PV; "l" holds the Wh of each load.
-_EMPTY_SLOT = {"s": 0.0, "e": 0.0, "i": 0.0, "a": 0.0, "p": 0.0, "ps": 0.0}
+# of PV, Wh curtailed and seconds with the export limited; "l" holds the Wh of each load.
+_EMPTY_SLOT = {"s": 0.0, "e": 0.0, "i": 0.0, "a": 0.0, "p": 0.0, "ps": 0.0, "c": 0.0, "x": 0.0}
 
 
 def _restore(cls: type, data: Any) -> Any:
@@ -314,6 +317,9 @@ class Metrics:
         measuring = sample.solar and not sample.maintenance
         grid = sample.export_w is not None and sample.import_w is not None
         export = imported = avoidable = 0.0
+        # What a limited inverter holds back is surplus too: the part a load could have
+        # taken is avoidable spill, like an export; the rest is not.
+        curtailed = max(sample.curtailed_w or 0.0, 0.0) if sample.export_limited else 0.0
         if grid:
             net = sample.export_w - sample.import_w
             export, imported = max(net, 0.0), max(-net, 0.0)
@@ -322,7 +328,8 @@ class Metrics:
             managed = [load for load in sample.loads if load.managed and load.power_w]
             power = sum(load.power_w for load in managed)
             solar = max(power - imported, 0.0)
-            avoidable, blocked = spill_split(export, sample.loads, sample.safety_margin)
+            avoidable, blocked = spill_split(export + curtailed, sample.loads, sample.safety_margin)
+            day.curtailed += curtailed * kwh
             day.solar_used += solar * kwh
             day.grid_with_sun += min(imported, power) * kwh
             day.spill_total += export * kwh
@@ -340,7 +347,7 @@ class Metrics:
                 day.savings = (day.savings or 0.0) + solar * kwh * sample.price
         self._objectives(sample, seconds if measuring else 0.0)
         if grid and not sample.maintenance and seconds > 0:
-            self._slot(sample, seconds, export, imported, avoidable)
+            self._slot(sample, seconds, export, imported, avoidable, curtailed if measuring else 0.0)
 
     def _objectives(self, sample: CycleSample, seconds: float) -> None:
         """Update every load's objective; `seconds` is the time with sun this cycle adds."""
@@ -395,7 +402,10 @@ class Metrics:
             }
         self.objectives = current
 
-    def _slot(self, sample: CycleSample, seconds: float, export: float, imported: float, avoidable: float) -> None:
+    def _slot(
+        self, sample: CycleSample, seconds: float, export: float, imported: float, avoidable: float,
+        curtailed: float = 0.0,
+    ) -> None:
         """Add the cycle to its 5-minute slot. Energies in Wh."""
         wh = seconds / 3600
         slot = self.lines.setdefault(sample.day, {}).setdefault(
@@ -405,6 +415,9 @@ class Metrics:
         slot["e"] += export * wh
         slot["i"] += imported * wh
         slot["a"] += avoidable * wh
+        slot["c"] += curtailed * wh
+        if sample.export_limited:
+            slot["x"] += seconds
         if sample.pv_w is not None:
             slot["p"] += max(sample.pv_w, 0.0) * wh
             slot["ps"] += seconds
@@ -448,10 +461,10 @@ class Metrics:
             return None
         return day_score(self.solar_use, self.objectives_met, self.use_weight, self.objectives_weight)
 
-    def average(self, key: str) -> float | None:
-        """Mean of a percentage over the days in the history that have it."""
+    def average(self, key: str, digits: int = 1) -> float | None:
+        """Mean of a value of the summaries over the days in the history that have it."""
         values = [day[key] for day in self.history if day.get(key) is not None]
-        return round(sum(values) / len(values), 1) if values else None
+        return round(sum(values) / len(values), digits) if values else None
 
     def load_breakdown(self) -> dict[str, dict[str, Any]]:
         """Per load, by name: the solar energy it took and its objective."""
@@ -476,6 +489,7 @@ class Metrics:
             "spill_avoidable": _kwh(day.spill_avoidable),
             "spill_total": _kwh(day.spill_total),
             "spill_while_blocked": _kwh(day.spill_while_blocked),
+            "curtailed": _kwh(day.curtailed),
             "production": _kwh(day.production),
             "savings": None if day.savings is None else round(day.savings, 4),
             "solar_use": _percent(self.solar_use),
@@ -513,6 +527,9 @@ class Metrics:
                 "loads": {load_id: round(wh * mean) for load_id, wh in slot["l"].items()},
                 "avoidable": slot["a"] * mean >= 1,
                 "avoidable_spill": round(slot["a"] * mean),
+                # Limited for at least half of what was measured; the mean W held back (estimated).
+                "export_limited": slot["x"] * 2 >= slot["s"],
+                "curtailed": round(slot["c"] * mean),
             }
         return result
 

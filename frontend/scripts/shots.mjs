@@ -32,6 +32,8 @@ const SHOTS = [
   { name: "card-evening", query: "preset=river&case=evening", extra: true },
   { name: "card-evening-es", query: "preset=cockpit&case=evening&lang=es", extra: true },
   { name: "card-tooltip", query: "preset=river", probe: 0.42, extra: true },
+  { name: "card-export-limited", query: "preset=river&case=limited", extra: true },
+  { name: "card-export-limited-cockpit", query: "preset=cockpit&case=limited", extra: true },
 ];
 
 const RECT = (tag) => `(function () {

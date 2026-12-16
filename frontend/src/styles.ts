@@ -695,6 +695,9 @@ export const cardStyles = css`
   .v.grid {
     color: var(--ss-grid);
   }
+  .v.bad {
+    color: var(--ss-bad);
+  }
 
   /* Footer */
   .footer {
@@ -823,6 +826,22 @@ export const cardStyles = css`
     fill: var(--ss-grid);
     opacity: 0.8;
   }
+  .limit-band {
+    fill: var(--ss-bad);
+    opacity: 0.1;
+  }
+  .area.curtail {
+    fill: var(--ss-bad);
+    opacity: 0.16;
+  }
+  .curtail-line {
+    fill: none;
+    stroke: var(--ss-bad);
+    stroke-width: 1.5;
+    stroke-dasharray: 5 4;
+    stroke-linecap: round;
+    vector-effect: non-scaling-stroke;
+  }
   .axis {
     fill: none;
     stroke: var(--ss-muted);
@@ -874,6 +893,19 @@ export const cardStyles = css`
   }
   .sunline {
     background: var(--ss-sun);
+  }
+  .strip-bar i.limit-band {
+    background: var(--ss-bad-soft);
+    box-shadow: inset 0 3px 0 var(--ss-bad);
+    pointer-events: none;
+  }
+  .limited {
+    background: var(--ss-bad-soft);
+    box-shadow: inset 0 0 0 1px var(--ss-bad);
+  }
+  .curtail {
+    background: var(--ss-bad);
+    opacity: 0.55;
   }
   .now {
     position: absolute;

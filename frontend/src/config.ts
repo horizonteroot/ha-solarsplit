@@ -38,6 +38,7 @@ export const FIGURES: FigureKey[] = [
   "budget",
   "solar_used",
   "production",
+  "curtailed",
 ];
 /** Figures of a style when the section does not list them. */
 export const DEFAULT_FIGURES: Record<string, FigureKey[]> = {

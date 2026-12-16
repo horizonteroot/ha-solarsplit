@@ -35,7 +35,7 @@ from custom_components.solarsplit.diagnostics import async_get_config_entry_diag
 from custom_components.solarsplit.metrics import Metrics
 from custom_components.solarsplit.settings import get_settings
 
-from .test_config_flow import _submit
+from .test_config_flow import _export_step, _submit
 from .test_coordinator import (
     AC,
     ENTRY_ID,
@@ -423,6 +423,7 @@ async def test_websocket_day_line(
     assert measured[284] == {
         "seconds": 240, "production": 2000, "export": 500, "import": 0,
         "loads": {_sid("switch.water_heater"): 800}, "avoidable": True, "avoidable_spill": 500,
+        "export_limited": False, "curtailed": 0,
     }
     assert (measured[285]["seconds"], measured[286]["seconds"]) == (300, 60)
     assert result["summary"]["solar_used"] == pytest.approx(0.8 * 10 / 60, abs=1e-3)
@@ -474,6 +475,7 @@ async def test_websocket_day_line(
     assert result["slots"][4] == {
         "seconds": 240, "production": 2000, "export": 0, "import": 150,
         "loads": {_sid("switch.water_heater"): 800}, "avoidable": False, "avoidable_spill": 0,
+        "export_limited": False, "curtailed": 0,
     }
 
     # A day that is not kept: no line, no summary.
@@ -520,6 +522,7 @@ async def test_the_score_weights_are_options(hass: HomeAssistant, freezer: Froze
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], _submit(result, {CONF_SCORE_USE_WEIGHT: 20, CONF_SCORE_OBJECTIVES_WEIGHT: 80})
     )
+    result = await _export_step(hass, result)
     await hass.async_block_till_done()
     # Reloaded with the new weights, and the day measured so far is kept.
     assert _value(hass, "solar_use") == use

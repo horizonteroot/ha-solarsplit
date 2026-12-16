@@ -46,7 +46,7 @@ The first style of each is its default.
 
 | Section | Style | What it draws |
 | --- | --- | --- |
-| `header` | `full` | The mark, the title, "free · assigned" in W and the mode as a pill. |
+| `header` | `full` | The mark, the title, "free · assigned" in W and the mode as a pill. While the inverter's export is limited, the pill is the **Export limited** chip, with the reason (sell price, manual, by the inverter). |
 | | `minimal` | The title and the mode as a dot. |
 | `hero` | `rings` | Three concentric rings (solar use, objectives met, no grid) around the chosen figure, with a legend. |
 | | `gauge` | A 270° gauge of the chosen figure, its difference with the 7-day mean and the three values under it. |
@@ -62,7 +62,7 @@ The first style of each is its default.
 | | `inline` | Three centred figures without a box. |
 | `timeline` | `strip` | The day as a strip: what each stretch went to. |
 | | `curve` | The curve of the day's surplus, small. |
-| `footer` | `sentence` | One sentence: what SolarSplit is doing now and why. |
+| `footer` | `sentence` | One sentence: what SolarSplit is doing now and why. It starts with the export limit and what the inverter holds back, while there is one. |
 | | `last_decision` | The last switch: action, load, how long ago and its reason. |
 
 Options of a section, besides `type` and `style`:
@@ -72,7 +72,7 @@ Options of a section, besides `type` and `style`:
 | any | `hidden` | `false` | The section is kept in the config, with its options, but not drawn. |
 | `hero` | `metric` | `day_score` | The figure of the hero: `day_score`, `solar_use` or `objectives_met`. |
 | `loads` | `loads` | all with something to show | The loads to list, by name or by ID. |
-| `figures` | `figures` | by style | The figures to show, in order: `savings`, `avoidable_spill`, `grid_with_sun`, `budget`, `solar_used`, `production`. `tiles` shows `savings`, `avoidable_spill`, `grid_with_sun` and `budget`; `row` and `inline` the first three, and never more than three. |
+| `figures` | `figures` | by style | The figures to show, in order: `savings`, `avoidable_spill`, `grid_with_sun`, `budget`, `solar_used`, `production`, `curtailed` (the energy the inverter held back, estimated; only with [export control](export-control.md)). `tiles` shows `savings`, `avoidable_spill`, `grid_with_sun` and `budget`; `row` and `inline` the first three, and never more than three. |
 
 ### The curve and the strip
 
@@ -87,12 +87,17 @@ ends later). A dashed line marks *now*.
 - **Strip.** Each stretch is coloured with what happened in it: a colour per load
   that ran (loads that ran together share the height), hatched amber for avoidable
   spill and purple for grid import. An empty stretch had none of them.
+- **Export limited.** With [export control](export-control.md), the stretches in
+  which the inverter's export was limited are shaded in red, in the curve and in the
+  strip (a red edge along the top). In the curve, the **estimated curtailment** is
+  drawn over the surplus, under a dashed red line: what the panels could have given.
 
 A load has the same colour in every section: the blues, darkest first, in priority
 order.
 
 Hovering, touching or focusing a chart shows a tooltip with the time, the
-production, the grid (to or from) and the W of every load. With the keyboard: Tab
+production, the grid (to or from), the W of every load and, in a limited stretch,
+the estimated curtailment. With the keyboard: Tab
 reaches the chart, the left and right arrows move a quarter of an hour, Home and
 End go to the ends, and Escape closes it. The tooltip is announced to screen
 readers.
@@ -102,7 +107,7 @@ readers.
 Tapping a load (in any section) opens the more-info dialog of its state sensor.
 Tapping the hero opens the one of its figure: the day score unless another
 `metric` was chosen. A figure opens its own sensor, the header the budget and the
-mode, and the last decision its sensor. Everything that can be tapped can also be
+mode (the **Export limited** chip opens its binary sensor), and the last decision its sensor. Everything that can be tapped can also be
 reached with Tab and pressed with Enter or the space bar.
 
 ## Presets
@@ -191,6 +196,7 @@ Everything else follows the states of those entities as they change:
 | Objectives | The `loads` attribute of *Objectives met*, and *Pending hours* of each load |
 | Last decision | `last_action`, `last_load`, `last_reason` and `last_time` of *Last decision* |
 | The curve and the strip | The line of `solarsplit/day` |
+| Export limited, its reason and the curtailment | *Export limited*, *Export limit reason*, *Estimated curtailment* and *Curtailed energy today* |
 
 ## An example
 

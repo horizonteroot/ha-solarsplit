@@ -35,7 +35,15 @@ them: SolarSplit did not put its power there.
 | `spill_while_blocked` | export left, up to the room of the blocked loads | The part of `spill_avoidable` that a load blocked by an external switch-off could have taken. |
 | `spill_total` | export | Everything exported with solar production. |
 | `production` | PV power | Energy of the PV sensor, if there is one. |
+| `curtailed` | estimated curtailment, while the export is limited | Solar energy the inverter held back (estimated). See [export-control.md](export-control.md). |
 | `savings` | `solar_used` × (buy price − sell price) | What that solar energy saved, at the prices of each moment. |
+
+**Curtailed energy is treated like exported energy.** While the inverter's export is
+limited, what it holds back is sun nobody used, just as an export would be. The part of
+it a managed load could have taken (the same rule as below) is added to
+`spill_avoidable`, and so it lowers *Solar use*; the rest is not avoidable. It is not
+added to `spill_total`, which stays what the meter exported. The estimate is unknown,
+never 0, without what it needs: then nothing is added.
 
 **The import is charged to the managed loads first.** With 1000 W of managed loads and
 300 W of import, 700 W count as solar and 300 W as grid, even if the 300 W were really
@@ -103,7 +111,7 @@ count as waste all day).
 | `not_eligible`, `global_condition`, `out_of_season` | Its usage condition, the global condition or the season say no. |
 | `waiting_request` | An on-demand load nobody asked for. |
 | A saturated regulable load | The heater's thermostat cut: it takes nothing. |
-| `paused`, zero injection, `grid_unknown` | The loop is not deciding: the master switch is off, or there is nothing to measure. |
+| `paused`, export limited without export control, `grid_unknown` | The loop is not deciding: the master switch is off, or there is nothing to measure. |
 | A maintenance window | Nothing is measured at all. |
 
 **Blocked loads.** A load blocked by an external switch-off (`blocked`, reason
@@ -175,9 +183,12 @@ Home Assistant; the websocket command below returns them by key.
 | Objectives met (`objectives_met`) | % | see above | `average_7d`, `loads` |
 | Day score (`day_score`) | % | weighted mean of the two | `average_7d`, `use_weight`, `objectives_weight`, `history` |
 | Savings today (`savings_today`) | currency | `savings` | |
+| Curtailed energy today (`curtailed_today`) | kWh | `curtailed` | `average_7d` |
 
-- The three energy sensors and the savings are totals (`state_class: total`) with
-  `last_reset` at local midnight. *Savings today* only exists with a buy price sensor.
+- The energy sensors and the savings are totals (`state_class: total`) with
+  `last_reset` at local midnight. *Savings today* only exists with a buy price sensor,
+  and *Curtailed energy today* with [export control](export-control.md) (a mode chosen,
+  or an export-limited entity set).
 - **Solar use** is `unknown` until something was used or avoidably exported: a day
   without surplus has no percentage.
 - **Day score** is `unknown` until the day's first cycle with solar production. From
@@ -226,7 +237,8 @@ Response (shortened):
   "slots_per_day": 288,
   "loads": {"<load ID>": "Water heater"},
   "slots": [null, null, {"seconds": 300, "production": 2500, "export": 400, "import": 0,
-             "loads": {"<load ID>": 1000}, "avoidable": true, "avoidable_spill": 400}],
+             "loads": {"<load ID>": 1000}, "avoidable": true, "avoidable_spill": 400,
+             "export_limited": false, "curtailed": 0}],
   "summary": {"date": "2026-12-14", "solar_used": 1.8, "spill_total": 6.4, "solar_use": 48.7},
   "entities": {"solar_used_today": "sensor.solarsplit_solar_used_today"},
   "managed_loads": [{"id": "<load ID>", "name": "Water heater",
@@ -240,7 +252,8 @@ Response (shortened):
 - Powers are in W, the mean over the `seconds` measured in the slot. `production` is
   `null` without a PV reading. `loads` has every load that drew power in the slot, managed or
   not; a load that is not listed drew nothing (or its power was unknown). `avoidable` says whether the slot had avoidable spill; `avoidable_spill` is its
-  mean in W.
+  mean in W. `export_limited` says whether the inverter's export was limited for at
+  least half of the slot, and `curtailed` is the mean W it held back (estimated).
 - The line covers the whole day, night included; the energy totals only the time with
   solar production.
 - `summary` is that day's totals (the same record as an entry of `history`, with
@@ -249,7 +262,9 @@ Response (shortened):
 - `entities` maps a key to its entity ID: the metric sensors (`solar_used_today`,
   `avoidable_spill_today`, `grid_with_sun_today`, `solar_use`, `objectives_met`,
   `day_score` and, with a price sensor, `savings_today`), the sensors of the loop
-  (`budget`, `assigned_power`, `mode`, `last_decision`) and the master switch (`active`).
+  (`budget`, `assigned_power`, `mode`, `last_decision`), the master switch (`active`)
+  and, with [export control](export-control.md), `export_limited`, `export_reason`,
+  `curtailment`, `curtailed_today` and the select `export`.
 - `managed_loads` lists the loads SolarSplit switches or regulates, in the order they
   were added, each with the entity IDs of its own entities by key: `load_state`,
   `load_reason`, `on_today`, `managed`, `priority` and, when the load has them,

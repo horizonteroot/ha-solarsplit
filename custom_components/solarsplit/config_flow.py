@@ -15,6 +15,7 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import (
     CONF_NAME,
+    PERCENTAGE,
     UnitOfElectricCurrent,
     UnitOfElectricPotential,
     UnitOfPower,
@@ -41,7 +42,26 @@ from .const import (
     CONF_DAY_START,
     CONF_DEADLINE,
     CONF_DEADLINE_ENTITY,
+    CONF_EXPORT_ACTUATOR,
+    CONF_EXPORT_CONDITION,
+    CONF_EXPORT_DEADBAND,
+    CONF_EXPORT_FREE_VALUE,
+    CONF_EXPORT_LIMIT_SCRIPT,
+    CONF_EXPORT_LIMITED_VALUE,
+    CONF_EXPORT_MEASURE_INTERVAL,
+    CONF_EXPORT_MEASURE_TIME,
+    CONF_EXPORT_MIN_POWER,
+    CONF_EXPORT_MODE,
+    CONF_EXPORT_NUMBER,
+    CONF_EXPORT_PERCENT_MAX,
+    CONF_EXPORT_PERCENT_MIN,
+    CONF_EXPORT_PRICE_THRESHOLD,
+    CONF_EXPORT_RELEASE_SCRIPT,
     CONF_EXPORT_SENSOR,
+    CONF_EXPORT_STEP,
+    CONF_EXPORT_SWITCH,
+    CONF_EXPORT_TARGET,
+    CONF_EXPORT_WAIT,
     CONF_FEED_AVAILABLE_ENTITY,
     CONF_FEED_AVAILABLE_STATE,
     CONF_FEED_INTERVAL,
@@ -115,6 +135,13 @@ from .const import (
     CONF_ZERO_INJECTION_ENTITY,
     DEADLINE_DOMAINS,
     DOMAIN,
+    EXPORT_ACTUATOR_NUMBER_PERCENT,
+    EXPORT_ACTUATOR_NUMBER_W,
+    EXPORT_ACTUATOR_SCRIPTS,
+    EXPORT_ACTUATORS,
+    EXPORT_MODE_FOLLOW,
+    EXPORT_MODE_MANAGE,
+    EXPORT_MODES,
     FEED_AVAILABLE_DOMAINS,
     GRID_SIGNS,
     HVAC_MODES,
@@ -176,7 +203,7 @@ CURRENT = selector.NumberSelector(
 SECTIONS = (SECTION_REGULABLE, SECTION_GRID_FEED, SECTION_DAILY_TARGET, SECTION_CONTROL)
 OPTIONAL_ENTITIES = (
     CONF_GRID_SENSOR, CONF_EXPORT_SENSOR, CONF_IMPORT_SENSOR, CONF_BACKUP_GRID_SENSOR,
-    CONF_PV_SENSOR, CONF_ZERO_INJECTION_ENTITY, CONF_GLOBAL_CONDITION, CONF_SEASON_ENTITY,
+    CONF_PV_SENSOR, CONF_GLOBAL_CONDITION, CONF_SEASON_ENTITY,
     CONF_BUY_PRICE_SENSOR, CONF_SELL_PRICE_SENSOR, CONF_SOLAR_ENTITY, CONF_MAINTENANCE_ENTITY,
 )
 
@@ -235,7 +262,6 @@ def settings_schema(values: dict[str, Any], forecasts: list[tuple[str, str]] | N
             vol.Required(CONF_SOLAR_OFF_DELAY, default=values[CONF_SOLAR_OFF_DELAY]): _number(
                 0, 3600, UnitOfTime.SECONDS
             ),
-            _optional(CONF_ZERO_INJECTION_ENTITY, values): BOOLEAN_ENTITY,
             _optional(CONF_GLOBAL_CONDITION, values): BOOLEAN_ENTITY,
             _optional(CONF_SEASON_ENTITY, values): SEASON_ENTITY,
             _optional(CONF_BUY_PRICE_SENSOR, values): PRICE_SENSOR,
@@ -273,6 +299,83 @@ def settings_schema(values: dict[str, Any], forecasts: list[tuple[str, str]] | N
             ): _number(0, 100),
         }
     )
+
+
+# Optional fields of the export control step: stored as None when cleared.
+EXPORT_OPTIONAL = (
+    CONF_ZERO_INJECTION_ENTITY, CONF_EXPORT_SWITCH, CONF_EXPORT_LIMIT_SCRIPT, CONF_EXPORT_RELEASE_SCRIPT,
+    CONF_EXPORT_NUMBER, CONF_EXPORT_FREE_VALUE, CONF_EXPORT_CONDITION,
+)
+EXPORT_SWITCH = selector.EntitySelector(selector.EntitySelectorConfig(domain=["switch", "input_boolean"]))
+EXPORT_SCRIPT = selector.EntitySelector(selector.EntitySelectorConfig(domain="script"))
+
+
+def export_schema(values: dict[str, Any]) -> vol.Schema:
+    """Schema of the export control step of the options (docs/export-control.md)."""
+
+    def required(key: str) -> vol.Required:
+        return vol.Required(key, default=values[key])
+
+    def box(minimum: float, maximum: float, step: float, unit: str | None = None) -> selector.NumberSelector:
+        config = selector.NumberSelectorConfig(
+            min=minimum, max=maximum, step=step, mode=selector.NumberSelectorMode.BOX
+        )
+        if unit:
+            config["unit_of_measurement"] = unit
+        return selector.NumberSelector(config)
+
+    return vol.Schema(
+        {
+            required(CONF_EXPORT_MODE): selector.SelectSelector(
+                selector.SelectSelectorConfig(options=EXPORT_MODES, translation_key=CONF_EXPORT_MODE)
+            ),
+            _optional(CONF_ZERO_INJECTION_ENTITY, values): BOOLEAN_ENTITY,
+            required(CONF_EXPORT_ACTUATOR): selector.SelectSelector(
+                selector.SelectSelectorConfig(options=EXPORT_ACTUATORS, translation_key=CONF_EXPORT_ACTUATOR)
+            ),
+            _optional(CONF_EXPORT_SWITCH, values): EXPORT_SWITCH,
+            _optional(CONF_EXPORT_LIMIT_SCRIPT, values): EXPORT_SCRIPT,
+            _optional(CONF_EXPORT_RELEASE_SCRIPT, values): EXPORT_SCRIPT,
+            _optional(CONF_EXPORT_NUMBER, values): LIMIT_ENTITY,
+            required(CONF_EXPORT_LIMITED_VALUE): box(0, 100000, 1, UnitOfPower.WATT),
+            _optional(CONF_EXPORT_FREE_VALUE, values): box(0, 1000000, 1, UnitOfPower.WATT),
+            required(CONF_EXPORT_TARGET): box(0, 20000, 1, UnitOfPower.WATT),
+            required(CONF_EXPORT_STEP): box(1, 100, 1, PERCENTAGE),
+            required(CONF_EXPORT_DEADBAND): box(0, 5000, 1, UnitOfPower.WATT),
+            required(CONF_EXPORT_PERCENT_MIN): box(0, 100, 1, PERCENTAGE),
+            required(CONF_EXPORT_PERCENT_MAX): box(0, 100, 1, PERCENTAGE),
+            required(CONF_EXPORT_PRICE_THRESHOLD): box(-10, 10, 0.001),
+            required(CONF_EXPORT_WAIT): box(0, 240, 1, UnitOfTime.MINUTES),
+            required(CONF_EXPORT_MIN_POWER): box(0, 20000, 1, UnitOfPower.WATT),
+            _optional(CONF_EXPORT_CONDITION, values): BOOLEAN_ENTITY,
+            required(CONF_EXPORT_MEASURE_INTERVAL): box(1, 240, 1, UnitOfTime.MINUTES),
+            required(CONF_EXPORT_MEASURE_TIME): box(10, 600, 1, UnitOfTime.SECONDS),
+        }
+    )
+
+
+def validate_export(values: dict[str, Any]) -> dict[str, str]:
+    """Each mode needs its own entities: the one that tells when it is limited, or the actuator and the sell price."""
+    mode = values[CONF_EXPORT_MODE]
+    if mode == EXPORT_MODE_FOLLOW and not values.get(CONF_ZERO_INJECTION_ENTITY):
+        return {CONF_ZERO_INJECTION_ENTITY: "export_entity_required"}
+    if mode != EXPORT_MODE_MANAGE:
+        return {}
+    if not values.get(CONF_SELL_PRICE_SENSOR):
+        return {"base": "export_price_sensor"}
+    actuator = values[CONF_EXPORT_ACTUATOR]
+    if actuator == EXPORT_ACTUATOR_SCRIPTS:
+        needed: tuple[str, ...] = (CONF_EXPORT_LIMIT_SCRIPT, CONF_EXPORT_RELEASE_SCRIPT)
+    elif actuator in (EXPORT_ACTUATOR_NUMBER_W, EXPORT_ACTUATOR_NUMBER_PERCENT):
+        needed = (CONF_EXPORT_NUMBER,)
+    else:
+        needed = (CONF_EXPORT_SWITCH,)
+    for key in needed:
+        if not values.get(key):
+            return {key: "export_entity_required"}
+    if actuator == EXPORT_ACTUATOR_NUMBER_PERCENT and values[CONF_EXPORT_PERCENT_MIN] >= values[CONF_EXPORT_PERCENT_MAX]:
+        return {"base": "export_percent_range"}
+    return {}
 
 
 def validate_grid(user_input: dict[str, Any]) -> dict[str, str]:
@@ -463,7 +566,11 @@ class SolarSplitConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class SolarSplitOptionsFlow(OptionsFlow):
-    """Edit the global settings."""
+    """Edit the global settings, and then the export control."""
+
+    def __init__(self) -> None:
+        """Nothing is stored until the last step."""
+        self._settings: dict[str, Any] = {}
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Show the global settings."""
@@ -474,10 +581,25 @@ class SolarSplitOptionsFlow(OptionsFlow):
             cleared = dict.fromkeys(OPTIONAL_ENTITIES)
             # No forecast entry to choose from: the field was not shown, keep the stored ones.
             kept = {CONF_FORECAST_ENTRIES: get_settings(self.config_entry)[CONF_FORECAST_ENTRIES]}
-            return self.async_create_entry(data={**cleared, **kept, **user_input})
+            self._settings = {**cleared, **kept, **user_input}
+            return await self.async_step_export_control()
         values = {**get_settings(self.config_entry), **(user_input or {})}
         forecasts = await async_forecast_entries(self.hass)
         return self.async_show_form(step_id="init", data_schema=settings_schema(values, forecasts), errors=errors)
+
+    async def async_step_export_control(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Show the export control: whether and how the inverter's export is limited."""
+        current = {**get_settings(self.config_entry), **self._settings}
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            # A cleared optional field is missing from the input: stored as None, as in the first step.
+            chosen = {**dict.fromkeys(EXPORT_OPTIONAL), **user_input}
+            if not (errors := validate_export({**current, **chosen})):
+                return self.async_create_entry(data={**self._settings, **chosen})
+        values = {**current, **(user_input or {})}
+        if user_input is not None:
+            values.update({key: user_input.get(key) for key in EXPORT_OPTIONAL})
+        return self.async_show_form(step_id="export_control", data_schema=export_schema(values), errors=errors)
 
 
 class LoadSubentryFlow(ConfigSubentryFlow):

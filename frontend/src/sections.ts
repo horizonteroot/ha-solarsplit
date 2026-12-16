@@ -6,7 +6,7 @@ import { curve, legend, strip } from "./charts";
 import { figuresOf } from "./config";
 import { tap, type Context, type Drawn, type Renderer } from "./context";
 import { clamp } from "./data";
-import { ago, label, num, percent, t, watts, type TextKey } from "./i18n";
+import { ago, known, label, num, percent, t, watts, type TextKey } from "./i18n";
 import { pickLoads, type LoadModel, type MetricKey, type Model } from "./model";
 import type { FigureKey, Metric, SectionConfig } from "./types";
 
@@ -51,6 +51,29 @@ function modeText(ctx: Context): string {
   return model.shadow ? `${name} · ${t(lang, "shadow")}` : name;
 }
 
+/** Why the export is limited, or "" when the reason is not known. */
+function limitReason(ctx: Context): string {
+  const { model, lang } = ctx;
+  const key = `export_reason_${model.exportReason}`;
+  return model.exportReason && known(key) ? t(lang, key) : "";
+}
+
+/** The chip of the header while the export is limited: it says why, and opens its entity. */
+function limitChip(ctx: Context): TemplateResult | null {
+  const { model, lang } = ctx;
+  if (!model.exportLimited || model.mode !== "zero_injection") return null;
+  const reason = limitReason(ctx);
+  let text = reason ? t(lang, "export_chip", { reason }) : t(lang, "mode_zero_injection");
+  if (model.shadow) text = `${text} · ${t(lang, "shadow")}`;
+  return tap(
+    ctx,
+    model.exportEntity || model.modeEntity,
+    "pill sun limit",
+    text,
+    html`<span data-export-chip>${text}</span>`,
+  );
+}
+
 const headerFull: Renderer = (ctx) => {
   const { model, lang } = ctx;
   const line =
@@ -69,7 +92,8 @@ const headerFull: Renderer = (ctx) => {
       html`<div class="title ellipsis">${ctx.title}</div>
         ${line ? html`<div class="sub ellipsis">${line}</div>` : nothing}`,
     )}
-    ${tap(ctx, model.modeEntity, `pill ${modeTone(model)}`, modeText(ctx), html`${modeText(ctx)}`)}
+    ${limitChip(ctx) ||
+    tap(ctx, model.modeEntity, `pill ${modeTone(model)}`, modeText(ctx), html`${modeText(ctx)}`)}
   </div>`;
 };
 
@@ -641,6 +665,17 @@ function figure(ctx: Context, key: FigureKey): Figure | null {
         tone: "",
         entity: model.solarUsed.entity,
       };
+    case "curtailed":
+      if (!model.curtailed.available) return null;
+      return {
+        key,
+        name,
+        value: energy(model.curtailed.value),
+        unit: "kWh",
+        detail: t(lang, model.period === "7d" ? "detail_estimated_7d" : "detail_estimated"),
+        tone: "bad",
+        entity: model.curtailed.entity,
+      };
     case "production":
       if (!model.production.available) return null;
       return {
@@ -765,8 +800,22 @@ export function sentence(ctx: Context): string {
   const { model, lang } = ctx;
   if (model.mode === null) return t(lang, "footer_unknown");
   if (model.mode === "paused") return t(lang, "footer_paused");
-  if (model.mode === "zero_injection") return t(lang, "footer_zero_injection");
   const parts: string[] = [];
+  if (model.mode === "zero_injection") {
+    const why = limitReason(ctx);
+    parts.push(
+      why ? t(lang, "footer_export_limited", { reason: lowerFirst(why) }) : t(lang, "footer_export_limited_plain"),
+    );
+    if (model.curtailment !== null && model.curtailment >= 1) {
+      parts.push(t(lang, "footer_curtailment", { power: watts(lang, model.curtailment) }));
+    }
+    // Without export control SolarSplit only waits: every load is paused.
+    if (!model.loads.length || model.loads.some((load) => load.reason === "paused")) {
+      parts.push(t(lang, "footer_zero_injection"));
+      if (model.shadow) parts.push(t(lang, "footer_shadow"));
+      return parts.join(" ");
+    }
+  } else if (model.measuring) parts.push(t(lang, "footer_measuring"));
   const reason = (load: LoadModel): string => lowerFirst(label(lang, "reason", load.reason));
   if (model.mode === "no_solar") {
     const filling = model.loads.find(

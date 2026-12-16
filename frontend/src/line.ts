@@ -26,6 +26,10 @@ export interface Bucket {
   surplus: number;
   /** W of the surplus every load took, by ID: its power, scaled down when part of it came from the grid. */
   taken: Record<string, number>;
+  /** The inverter's export was limited for at least half of it. */
+  limited: boolean;
+  /** W the inverter is estimated to have held back. */
+  curtailed: number;
 }
 
 export interface Line {
@@ -45,6 +49,9 @@ export interface Line {
   avoidable: boolean;
   exported: boolean;
   grid: boolean;
+  /** Whether the export was limited in any bucket, and whether any shows what was held back. */
+  limited: boolean;
+  curtailed: boolean;
 }
 
 function weighted(slots: DaySlot[], value: (slot: DaySlot) => number): number {
@@ -88,6 +95,8 @@ export function buildLine(day: DayData, now: number, order: string[]): Line | nu
       avoidable: 0,
       surplus: 0,
       taken: {},
+      limited: false,
+      curtailed: 0,
     };
     if (measured.length) {
       const withProduction = measured.filter((slot) => slot.production !== null);
@@ -104,9 +113,12 @@ export function buildLine(day: DayData, now: number, order: string[]): Line | nu
         drawn += power;
       });
       bucket.surplus = Math.max(drawn + bucket.export - bucket.import, 0);
+      bucket.limited = weighted(measured, (slot) => (slot.export_limited ? 1 : 0)) >= 0.5;
+      bucket.curtailed = weighted(measured, (slot) => slot.curtailed || 0);
+      // What a load could have taken of the export, or of what the inverter held back.
       bucket.avoidable = Math.min(
         weighted(measured, (slot) => slot.avoidable_spill || 0),
-        bucket.export,
+        bucket.export + bucket.curtailed,
       );
       const share = drawn > 0 ? Math.min(1, bucket.surplus / drawn) : 0;
       for (const id of Object.keys(bucket.loads)) {
@@ -125,13 +137,15 @@ export function buildLine(day: DayData, now: number, order: string[]): Line | nu
     from,
     to,
     now: minute >= from && minute <= to ? minute : null,
-    peak: buckets.reduce((peak, bucket) => Math.max(peak, bucket.surplus), 0),
+    peak: buckets.reduce((peak, bucket) => Math.max(peak, bucket.surplus + bucket.curtailed), 0),
     importPeak: buckets.reduce((peak, bucket) => Math.max(peak, bucket.import), 0),
     loads: Array.from(seen).sort((a, b) => ranked(a) - ranked(b) || (a < b ? -1 : 1)),
     names: day.loads || {},
     avoidable: buckets.some((bucket) => bucket.avoidable >= STRIP_FLOOR),
     exported: buckets.some((bucket) => bucket.export - bucket.avoidable >= STRIP_FLOOR),
     grid: buckets.some((bucket) => bucket.import >= STRIP_FLOOR),
+    limited: buckets.some((bucket) => bucket.limited),
+    curtailed: buckets.some((bucket) => bucket.curtailed >= STRIP_FLOOR),
   };
 }
 
@@ -160,6 +174,18 @@ export function runs(line: Line): Run[] {
     const last = list[list.length - 1];
     if (last && last.kinds.join() === kinds.join()) last.count += 1;
     else list.push({ kinds, first: index, count: 1 });
+  });
+  return list;
+}
+
+/** The stretches in which the export was limited: first bucket and how many. */
+export function limitedRuns(line: Line): Array<{ first: number; count: number }> {
+  const list: Array<{ first: number; count: number }> = [];
+  line.buckets.forEach((bucket, index) => {
+    if (!bucket.limited) return;
+    const last = list[list.length - 1];
+    if (last && last.first + last.count === index) last.count += 1;
+    else list.push({ first: index, count: 1 });
   });
   return list;
 }

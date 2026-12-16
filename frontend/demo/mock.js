@@ -16,6 +16,11 @@ const IDS = {
   mode: "sensor.solarsplit_mode",
   last_decision: "sensor.solarsplit_last_decision",
   active: "switch.solarsplit_surplus_management",
+  export: "select.solarsplit_export",
+  export_limited: "binary_sensor.solarsplit_export_limited",
+  export_reason: "sensor.solarsplit_export_limit_reason",
+  curtailment: "sensor.solarsplit_estimated_curtailment",
+  curtailed_today: "sensor.solarsplit_curtailed_energy_today",
 };
 
 const LOADS = [
@@ -60,6 +65,7 @@ const HISTORY = [
   solar_use: day[6],
   objectives_met: day[7],
   day_score: day[8],
+  curtailed: [0, 1.4, 0, 2.1, 0.6, 0, 1.2][index],
 }));
 
 function average(key) {
@@ -166,6 +172,14 @@ const CASES = {
     last: ["turn_off", "Living room A/C", "no_budget", 48],
   },
 };
+// The sell price fell below the threshold before noon: SolarSplit limits the
+// export of the inverter and keeps sharing what the loads can take.
+CASES.limited = Object.assign({}, CASES.day, {
+  mode: "zero_injection",
+  budget: 1560,
+  spill: [0.41, 2.3],
+  export: { reason: "price", phase: "limited", curtailment: 1240, curtailed: 1.86, from: 11.5 },
+});
 // A long summer day, seen after dusk: the sun was up before 06:00 and after 20:00.
 CASES.summer = Object.assign({}, CASES.evening, { time: "21:50", sun: [5.6, 16], budget: -380 });
 
@@ -201,14 +215,18 @@ function line(scene) {
     const used = Object.values(loads).reduce((sum, value) => sum + value, 0);
     const net = production - 420 - used;
     const avoidable = net > 700 && hour > 9 && hour < 10.5;
+    // While the export is limited the inverter produces what is consumed, no more.
+    const limited = Boolean(scene.export) && hour >= scene.export.from && net > 0;
     slots.push({
       seconds: 300,
-      production,
-      export: Math.max(net, 0),
+      production: limited ? production - net : production,
+      export: limited ? 0 : Math.max(net, 0),
       import: Math.max(-net, 0),
       loads,
       avoidable,
       avoidable_spill: avoidable ? Math.min(net, 530) : 0,
+      export_limited: limited,
+      curtailed: limited ? net : 0,
     });
   }
   return slots;
@@ -299,6 +317,15 @@ export function createHass(options) {
     last_shadow: options.shadow === true,
   });
   set(IDS.active, paused ? "off" : "on");
+  // The entities of the export control exist only when a mode is chosen.
+  if (scene.export) {
+    const limit = scene.export;
+    set(IDS.export, "auto");
+    set(IDS.export_limited, "on", { reason: limit.reason, phase: limit.phase, would_limit: true });
+    set(IDS.export_reason, limit.reason);
+    set(IDS.curtailment, value(limit.curtailment), { possible: 3210, forecast_factor: 0.94 });
+    set(IDS.curtailed_today, value(limit.curtailed), { average_7d: average("curtailed") });
+  }
 
   const entities = {};
   for (const key of Object.keys(IDS)) if (states[IDS[key]]) entities[key] = IDS[key];

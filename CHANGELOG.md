@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.12.0 (2026-12-16)
+
+Export control: SolarSplit keeps sharing the sun while the inverter's export is limited (zero injection), and can limit it itself when the sell price says so. Until now it paused and left the loads alone at the very hours with the most sun. Off by default: nothing changes until a mode is chosen.
+
+### Added
+
+- **Export control** ([docs/export-control.md](docs/export-control.md)), a new step of **Configure** with three modes:
+  - `off` (default): as before. An export-limited entity, if set, only pauses the loop.
+  - `follow`: something else limits the export (an entity is on meanwhile). SolarSplit never touches the inverter and keeps sharing by probing loads.
+  - `manage`: SolarSplit decides when to limit and does it with an actuator.
+- **Four actuators** for manage mode, none tied to a brand: a **switch** (or input boolean, on = limited), two **scripts** (one limits, one releases), a **number in W** (export limit: 0 W while limited, the maximum of the entity while free, both configurable) and a **number in %** (production limit, regulated in a closed loop that holds the export at a target, 0 W by default, with a maximum step per cycle, a dead band and minimum and maximum limits).
+- **When it limits** (manage mode): only while the sell price of the hour is below a threshold (0.00 per kWh by default) **and** more than 300 W have been exported for 5 minutes while no managed load could take them. Loads are filled first; only the real leftover is held back. An optional condition entity can forbid it, and it is never limited without solar production: on entering `no_solar` the export is released.
+- **Release to measure** (manage mode): while limited, the export is released for a short window (45 s) every 10 minutes at most, and as soon as a load starts to want the sun, to measure the real surplus, share it, and limit again if the conditions still hold. With a number in % only what the waiting load needs is released.
+- **Probing loads** (follow mode): the curtailment is estimated as the solar forecast, corrected with a factor learned against the real production in the hours without a limit, less the PV power. It is offered to the loads with a ramp: if it covers the next load, the load is switched on and, after the settle time, the grid is checked; if it imports more than the tolerance, the offer is withdrawn (the load goes off respecting its minimum on time, a regulable load is cut) and the next probe waits 5 minutes, doubling up to 1 hour.
+- **Safety release**: a limit SolarSplit set is released, and logged with its cause, when the integration is unloaded or disabled, Home Assistant stops, the grid or the price is unknown for longer than the stale data timeout, the master switch goes off, or the actuator fails (a missing or unavailable entity, a service error, a switch or number that does not hold what was written). After a failure nothing is limited for 5 minutes and a repair issue shows the error. Shadow mode never touches the actuator and says what it would do (`would_limit`).
+- **New entities** (with a mode chosen, or an export-limited entity set): select **Export** (`auto`, `limited`, `free`; manage mode), binary sensor **Export limited** (attributes `reason`, `phase`, `would_limit`, `limit_percent`), sensor **Export limit reason** (`price`, `manual`, `follow`, `none`), sensor **Estimated curtailment** (W; attributes `possible`, `forecast_factor`, `offered`, `retry_at`) and sensor **Curtailed energy today** (kWh, with `average_7d`).
+- **Curtailment in the metrics**: the part of the curtailed energy a managed load could have taken counts as avoidable spill; the rest does not. `solarsplit/day` adds `export_limited` and `curtailed` (W) to every slot, `curtailed` to the summaries, and the new entities to `entities`.
+- **Card**: an **Export limited** chip in the full header and in the footer sentence, with the reason; a new figure, `curtailed`, offered in the editor; the limited stretches shaded in the curve and the strip, with the estimated curtailment drawn over the surplus and listed in the tooltip.
+- **Recipes by inverter brand** in the documentation, each marked as tested or community/untested: Fronius GEN24 and SnapINverter over Modbus TCP (tested), SolarEdge, GoodWe, Sigenergy, Solax, Huawei and OpenDTU/Hoymiles.
+- A repair issue when follow mode has no PV power sensor or no solar forecast: without them it cannot estimate, and the loop only pauses as before.
+
+### Changed
+
+- **The *Zero-injection mode entity* is now the *Export-limited entity***, in the new **Export control** step of **Configure** instead of the general settings. The entity that was set is kept, and it does the same in the `off` mode.
+- The state `zero_injection` of the **Mode** sensor is shown as "Export limited", and the reason `mode_unknown` as "Export-limited entity unknown". The codes do not change.
+- **Configure** has two steps: the general settings, then export control.
+
+### Fixed
+
+- The README no longer says that the loop probes loads while the zero-injection entity is on: until this version it only paused.
+
+### When updating
+
+- **Nothing changes until you choose a mode.** Export control is `off` after the update, and an installation with a zero-injection entity keeps pausing while it is on, as before. That entity is kept; you will find it in **Configure → Export control**.
+- With that entity set, four entities appear (**Export limited**, **Export limit reason**, **Estimated curtailment**, **Curtailed energy today**). No existing entity or entity ID changes.
+- To keep sharing while something else limits the export: choose `follow`, and make sure the **PV power sensor** and a **solar forecast** entry are set.
+- To let SolarSplit limit the export: choose `manage`, an actuator and its entities (see the recipe of your inverter), and check the **Sell price sensor** is set. Try it first in shadow mode: **Export limited** stays off and its attribute `would_limit` says what it would do.
+- Reload the browser (or the app) once so the dashboard loads the new card.
+
 ## 0.11.0 (2026-12-16)
 
 SolarSplit gets its own Lovelace card: how well the surplus is being used, in the sections and styles you pick, all from a visual editor. The integration serves it and registers it by itself. Only showing is added: no decision changes.

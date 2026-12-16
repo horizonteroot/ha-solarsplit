@@ -32,6 +32,10 @@ export interface DaySlot {
   loads: Record<string, number>;
   avoidable: boolean;
   avoidable_spill: number;
+  /** The inverter's export was limited for at least half of the slot (0.12.0 on). */
+  export_limited?: boolean;
+  /** W the inverter is estimated to have held back. */
+  curtailed?: number;
 }
 
 /** A load of the entry and the entity ID of each of its entities, by key. */
@@ -77,7 +81,8 @@ export type FigureKey =
   | "grid_with_sun"
   | "budget"
   | "solar_used"
-  | "production";
+  | "production"
+  | "curtailed";
 
 export interface SectionConfig {
   type: SectionType;

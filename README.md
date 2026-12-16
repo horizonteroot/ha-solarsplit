@@ -9,7 +9,7 @@
 
 SolarSplit is a Home Assistant integration that shares your PV surplus among loads ordered by priority (pool pump, water heater, air conditioners, radiators…). One control loop replaces the usual pairs of on/off automations: every cycle it works out how much power is available, decides which loads should run, and makes at most one change, with hysteresis and minimum on/off times.
 
-> **Status: early development.** The control loop runs in **shadow mode**: it decides and publishes what it would do, without switching any load. Zero-injection probing, hourly net balance and services are not implemented yet. See the [changelog](CHANGELOG.md).
+> **Status: early development.** The control loop runs in **shadow mode**: it decides and publishes what it would do, without switching any load. Hourly net balance and services are not implemented yet. See the [changelog](CHANGELOG.md).
 
 ## How it works
 
@@ -57,7 +57,7 @@ Unavailable or unknown entities are unknown data, never 0 W:
 
 - If a grid reading is missing or frozen, the cycle decides nothing: the budget is `unknown`, the last decision is `none` with reason `grid_unknown`, and every delay mark starts again. With a signed grid sensor, a reading not reported for the *stale data timeout* is frozen, whatever it reads. With separate export and import sensors, a sensor is frozen when it reads a non-zero value that has not been reported for the timeout, or when both are quiet at once: a side resting at 0 W may stay quiet, because meters only write the side that changes.
 - With a *Backup grid sensor* (one signed sensor of another meter, with its own sign), SolarSplit reads it while the main reading is missing or frozen, and goes back to the main sensors as soon as they report again. The grid is unknown only when both fail. Two meters never agree to the watt, so after every change of sensor the smoothing starts again and nothing is switched on or off for one *smoothing window* (reason `source_change`); the switch-on and switch-off delays start again too. The diagnostic sensor **Grid source** shows `primary`, `backup` or `none`, and how many times the reading moved to the backup sensor today.
-- An unknown zero-injection entity pauses the loop (`mode_unknown`).
+- An unknown export-limited entity pauses the loop (`mode_unknown`).
 - An unknown global condition or usage condition leaves the loads that depend on it as they are (`global_unknown`, `condition_unknown`): no switch-off, and their power is not reassigned.
 - A load regulated externally whose power sensor or regulation entity cannot be read is `unavailable` and left as it is.
 - While the grid is unknown nothing is published to a [grid-feed load](#grid-feed-loads): a made-up value would be worse than none, and the device's own watchdog takes over. A grid-feed load whose power sensor cannot be read is `unavailable` and is told the real grid.
@@ -150,7 +150,16 @@ SolarSplit measures how well each day went, without changing any decision:
 
 Each one keeps its 7-day average, and the day is also kept as a 5-minute line (production, export, import, the power of every load) that the [Lovelace card](#lovelace-card) reads with the `solarsplit/day` websocket command. The formulas, what counts as avoidable and why, the command and a real day worked out are in [docs/metrics.md](docs/metrics.md).
 
-Planned: zero-injection mode (probing loads when the inverter limits export), hourly net balance mode and `force_on` / `force_off` / `recalculate` services.
+### Export control
+
+When the sell price falls to nothing at midday, the usual answer is zero injection: the inverter stops exporting, the meter reads 0 W, and a surplus manager no longer sees the sun there is. SolarSplit can deal with it in two ways, chosen in **Configure → Export control**:
+
+- **Follow**: something else limits the export (an entity is on meanwhile). SolarSplit never touches the inverter; it estimates what is being held back (the solar forecast, corrected with what the panels really give, less the PV power) and offers it to the loads, checking after each switch-on that the grid does not import, and waiting longer every time it does.
+- **Manage**: SolarSplit limits the export itself, with a switch, two scripts, an export limit in W or a production limit in % (regulated in a closed loop). It limits only while the sell price is below a threshold **and** what is exported is real leftover that no managed load can take: loads are filled first. While limited it releases the export for a short window now and then, measures the real surplus and shares it.
+
+With the mode **off** (the default) nothing changes: an export-limited entity, if set, only pauses the loop, as before. A limit SolarSplit set is always released when the integration is unloaded, Home Assistant stops, the grid or the price is unknown, there is no solar production or the actuator fails. No inverter brand is in the code: [docs/export-control.md](docs/export-control.md) explains the modes, the actuators, the safety rules and the metrics, with recipes for Fronius (tested), SolarEdge, GoodWe, Sigenergy, Solax, Huawei and OpenDTU/Hoymiles.
+
+Planned: hourly net balance mode and `force_on` / `force_off` / `recalculate` services.
 
 ## Entities
 
@@ -162,7 +171,12 @@ The **SolarSplit** device:
 | Available budget (sensor, W) | Budget of the last cycle. Attributes `grid_import` and `grid_export`: the smoothed grid reading it comes from, in W (none while it is missing or frozen). |
 | Assigned power (sensor, W) | Power of the managed loads that are on, in whole watts. A load that is off adds nothing, whatever its meter reads at rest, and a change of less than 5 W is not published (going back to 0 W always is). |
 | Reserved surplus (sensor, W) | Surplus the loads ahead of the water heater count on in the current hour, from their plans. Attributes `hours`, `loads`, `reference_load`, `reference_urgent` and `hours_if_not_urgent`. See [Reserved surplus](#reserved-surplus). |
-| Mode (sensor) | `normal`, `zero_injection`, `paused` or `no_solar` (no solar production). |
+| Mode (sensor) | `normal`, `zero_injection` (the inverter's export is limited), `paused` or `no_solar` (no solar production). |
+| Export (select) | [Export control](#export-control) in manage mode: `auto`, `limited` or `free`. |
+| Export limited (binary sensor) | With export control: on while the inverter's export is limited. Attributes `reason`, `phase` (`free`, `limited`, `measuring`), `would_limit` (shadow mode) and `limit_percent`. |
+| Export limit reason (sensor) | With export control: `price`, `manual`, `follow` or `none`. |
+| Estimated curtailment (sensor, W) | With export control: what the inverter is holding back now. Attributes `possible`, `forecast_factor`, `offered` and `retry_at`. |
+| Curtailed energy today (sensor, kWh) | With export control: solar energy the inverter held back today (estimated), with `average_7d`. |
 | Last decision (sensor) | `none`, `turn_on` or `turn_off`; attributes `load`, `reason`, `budget`, `shadow` (true if it was only simulated) and `maintenance`. The state goes back to `none` in the next cycle; `last_action`, `last_load`, `last_reason`, `last_time` and `last_shadow` keep the last switch-on or switch-off. |
 | Maintenance in progress (binary sensor) | On during a [maintenance window](#maintenance-window); attributes `source`, `until`, `devices` and `blocking` (no load is switched meanwhile). |
 | Grid source (diagnostic sensor) | Where the grid reading comes from: `primary` (the main sensors), `backup` (the backup grid sensor) or `none` (grid unknown); attribute `backup_switches_today`. |
@@ -216,6 +230,7 @@ A card is a list of sections (header, hero, surplus now, loads, figures, timelin
 
 - Dark glass look or the colours of the Home Assistant theme; English and Spanish; today or the 7-day mean.
 - The curve and the strip of the day have a tooltip (time, production, grid and every load), also with the keyboard. Tapping a load opens its state sensor; tapping the hero opens the day score.
+- With [export control](#export-control): an **Export limited** chip with the reason, the limited stretches shaded in the curve and the strip with the estimated curtailment, and a `curtailed` figure.
 - Unknown is never drawn as 0, a section with nothing to show is left out, and the card works on old wall tablets (Chromium 80 or later).
 
 Every option, section, style and rule, the editor and a full YAML example are in [docs/card.md](docs/card.md).
@@ -249,7 +264,7 @@ To update later, download the update HACS shows and restart again. The loop's me
    - **Grid import sensor**: power imported from the grid, in W, from the same meter.
    - Or, instead of those two, a **Signed grid power sensor** with its **Sign** (export negative or positive). Use one mode or the other, not both.
    - **Global condition**: `input_boolean.house_occupied`.
-   - **PV power sensor** and **Zero-injection mode entity**: optional. Zero-injection probing is not implemented yet; while that entity is on, the loop pauses and leaves every load alone.
+   - **PV power sensor**: optional. [Export control](#export-control) is set later, in **Configure**; it is off by default.
    - Keep the loop defaults (5 s cycle, 100 W safety margin, 30 s smoothing and settle time, 100 W switch-on margin, 150 W import tolerance, 20 s stale data timeout).
    - **Shadow mode**: **leave it ticked**.
 3. Submit. A **SolarSplit** service device appears with the master switch and the loop sensors.
@@ -353,12 +368,11 @@ All settings live in the UI; there is no YAML. They can be changed later from th
 | Grid import sensor | none | Power imported from the grid (W). With the export sensor, instead of a signed sensor. |
 | Backup grid sensor | none | One signed sensor of another meter (W), read while the main grid reading is unavailable, unknown or frozen. See [Unknown data](#unknown-data). |
 | Sign of the backup grid sensor | export negative | Whether the backup sensor shows export as negative or positive; it can differ from the main sensor's. |
-| PV power sensor | none | PV production (W). Needed for zero-injection mode, to learn the house's base load and, without a solar production entity, to detect production. |
+| PV power sensor | none | PV production (W). Needed to estimate what the inverter holds back while its export is limited ([export control](#export-control)), to learn the house's base load and, without a solar production entity, to detect production. |
 | Solar production entity | none | Binary sensor on while there is solar production (for example `binary_sensor.solar_production`). Unknown: no production. See [Without solar production](#without-solar-production). |
 | Solar production threshold | 100 W | Without that entity: production above this PV power, none below it less 50 W. |
 | Delay to detect solar production | 120 s | Production must be seen for this long, without a break, before SolarSplit leaves `no_solar`. 0: at once. |
 | Delay to detect no solar production | 300 s | No production must be seen for this long, without a break, before SolarSplit enters `no_solar`. 0: at once. |
-| Zero-injection mode entity | none | When on, the loop probes loads instead of reading export. |
 | Global condition | none | When off, the loop switches off the loads it switched on that respect it, and leaves the rest as they are. |
 | Season entity | none | `input_select` or `select` with the current season. Loads can be limited to some of its options (see *Manual control and season*). |
 | Buy price sensor | none | Price of the energy bought (€/kWh) with the attributes `price_00h`…`price_23h`, such as `sensor.pvpc`. Empty: no prices, grid fill uses the last hours before the deadline. |
@@ -380,6 +394,8 @@ All settings live in the UI; there is no YAML. They can be changed later from th
 | Cooperative mode with TankWise | off | Work with TankWise on the same water heater. See [Cooperative mode with TankWise](#cooperative-mode-with-tankwise). |
 | Day score: weight of the solar use | 60 | Weight of *Solar use* in the *Day score* sensor. Only the proportion between the two weights matters. See [Metrics](#metrics). |
 | Day score: weight of the objectives met | 40 | Weight of *Objectives met* in the *Day score* sensor. When one of the two percentages is unknown, the other is the whole score. |
+
+**Configure** has a second step, **Export control**: the mode (`off` by default, `follow` or `manage`), the export-limited entity, the actuator and when to limit. Its settings and defaults are in [docs/export-control.md](docs/export-control.md#settings).
 
 ## Loads
 
@@ -539,7 +555,7 @@ The device applies its own minimum, maximum, smoothing and minimum charge time. 
 - Otherwise it keeps what it draws plus what it could still take up to its maximum, so a load behind it does not start with surplus the device can use, and a regulable load behind it is limited to the rest.
 - It is **saturated** when its virtual grid has offered it more for 3 minutes (more than 150 W exported while it draws, or its minimum while it does not) and it has not taken it: a full battery, a car that limits itself, no car. It then keeps only what it draws, and the loads behind it get the rest. It stays saturated at the power it settled at, so those loads are not switched back and forth; when it falls below that power with nothing left on offer (the surplus dropped and it gave way first, since it reads the grid), it goes ahead of them again. The mark is dropped when the surplus is under its minimum while it draws nothing. Without an availability entity SolarSplit only finds out this way that there is no car, holding the loads behind it back for those 3 minutes each time: use an availability entity.
 
-**When the real grid is published, with nothing reserved:** the load is not available (availability entity, usage or global condition, season), **Manage** is off, there is no solar production (`no_solar`), the loop is paused (master switch off, zero-injection mode), or a [maintenance window](#maintenance-window) is in force. The device then behaves as it would alone, and what it draws is not handed out to other loads.
+**When the real grid is published, with nothing reserved:** the load is not available (availability entity, usage or global condition, season), **Manage** is off, there is no solar production (`no_solar`), the loop is paused (master switch off, the export limited by something else), or a [maintenance window](#maintenance-window) is in force. The device then behaves as it would alone, and what it draws is not handed out to other loads.
 
 **When nothing is published:** the grid reading is unknown or frozen (the device's own watchdog must take over: SolarSplit never publishes a made-up value), in shadow mode, after the integration is unloaded or disabled, and while Home Assistant's MQTT integration is not set up. In that last case the load is `unavailable` and a repair issue says so.
 

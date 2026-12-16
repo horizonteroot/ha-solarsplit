@@ -89,6 +89,7 @@ async def test_options_flow_updates_and_clears(hass: HomeAssistant) -> None:
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {**SENSORS, CONF_SAFETY_MARGIN: 200}
     )
+    result = await _export_step(hass, result)
     assert result["type"] is FlowResultType.CREATE_ENTRY
     settings = get_settings(entry)
     assert settings[CONF_SAFETY_MARGIN] == 200
@@ -137,6 +138,13 @@ def _submit(form: dict, changes: dict) -> dict:
         else:
             data[key] = value
     return _clean(data)
+
+
+async def _export_step(hass: HomeAssistant, result: dict, changes: dict | None = None) -> dict:
+    """Submit the export control step of the options, as the frontend would, when the flow has reached it."""
+    if result["type"] is not FlowResultType.FORM or result["step_id"] != "export_control":
+        return result
+    return await hass.config_entries.options.async_configure(result["flow_id"], _submit(result, changes or {}))
 
 
 def _clean(data: dict) -> dict:
@@ -288,6 +296,7 @@ async def test_options_flow_switches_to_signed_grid_sensor(hass: HomeAssistant) 
     assert await hass.config_entries.async_setup(entry.entry_id)
     result = await hass.config_entries.options.async_init(entry.entry_id)
     result = await hass.config_entries.options.async_configure(result["flow_id"], {CONF_GRID_SENSOR: "sensor.grid"})
+    result = await _export_step(hass, result)
     assert result["type"] is FlowResultType.CREATE_ENTRY
     settings = get_settings(entry)
     assert settings[CONF_GRID_SENSOR] == "sensor.grid"
@@ -296,6 +305,7 @@ async def test_options_flow_switches_to_signed_grid_sensor(hass: HomeAssistant) 
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
     result = await hass.config_entries.options.async_configure(result["flow_id"], {})
+    result = await _export_step(hass, result)
     assert result["errors"] == {"base": "grid_sensors"}
 
 
@@ -409,6 +419,7 @@ async def test_options_set_and_clear_the_season_entity(hass: HomeAssistant) -> N
     entry = await _setup_with_season(hass)
     result = await hass.config_entries.options.async_init(entry.entry_id)
     result = await hass.config_entries.options.async_configure(result["flow_id"], SENSORS)
+    result = await _export_step(hass, result)
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert get_settings(entry)[CONF_SEASON_ENTITY] is None  # cleared
 
@@ -449,6 +460,7 @@ async def test_options_set_the_prices_and_the_contracted_power(hass: HomeAssista
     result = await hass.config_entries.options.async_init(entry.entry_id)
     changes = {"buy_price_sensor": "sensor.pvpc", "contracted_power": 9200, "grid_margin": 1000}
     result = await hass.config_entries.options.async_configure(result["flow_id"], _submit(result, changes))
+    result = await _export_step(hass, result)
     assert result["type"] is FlowResultType.CREATE_ENTRY
     settings = get_settings(entry)
     assert settings["buy_price_sensor"] == "sensor.pvpc" and settings["sell_price_sensor"] is None
@@ -463,6 +475,7 @@ async def test_options_choose_the_solar_forecast_entries(hass: HomeAssistant) ->
         result = await hass.config_entries.options.async_configure(
             result["flow_id"], _submit(result, {"solar_forecast_entries": ["string_1", "string_2"], "base_load": 350})
         )
+        result = await _export_step(hass, result)
     assert get_settings(entry)["solar_forecast_entries"] == ["string_1", "string_2"]
     assert get_settings(entry)["base_load"] == 350
     # No forecast entry to choose from (Forecast.Solar not loaded yet): the field is hidden and kept
@@ -470,6 +483,7 @@ async def test_options_choose_the_solar_forecast_entries(hass: HomeAssistant) ->
         result = await hass.config_entries.options.async_init(entry.entry_id)
         assert "solar_forecast_entries" not in result["data_schema"].schema
         result = await hass.config_entries.options.async_configure(result["flow_id"], _submit(result, {}))
+        result = await _export_step(hass, result)
     assert get_settings(entry)["solar_forecast_entries"] == ["string_1", "string_2"]
 
 
@@ -479,11 +493,13 @@ async def test_options_cooperative_mode_is_off_until_the_user_enables_it(hass: H
     key = next(key for key in result["data_schema"].schema if key == "cooperative_mode")
     assert key.default() is False
     result = await hass.config_entries.options.async_configure(result["flow_id"], _submit(result, {}))
+    result = await _export_step(hass, result)
     assert get_settings(entry)["cooperative_mode"] is False
     result = await hass.config_entries.options.async_init(entry.entry_id)
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], _submit(result, {"cooperative_mode": True})
     )
+    result = await _export_step(hass, result)
     await hass.async_block_till_done()
     assert get_settings(entry)["cooperative_mode"] is True
     assert entry.runtime_data.coordination.cooperative is True  # reloaded with the new option
@@ -501,6 +517,7 @@ async def test_options_set_and_clear_the_backup_grid_sensor(hass: HomeAssistant)
         "solar_on_delay": 60, "solar_off_delay": 600,
     }
     result = await hass.config_entries.options.async_configure(result["flow_id"], _submit(result, changes))
+    result = await _export_step(hass, result)
     assert result["type"] is FlowResultType.CREATE_ENTRY
     settings = get_settings(entry)
     assert settings["backup_grid_sensor"] == "sensor.inverter_grid"
@@ -511,6 +528,7 @@ async def test_options_set_and_clear_the_backup_grid_sensor(hass: HomeAssistant)
     submitted = _submit(result, {})
     del submitted["backup_grid_sensor"]  # cleared in the form
     result = await hass.config_entries.options.async_configure(result["flow_id"], submitted)
+    result = await _export_step(hass, result)
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert get_settings(entry)["backup_grid_sensor"] is None
 
@@ -521,5 +539,102 @@ async def test_backup_grid_sensor_must_be_another_sensor(hass: HomeAssistant) ->
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], _submit(result, {"backup_grid_sensor": SENSORS[CONF_IMPORT_SENSOR]})
     )
+    result = await _export_step(hass, result)
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"backup_grid_sensor": "backup_grid_sensor"}
+
+
+# ---------------------------------------------------------------------------
+# Export control: the second step of the options
+# ---------------------------------------------------------------------------
+
+
+async def _to_export_step(hass: HomeAssistant, entry: MockConfigEntry, changes: dict | None = None) -> dict:
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(result["flow_id"], _submit(result, changes or {}))
+    assert result["type"] is FlowResultType.FORM and result["step_id"] == "export_control"
+    return result
+
+
+async def test_export_control_is_off_until_the_user_chooses_a_mode(hass: HomeAssistant) -> None:
+    entry = await _setup_entry(hass)
+    settings = get_settings(entry)
+    assert settings["export_mode"] == "off" and settings["export_price_threshold"] == 0
+    assert (settings["export_wait"], settings["export_min_power"]) == (5, 300)
+    assert (settings["export_measure_interval"], settings["export_measure_time"]) == (10, 45)
+    result = await _to_export_step(hass, entry)
+    result = await _export_step(hass, result)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert get_settings(entry)["export_mode"] == "off"
+    assert entry.runtime_data.export_mode == "off"
+
+
+async def test_the_zero_injection_entity_of_an_older_version_is_kept(hass: HomeAssistant) -> None:
+    """Set in the first form until 0.11.0: it is now the export-limited entity of the export control step."""
+    hass.states.async_set("input_boolean.zero_injection", "off")
+    entry = MockConfigEntry(
+        domain=DOMAIN, unique_id=DOMAIN, data={**SENSORS, "zero_injection_entity": "input_boolean.zero_injection"},
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    assert entry.runtime_data.export_mode == "off"  # nothing changes by itself
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert "zero_injection_entity" not in result["data_schema"].schema
+    result = await hass.config_entries.options.async_configure(result["flow_id"], _submit(result, {}))
+    submitted = _submit(result, {"export_mode": "follow"})
+    assert submitted["zero_injection_entity"] == "input_boolean.zero_injection"  # shown in its new place
+    result = await hass.config_entries.options.async_configure(result["flow_id"], submitted)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    settings = get_settings(entry)
+    assert settings["export_mode"] == "follow"
+    assert settings["zero_injection_entity"] == "input_boolean.zero_injection"
+
+    # Cleared in the form: stored as none, and follow mode asks for it.
+    result = await _to_export_step(hass, entry)
+    submitted = _submit(result, {})
+    del submitted["zero_injection_entity"]
+    result = await hass.config_entries.options.async_configure(result["flow_id"], submitted)
+    assert result["errors"] == {"zero_injection_entity": "export_entity_required"}
+    submitted["export_mode"] = "off"
+    result = await hass.config_entries.options.async_configure(result["flow_id"], submitted)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert get_settings(entry)["zero_injection_entity"] is None
+
+
+async def test_manage_mode_needs_the_sell_price_and_its_actuator(hass: HomeAssistant) -> None:
+    entry = await _setup_entry(hass)
+    result = await _to_export_step(hass, entry)
+    result = await _export_step(hass, result, {"export_mode": "manage", "export_switch": "switch.export_limit"})
+    assert result["errors"] == {"base": "export_price_sensor"}
+
+    result = await _to_export_step(hass, entry, {"sell_price_sensor": "sensor.injection_price"})
+    flow = result["flow_id"]
+    result = await hass.config_entries.options.async_configure(flow, _submit(result, {"export_mode": "manage"}))
+    assert result["errors"] == {"export_switch": "export_entity_required"}
+    scripts = {"export_mode": "manage", "export_actuator": "scripts", "export_limit_script": "script.limit"}
+    result = await hass.config_entries.options.async_configure(flow, _submit(result, scripts))
+    assert result["errors"] == {"export_release_script": "export_entity_required"}
+    for actuator in ("number_w", "number_percent"):
+        result = await hass.config_entries.options.async_configure(
+            flow, _submit(result, {"export_mode": "manage", "export_actuator": actuator})
+        )
+        assert result["errors"] == {"export_number": "export_entity_required"}
+    percent = {
+        "export_mode": "manage", "export_actuator": "number_percent", "export_number": "number.power_limit",
+        "export_percent_min": 50, "export_percent_max": 50,
+    }
+    result = await hass.config_entries.options.async_configure(flow, _submit(result, percent))
+    assert result["errors"] == {"base": "export_percent_range"}
+    result = await hass.config_entries.options.async_configure(
+        flow, _submit(result, {**percent, "export_percent_min": 5, "export_price_threshold": 0.01})
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    settings = get_settings(entry)
+    assert settings["sell_price_sensor"] == "sensor.injection_price"  # the first step is saved with it
+    assert (settings["export_mode"], settings["export_actuator"]) == ("manage", "number_percent")
+    assert (settings["export_percent_min"], settings["export_price_threshold"]) == (5, 0.01)
+    assert settings["export_number"] == "number.power_limit" and settings["export_free_value"] is None
+    assert entry.runtime_data.export_mode == "manage"

@@ -79,6 +79,15 @@ export interface Model {
   gridWithSun: Energy;
   production: Energy;
   savings: Energy;
+  /** Solar energy the inverter held back while its export was limited (estimated). */
+  curtailed: Energy;
+  /** The inverter's export is limited now, why (`price`, `manual`, `follow`), and W it holds back. */
+  exportLimited: boolean;
+  exportReason: string | null;
+  curtailment: number | null;
+  /** The limit is released for a moment, to measure the real surplus. */
+  measuring: boolean;
+  exportEntity?: string;
   spillTotal: number | null;
   currency: string;
   loads: LoadModel[];
@@ -183,6 +192,8 @@ export function buildModel(hass: HomeAssistant, day: DayData, period: Period): M
   const assigned = numeric(hass, ids.assigned_power);
   const mode = state("mode");
   const reading = state("budget");
+  const limited = state("export_limited");
+  const limitReason = state("export_reason");
   const gridImport = reading ? finite(reading.attributes.grid_import) : null;
   const gridExport = reading ? finite(reading.attributes.grid_export) : null;
   return {
@@ -214,6 +225,12 @@ export function buildModel(hass: HomeAssistant, day: DayData, period: Period): M
       production !== null || history.some((item) => finite(item.production) !== null),
     ),
     savings: energy("savings_today", "savings", numeric(hass, ids.savings_today)),
+    curtailed: energy("curtailed_today", "curtailed", numeric(hass, ids.curtailed_today)),
+    exportLimited: Boolean(limited && limited.state === "on"),
+    exportReason: limitReason && limitReason.state !== "none" ? limitReason.state : null,
+    curtailment: numeric(hass, ids.curtailment),
+    measuring: Boolean(limited && limited.attributes.phase === "measuring"),
+    exportEntity: ids.export_limited,
     spillTotal: averaged
       ? mean(history.map((item) => finite(item.spill_total)))
       : spill

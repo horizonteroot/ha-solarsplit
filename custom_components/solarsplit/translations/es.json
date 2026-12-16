@@ -11,7 +11,6 @@
           "export_sensor": "Sensor de exportación a red",
           "import_sensor": "Sensor de importación de red",
           "pv_sensor": "Sensor de potencia FV",
-          "zero_injection_entity": "Entidad de modo inyección cero",
           "global_condition": "Condición global",
           "cycle_interval": "Intervalo del ciclo",
           "safety_margin": "Margen de seguridad",
@@ -45,8 +44,7 @@
         "data_description": {
           "export_sensor": "Potencia exportada a la red, en W. Junto con el de importación, en lugar de un sensor de red con signo.",
           "import_sensor": "Potencia importada de la red, en W. Junto con el de exportación, en lugar de un sensor de red con signo.",
-          "pv_sensor": "Producción FV, en W. Necesaria para el modo inyección cero.",
-          "zero_injection_entity": "Cuando está encendida, el inversor limita la exportación y el bucle pasa a sondear cargas.",
+          "pv_sensor": "Producción FV, en W. Hace falta para aprender el consumo base de la casa y para estimar lo que el inversor recorta mientras su exportación está limitada.",
           "global_condition": "Cuando está apagada, el bucle apaga las cargas que encendió y que la respetan, y deja el resto como estén.",
           "cycle_interval": "Cada cuánto se ejecuta el bucle de control.",
           "safety_margin": "Potencia que nunca se reparte entre las cargas.",
@@ -92,7 +90,6 @@
           "export_sensor": "Sensor de exportación a red",
           "import_sensor": "Sensor de importación de red",
           "pv_sensor": "Sensor de potencia FV",
-          "zero_injection_entity": "Entidad de modo inyección cero",
           "global_condition": "Condición global",
           "cycle_interval": "Intervalo del ciclo",
           "safety_margin": "Margen de seguridad",
@@ -126,8 +123,7 @@
         "data_description": {
           "export_sensor": "Potencia exportada a la red, en W. Junto con el de importación, en lugar de un sensor de red con signo.",
           "import_sensor": "Potencia importada de la red, en W. Junto con el de exportación, en lugar de un sensor de red con signo.",
-          "pv_sensor": "Producción FV, en W. Necesaria para el modo inyección cero.",
-          "zero_injection_entity": "Cuando está encendida, el inversor limita la exportación y el bucle pasa a sondear cargas.",
+          "pv_sensor": "Producción FV, en W. Hace falta para aprender el consumo base de la casa y para estimar lo que el inversor recorta mientras su exportación está limitada.",
           "global_condition": "Cuando está apagada, el bucle apaga las cargas que encendió y que la respetan, y deja el resto como estén.",
           "cycle_interval": "Cada cuánto se ejecuta el bucle de control.",
           "safety_margin": "Potencia que nunca se reparte entre las cargas.",
@@ -158,11 +154,62 @@
           "score_use_weight": "Peso del porcentaje Aprovechamiento solar en el sensor Puntuación del día (ver docs/metrics.md). Solo importa la proporción entre los dos pesos: 60 y 40 es lo mismo que 3 y 2. No cambia nada en cómo se reparte el excedente.",
           "score_objectives_weight": "Peso del porcentaje Objetivos cumplidos en el sensor Puntuación del día. Cuando uno de los dos porcentajes es desconocido, el otro es toda la puntuación. Con los dos pesos a 0 la puntuación es su media simple."
         }
+      },
+      "export_control": {
+        "title": "Control de exportación",
+        "description": "Si se limita la exportación del inversor y cómo, y cómo sigue SolarSplit repartiendo el excedente mientras tanto. Con el modo apagado no cambia nada. En docs/export-control.md están los modos, los actuadores y recetas para cada marca de inversor.",
+        "data": {
+          "export_mode": "Modo",
+          "zero_injection_entity": "Entidad de exportación limitada",
+          "export_actuator": "Actuador",
+          "export_switch": "Interruptor de límite",
+          "export_limit_script": "Script que limita",
+          "export_release_script": "Script que libera",
+          "export_number": "Entidad numérica del límite",
+          "export_limited_value": "Valor limitado",
+          "export_free_value": "Valor libre",
+          "export_target": "Objetivo de exportación",
+          "export_step": "Paso máximo por ciclo",
+          "export_deadband": "Zona muerta",
+          "export_percent_min": "Límite mínimo",
+          "export_percent_max": "Límite máximo",
+          "export_price_threshold": "Umbral del precio de venta",
+          "export_wait": "Tiempo con exportación sobrante",
+          "export_min_power": "Potencia de exportación sobrante",
+          "export_condition": "Entidad de condición",
+          "export_measure_interval": "Liberar para medir cada",
+          "export_measure_time": "Duración de la liberación para medir"
+        },
+        "data_description": {
+          "export_mode": "Apagado: como hasta ahora, la entidad de exportación limitada (si la hay) solo pausa el bucle. Seguir: otro limita la exportación; SolarSplit no toca el inversor y sigue repartiendo sondeando cargas. Gestionar: SolarSplit decide cuándo limitar y lo hace con el actuador de abajo.",
+          "zero_injection_entity": "Modos apagado y seguir. Una entidad que está encendida mientras otro limita la exportación. En el modo seguir hacen falta además el sensor de potencia FV y una previsión solar, para estimar lo que el inversor recorta.",
+          "export_actuator": "Modo gestionar. Interruptor: un switch o input boolean encendido mientras se limita. Scripts: un script para limitar y otro para liberar. Número en W: un límite de exportación en W. Número en %: un límite de producción en %, regulado en lazo cerrado.",
+          "export_switch": "Actuador interruptor. Un switch o input boolean: SolarSplit lo enciende para limitar la exportación y lo apaga para liberarla.",
+          "export_limit_script": "Actuador scripts. Se ejecuta una vez cada vez que hay que limitar la exportación.",
+          "export_release_script": "Actuador scripts. Se ejecuta una vez cada vez que hay que liberar la exportación.",
+          "export_number": "Actuadores numéricos. La entidad con el límite de exportación en W, o con el límite de producción en %.",
+          "export_limited_value": "Número en W. Se escribe en la entidad para limitar la exportación.",
+          "export_free_value": "Número en W. Se escribe en la entidad para liberar la exportación. Vacío: el máximo de la entidad.",
+          "export_target": "Número en %. La exportación que mantiene el lazo mientras se limita.",
+          "export_step": "Número en %. El mayor cambio del límite en un ciclo.",
+          "export_deadband": "Número en %. El límite no se mueve mientras la exportación esté a menos de esta distancia del objetivo.",
+          "export_percent_min": "Número en %. El límite nunca baja de aquí.",
+          "export_percent_max": "Número en %. El límite cuando está libre, y su tope mientras se limita.",
+          "export_price_threshold": "Modo gestionar. La exportación solo se limita mientras el precio del sensor de precio de venta esté por debajo de este valor, por kWh.",
+          "export_wait": "Modo gestionar. La exportación solo se limita tras este tiempo exportando más que la potencia de abajo sin que ninguna carga gestionada pueda cogerlo: primero se llenan las cargas.",
+          "export_min_power": "Modo gestionar. Exportación a partir de la cual cuenta ese tiempo.",
+          "export_condition": "Modo gestionar, opcional. Mientras esta entidad esté apagada, o no se pueda leer, no se limita la exportación.",
+          "export_measure_interval": "Modo gestionar. Mientras se limita, la exportación se libera una ventana corta al menos con esta frecuencia, para medir el excedente real y repartirlo; también en cuanto una carga empieza a querer sol.",
+          "export_measure_time": "Modo gestionar. Lo que dura esa ventana; se alarga mientras alguna carga pueda coger lo que se exporta."
+        }
       }
     },
     "error": {
       "grid_sensors": "Elige el sensor de red con signo, o bien los sensores de exportación e importación.",
-      "backup_grid_sensor": "El sensor de red de respaldo debe ser distinto de los sensores de red principales."
+      "backup_grid_sensor": "El sensor de red de respaldo debe ser distinto de los sensores de red principales.",
+      "export_entity_required": "Esta entidad hace falta para el modo y el actuador elegidos.",
+      "export_price_sensor": "El modo gestionar necesita el sensor de precio de venta, que se elige en el paso anterior.",
+      "export_percent_range": "El límite mínimo debe ser menor que el límite máximo."
     }
   },
   "config_subentries": {
@@ -517,6 +564,21 @@
         "export_negative": "Exportación negativa",
         "export_positive": "Exportación positiva"
       }
+    },
+    "export_mode": {
+      "options": {
+        "off": "Apagado",
+        "follow": "Seguir (otro limita)",
+        "manage": "Gestionar (limita SolarSplit)"
+      }
+    },
+    "export_actuator": {
+      "options": {
+        "switch": "Interruptor",
+        "scripts": "Scripts",
+        "number_w": "Número en W (límite de exportación)",
+        "number_percent": "Número en % (límite de producción)"
+      }
     }
   },
   "entity": {
@@ -559,7 +621,7 @@
         "name": "Modo",
         "state": {
           "normal": "Normal",
-          "zero_injection": "Inyección cero",
+          "zero_injection": "Exportación limitada",
           "paused": "En pausa",
           "no_solar": "Sin sol"
         }
@@ -609,7 +671,7 @@
               "variable": "Regulada externamente",
               "global_shutdown": "Condición global apagada: se apaga",
               "grid_unknown": "Lectura de red ausente o congelada",
-              "mode_unknown": "Entidad de inyección cero desconocida",
+              "mode_unknown": "Entidad de exportación limitada desconocida",
               "global_unknown": "Condición global desconocida",
               "condition_unknown": "Condición de uso desconocida",
               "switched_off": "Apagada desde fuera",
@@ -675,7 +737,7 @@
               "variable": "Regulada externamente",
               "global_shutdown": "Condición global apagada: se apaga",
               "grid_unknown": "Lectura de red ausente o congelada",
-              "mode_unknown": "Entidad de inyección cero desconocida",
+              "mode_unknown": "Entidad de exportación limitada desconocida",
               "global_unknown": "Condición global desconocida",
               "condition_unknown": "Condición de uso desconocida",
               "switched_off": "Apagada desde fuera",
@@ -811,7 +873,7 @@
           "variable": "Regulada externamente",
           "global_shutdown": "Condición global apagada: se apaga",
           "grid_unknown": "Lectura de red ausente o congelada",
-          "mode_unknown": "Entidad de inyección cero desconocida",
+          "mode_unknown": "Entidad de exportación limitada desconocida",
           "global_unknown": "Condición global desconocida",
           "condition_unknown": "Condición de uso desconocida",
           "switched_off": "Apagada desde fuera",
@@ -971,6 +1033,40 @@
       },
       "savings_today": {
         "name": "Ahorro hoy"
+      },
+      "export_reason": {
+        "name": "Motivo de la limitación",
+        "state": {
+          "price": "Precio de venta",
+          "manual": "Manual",
+          "follow": "La limita otro",
+          "none": "Ninguno"
+        }
+      },
+      "curtailment": {
+        "name": "Recorte estimado",
+        "state_attributes": {
+          "possible": {
+            "name": "Producción posible"
+          },
+          "forecast_factor": {
+            "name": "Factor de la previsión"
+          },
+          "offered": {
+            "name": "Ofrecido a las cargas"
+          },
+          "retry_at": {
+            "name": "Próximo sondeo"
+          }
+        }
+      },
+      "curtailed_today": {
+        "name": "Energía recortada hoy",
+        "state_attributes": {
+          "average_7d": {
+            "name": "Media de 7 días"
+          }
+        }
       }
     },
     "switch": {
@@ -1011,6 +1107,44 @@
             "name": "Decisiones en espera"
           }
         }
+      },
+      "export_limited": {
+        "name": "Exportación limitada",
+        "state_attributes": {
+          "reason": {
+            "name": "Motivo",
+            "state": {
+              "price": "Precio de venta",
+              "manual": "Manual",
+              "follow": "La limita otro",
+              "none": "Ninguno"
+            }
+          },
+          "phase": {
+            "name": "Fase",
+            "state": {
+              "free": "Libre",
+              "limited": "Limitada",
+              "measuring": "Liberada para medir"
+            }
+          },
+          "would_limit": {
+            "name": "Limitaría (modo sombra)"
+          },
+          "limit_percent": {
+            "name": "Límite de producción"
+          }
+        }
+      }
+    },
+    "select": {
+      "export": {
+        "name": "Exportación",
+        "state": {
+          "auto": "Auto",
+          "limited": "Limitada",
+          "free": "Libre"
+        }
       }
     }
   },
@@ -1034,6 +1168,14 @@
     "load_switched_off_kept": {
       "title": "{load} está bloqueada: se apagó desde fuera",
       "description": "La carga {load} se apagó desde fuera de SolarSplit (un corte de seguridad, una persona, una automatización) el {since}. SolarSplit nunca vuelve a encender una carga así, por lo que está bloqueada con el motivo Apagada desde fuera y no se gestiona: no recibe excedente ni horas de red para su mínimo diario.\n\n**Quitar el bloqueo por apagado externo al cambiar de día** está desactivado en esta carga, así que el bloqueo no se quita al cambiar de día: sigue hasta que la carga se vuelva a encender. Para desbloquearla ahora, apaga y vuelve a encender el interruptor **Gestionar** de la carga. Este aviso desaparece solo cuando se quita el bloqueo."
+    },
+    "export_no_estimate": {
+      "title": "El modo seguir no puede sondear: falta el sensor FV o la previsión solar",
+      "description": "El control de exportación está en modo seguir, pero SolarSplit no puede estimar lo que el inversor recorta: hacen falta el **sensor de potencia FV** y al menos una entrada de **previsión solar**. Hasta que estén los dos, el bucle solo se pausa mientras la exportación está limitada, como hasta ahora.\n\nElígelos en **Ajustes → Dispositivos y servicios → SolarSplit → Configurar**; este aviso desaparece después."
+    },
+    "export_actuator_failed": {
+      "title": "El actuador de exportación ha fallado",
+      "description": "SolarSplit no ha podido limitar o liberar la exportación con el actuador elegido: {error}.\n\nLa exportación se ha liberado y no se limita durante unos minutos; después se vuelve a intentar. Revisa las entidades del actuador en **Ajustes → Dispositivos y servicios → SolarSplit → Configurar → Control de exportación**. Para controlar la exportación a mano usa el selector **Exportación** en vez de las entidades del actuador. Este aviso desaparece cuando el actuador funciona."
     }
   }
 }

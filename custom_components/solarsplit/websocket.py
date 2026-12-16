@@ -23,9 +23,11 @@ TYPE_ENTRIES = f"{DOMAIN}/entries"
 # Entities the card reads next to the line, by their key (the entity IDs depend on the language).
 METRIC_ENTITIES = (
     "solar_used_today", "avoidable_spill_today", "grid_with_sun_today", "solar_use", "objectives_met",
-    "day_score", "savings_today",
+    "day_score", "savings_today", "curtailed_today",
 )
-LOOP_ENTITIES = ("budget", "assigned_power", "mode", "last_decision")
+LOOP_ENTITIES = ("budget", "assigned_power", "mode", "last_decision", "export_reason", "curtailment")
+# The other entities of the loop, by key and platform.
+OTHER_ENTITIES = {"active": "switch", "export_limited": "binary_sensor", "export": "select"}
 # Entities of every load, by key and platform.
 LOAD_ENTITIES = {
     "load_state": "sensor", "load_reason": "sensor", "on_today": "sensor", "objective_pending": "sensor",
@@ -92,7 +94,8 @@ def websocket_day(
         key: registry.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_{key}")
         for key in (*METRIC_ENTITIES, *LOOP_ENTITIES)
     }
-    entities["active"] = registry.async_get_entity_id("switch", DOMAIN, f"{entry.entry_id}_active")
+    for key, platform in OTHER_ENTITIES.items():
+        entities[key] = registry.async_get_entity_id(platform, DOMAIN, f"{entry.entry_id}_{key}")
     managed_loads = []
     for load in coordinator.loads:
         found = {
