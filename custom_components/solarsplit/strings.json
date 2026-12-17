@@ -182,7 +182,7 @@
         },
         "data_description": {
           "export_mode": "Off: as before, the export-limited entity (if any) only pauses the loop. Follow: something else limits the export; SolarSplit does not touch the inverter and keeps sharing by probing loads. Manage: SolarSplit decides when to limit and does it with the actuator below.",
-          "zero_injection_entity": "Off and follow modes. An entity that is on while something else limits the export. In follow mode it also needs the PV power sensor and a solar forecast, to estimate what the inverter holds back.",
+          "zero_injection_entity": "Off and follow modes. An entity that is on while something else limits the export. In follow mode it also needs the PV power sensor and a solar forecast, to estimate what the inverter holds back. In manage mode it is ignored: SolarSplit knows what it ordered, so it never pauses for it, also when it is the same entity as the actuator.",
           "export_actuator": "Manage mode. Switch: a switch or input boolean that is on while limited. Scripts: one script to limit and one to release. Number in W: an export limit in W. Number in %: a production limit in %, regulated in a closed loop.",
           "export_switch": "Switch actuator. A switch or input boolean: SolarSplit turns it on to limit the export and off to release it.",
           "export_limit_script": "Scripts actuator. Run once every time the export must be limited.",
@@ -202,6 +202,10 @@
           "export_measure_interval": "Manage mode. While limited, the export is released for a short window at least this often, to measure the real surplus and share it; also as soon as a load starts to want the sun.",
           "export_measure_time": "Manage mode. How long that window lasts; it is held longer while a load can still take what is exported."
         }
+      },
+      "export_entity_unused": {
+        "title": "Export-limited entity not used",
+        "description": "The export-limited entity ({entity}) is the same entity as the switch SolarSplit limits the export with. This is not a problem: in manage mode the export-limited entity is ignored, so SolarSplit never pauses when it switches its own actuator on. You can leave it as it is, or clear the field in the previous step. Submit to save."
       }
     },
     "error": {

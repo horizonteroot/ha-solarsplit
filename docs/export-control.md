@@ -50,8 +50,12 @@ An installation that updates stays in `off`: nothing changes until a mode is cho
 *Export-limited entity* is the former *Zero-injection mode entity*: the one that was set
 is kept, and it is now in the **Export control** step.
 
-In `manage` mode the *Export-limited entity* is not read: SolarSplit knows what it
-ordered.
+In `manage` mode the *Export-limited entity* is ignored: SolarSplit knows what it
+ordered. It may even be the same entity as the actuator (after an update from 0.11, the
+old zero-injection input boolean is often the switch you now let SolarSplit drive): the
+loop does not pause when SolarSplit switches it on, and it is never taken for a limit
+set by something else. **Configure** accepts it and only shows a notice that the entity
+is not used; you can leave it or clear the field.
 
 [Shadow mode](../README.md#shadow-mode) applies here too: in shadow mode SolarSplit
 never touches the actuator. The **Export limited** binary sensor stays off and its
@@ -269,7 +273,7 @@ reason, and has a `curtailed` figure.
 | Setting | Default | Mode | Description |
 | --- | --- | --- | --- |
 | Mode | off | | `off`, `follow` or `manage`. |
-| Export-limited entity | none | off, follow | An entity that is on while something else limits the export. |
+| Export-limited entity | none | off, follow | An entity that is on while something else limits the export. Ignored in manage mode, also when it is the same entity as the actuator. |
 | Actuator | switch | manage | `switch`, `scripts`, `number_w` or `number_percent`. |
 | Limit switch | none | manage, switch | The switch or input boolean. |
 | Script that limits | none | manage, scripts | Run once to limit. |

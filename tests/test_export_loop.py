@@ -177,6 +177,29 @@ async def test_manage_limits_with_a_switch_and_releases_when_the_price_rises(
     assert (_export(hass, "export_reason").state, _state(hass, entry, "mode")) == ("none", "normal")
 
 
+async def test_manage_ignores_the_export_limited_entity_also_when_it_is_its_own_actuator(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """After 0.11 the old zero-injection entity can be the very switch manage mode limits with."""
+    entry = await _manage(hass, **{CONF_ZERO_INJECTION_ENTITY: LIMIT})
+    calls = _switch(hass)
+    await _limit(hass, entry, freezer)
+    assert calls == [("turn_on", LIMIT)] and hass.states.get(LIMIT).state == "on"
+    await _tick(hass, entry, freezer, 60, export=0)  # the entity it would take for "limited by another" is on
+    assert calls == [("turn_on", LIMIT)]
+    limited = _export(hass, "export_limited", "binary_sensor")
+    # Its own limit, by the price: not somebody else's, and the loop is not paused.
+    assert (limited.state, limited.attributes["reason"]) == ("on", "price")
+    assert _export(hass, "export_reason").state == "price"
+    assert _state(hass, entry, "mode") == "zero_injection"  # "Export limited", by itself: never "paused"
+    assert _export(hass, "export", "select").state == "auto"
+    # It keeps deciding as without that entity: the price rises and it releases the export itself.
+    hass.states.async_set(SELL, "0.04")
+    await _tick(hass, entry, freezer, 5, export=0)
+    assert calls[-1] == ("turn_off", LIMIT)
+    assert (_export(hass, "export_reason").state, _state(hass, entry, "mode")) == ("none", "normal")
+
+
 async def test_manage_does_not_limit_at_a_price_that_is_not_below_the_threshold(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory
 ) -> None:

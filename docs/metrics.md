@@ -135,7 +135,7 @@ A percentage of the day: the mean of the loads that have an objective today.
 
 | Load | Its percentage |
 | --- | --- |
-| **Minimum hours** (a pool pump) | Hours done ÷ minimum hours, 100 % at the most. Before the deadline it is the progress so far; once the deadline has passed it is the final result (`final`), and hours made later do not change it. It starts again with the objective's day. A minimum of 0 h, or one that cannot be read, is no objective. |
+| **Minimum hours** (a pool pump) | Hours done ÷ minimum hours, 100 % at the most. Before the deadline it is the progress so far; once the deadline has passed it is the final result (`final`), and hours made later do not change it. It starts again with the objective's day: open and with that day's hours. An objective is only closed by its own day's deadline: while a deadline entity still shows the deadline of the day before (a date and time at or before the start of the objective's day), the objective has no value yet, and a closed objective whose deadline is moved later is open again. A minimum of 0 h, or one that cannot be read, is no objective. |
 | **On demand** (air conditioning) | Time it was requested and on ÷ time it was requested, with sun. Without a request today it does not count. |
 | **Urgency** (a water heater with TankWise) | 100 % less the share of the time with sun in which it was urgent. The source is the load's urgency entity or, in cooperative mode, TankWise's urgency. Without a source the load does not count. |
 

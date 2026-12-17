@@ -19,8 +19,11 @@ from pytest_homeassistant_custom_component.typing import WebSocketGenerator
 from custom_components.solarsplit.const import (
     CONF_BUY_PRICE_SENSOR,
     CONF_DEADLINE,
+    CONF_DEADLINE_ENTITY,
+    CONF_HOURS_SENSOR,
     CONF_HVAC_MODE,
     CONF_MAINTENANCE_ENTITY,
+    CONF_MIN_ENTITY,
     CONF_MIN_HOURS,
     CONF_ON_DEMAND,
     CONF_PV_SENSOR,
@@ -35,6 +38,7 @@ from custom_components.solarsplit.diagnostics import async_get_config_entry_diag
 from custom_components.solarsplit.metrics import Metrics
 from custom_components.solarsplit.settings import get_settings
 
+from .conftest import EXPORT, IMPORT
 from .test_config_flow import _export_step, _submit
 from .test_coordinator import (
     AC,
@@ -125,6 +129,8 @@ async def test_savings_with_buy_and_sell_prices(hass: HomeAssistant, freezer: Fr
     _morning(freezer)
     hass.states.async_set(BUY, "0.99", {f"price_{h:02d}h": 0.20 for h in range(24)})
     hass.states.async_set(SELL, "0.05")  # no hourly attributes: its state is the price now
+    for sensor in (EXPORT, IMPORT):  # read at 10:00 too: the first cycle measures at any time the tests run
+        hass.states.async_set(sensor, "0", {"unit_of_measurement": "W"})
     entry = await _held_heater(hass, **{CONF_BUY_PRICE_SENSOR: BUY, CONF_SELL_PRICE_SENSOR: SELL})
     savings = _sensor(hass, "savings_today")
     assert savings.state == "0.0" and savings.attributes["unit_of_measurement"] == hass.config.currency
@@ -393,6 +399,137 @@ async def test_the_totals_reset_at_local_midnight(hass: HomeAssistant, freezer: 
     assert "loads" not in day
     assert _sensor(hass, "solar_use").attributes["average_7d"] == pytest.approx(61.5)
     assert _sensor(hass, "day_score").attributes["average_7d"] == pytest.approx(61.5)
+
+
+HOURS = "sensor.pool_filtered_hours_today"
+MINIMUM = "sensor.pool_guaranteed_hours"
+DEADLINE = "sensor.pool_filtration_deadline"
+
+
+def _pool(hass: HomeAssistant, key: str = "objective") -> Any:
+    return _sensor(hass, "objectives_met").attributes["loads"]["Pool"][key]
+
+
+def _pool_entities(hass: HomeAssistant, done: float, day: int = 0) -> None:
+    """What another integration says of the pump: hours done today, and the deadline as a date and time."""
+    midnight = dt_util.start_of_local_day() + timedelta(days=day)
+    hass.states.async_set(HOURS, str(done), {"unit_of_measurement": "h"})
+    hass.states.async_set(MINIMUM, "2.0", {"unit_of_measurement": "h"})
+    hass.states.async_set(DEADLINE, dt_util.as_utc(midnight + timedelta(hours=17)).isoformat())
+
+
+async def test_a_closed_objective_does_not_pass_to_the_next_day(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """A real night: yesterday met and closed, and the pump's entities move on 11 s after midnight."""
+    midnight = dt_util.start_of_local_day() + timedelta(days=1)
+    freezer.move_to(midnight - timedelta(hours=7, minutes=5))  # 16:55
+    _pool_entities(hass, 2.769)
+    entry = await _setup(hass, loads=[_load("Pool", POOL, 530, 3, **{
+        CONF_HOURS_SENSOR: HOURS, CONF_MIN_ENTITY: MINIMUM, CONF_DEADLINE_ENTITY: DEADLINE,
+    })])
+    await _run(hass, entry, freezer, 10)  # 17:05: closed with what it did
+    assert _pool(hass) == {
+        "type": "hours", "value": 100.0, "counted": True, "excluded": None, "blocked": False, "final": True,
+    }
+    freezer.move_to(midnight - timedelta(seconds=5))
+    await _cycle(hass, entry)
+    for _ in range(2):  # 00:00:00 and 00:00:05: SolarSplit is in the new day, the entities are not
+        freezer.tick(timedelta(seconds=5))
+        await _cycle(hass, entry)
+        assert _pool(hass)["final"] is False and _pool(hass)["value"] is None
+    freezer.tick(timedelta(seconds=6))
+    _pool_entities(hass, 0.0)  # 00:00:11
+    await _cycle(hass, entry)
+    freezer.move_to(midnight + timedelta(hours=11))
+    await _cycle(hass, entry)
+    opened = {"type": "hours", "value": 0.0, "counted": True, "excluded": None, "blocked": False, "final": False}
+    assert _pool(hass) == opened
+    assert _value(hass, "objectives_met") == 0.0
+    (day,) = _sensor(hass, "day_score").attributes["history"]
+    assert day["objectives_met"] == 100.0  # yesterday keeps its result
+
+    # The integration is reloaded in the middle of the morning: the same.
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert _pool(hass) == opened
+    await _run(hass, entry, freezer, 1)
+    assert _pool(hass) == opened and _value(hass, "objectives_met") == 0.0
+
+
+async def test_a_result_closed_too_early_by_0_12_0_is_open_again(
+    hass: HomeAssistant, hass_storage: dict[str, Any], freezer: FrozenDateTimeFactory
+) -> None:
+    """The store of such a night: today's objective closed at 100 % with the deadline still to come."""
+    _morning(freezer)
+    _pool_entities(hass, 0.0)
+    today = dt_util.now().date().isoformat()
+    hass_storage[STORE] = {"version": 1, "key": STORE, "data": {
+        "day": {"date": today, "sun": True, "loads": {_sid(POOL): {"counted": True}}},
+        "final": {_sid(POOL): {
+            "key": f"{dt_util.start_of_local_day().timestamp():.0f}", "value": 1.0, "excluded": None,
+            "blocked": False, "counted": True,
+        }},
+    }}
+    entry = await _setup(hass, loads=[_load("Pool", POOL, 530, 3, **{
+        CONF_HOURS_SENSOR: HOURS, CONF_MIN_ENTITY: MINIMUM, CONF_DEADLINE_ENTITY: DEADLINE,
+    })])
+    await _run(hass, entry, freezer, 1)
+    assert _pool(hass)["value"] == 0.0 and _pool(hass)["final"] is False
+    assert _value(hass, "objectives_met") == 0.0
+
+
+async def test_the_hours_done_before_a_reload_are_kept(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    """SolarSplit's own count of hours: a day met, then a morning with half an hour and a reload."""
+    midnight = dt_util.start_of_local_day() + timedelta(days=1)
+    freezer.move_to(midnight - timedelta(hours=10))  # 14:00
+    entry = await _setup(hass, loads=[_load("Pool", POOL, 530, 3, **{CONF_MIN_HOURS: 2, CONF_DEADLINE: "17:00:00"})])
+    hass.states.async_set(POOL, "on")
+    await _run(hass, entry, freezer, 125)
+    hass.states.async_set(POOL, "off")
+    await _run(hass, entry, freezer, 60)  # 17:05
+    assert _pool(hass)["value"] == 100.0 and _pool(hass)["final"] is True
+
+    freezer.move_to(midnight + timedelta(hours=10))
+    await _cycle(hass, entry)
+    assert _pool(hass)["value"] == 0.0 and _pool(hass)["final"] is False
+    hass.states.async_set(POOL, "on")
+    await _run(hass, entry, freezer, 30)
+    hass.states.async_set(POOL, "off")
+    await _run(hass, entry, freezer, 30)  # 11:00
+    assert _pool(hass)["value"] == pytest.approx(25.0, abs=0.5)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    await _run(hass, entry, freezer, 1)
+    assert _pool(hass)["value"] == pytest.approx(25.0, abs=0.5) and _pool(hass)["final"] is False
+    assert float(_state_of(hass, "on_today")) == pytest.approx(0.5, abs=0.02)
+    assert float(_state_of(hass, "objective_pending")) == pytest.approx(1.5, abs=0.02)
+
+
+async def test_a_restart_across_midnight_leaves_the_day_in_the_history(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    midnight = dt_util.start_of_local_day() + timedelta(days=1)
+    freezer.move_to(midnight - timedelta(hours=8))  # 16:00
+    loads = [_load("Pool", POOL, 530, 3, **{CONF_MIN_HOURS: 2, CONF_DEADLINE: "17:00:00"})]
+    entry = await _setup(hass, pool="on", loads=loads)
+    await _run(hass, entry, freezer, 60)
+    hass.states.async_set(POOL, "off")
+    await _run(hass, entry, freezer, 5)  # 17:05: one hour of the two
+    assert _pool(hass)["value"] == pytest.approx(50.0, abs=1) and _pool(hass)["final"] is True
+    yesterday = dt_util.now().date().isoformat()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    freezer.move_to(midnight + timedelta(hours=9))  # Home Assistant was stopped all night
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    metrics = entry.runtime_data.metrics
+    (day,) = metrics.history
+    assert day["date"] == yesterday and day["objectives_met"] == pytest.approx(50.0, abs=1)
+    assert metrics.day.date == dt_util.now().date().isoformat()
+    assert _pool(hass)["value"] == 0.0 and _pool(hass)["final"] is False
+    assert float(_state_of(hass, "on_today")) == 0
 
 
 async def test_websocket_day_line(

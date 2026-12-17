@@ -378,6 +378,21 @@ def validate_export(values: dict[str, Any]) -> dict[str, str]:
     return {}
 
 
+def export_entity_unused(values: dict[str, Any]) -> bool:
+    """Whether the export-limited entity is the switch SolarSplit limits the export with, in manage mode.
+
+    It is not an error: in manage mode that entity is not read. The flow only says so.
+    """
+    return (
+        values[CONF_EXPORT_MODE] == EXPORT_MODE_MANAGE
+        and values[CONF_EXPORT_ACTUATOR] not in (
+            EXPORT_ACTUATOR_SCRIPTS, EXPORT_ACTUATOR_NUMBER_W, EXPORT_ACTUATOR_NUMBER_PERCENT
+        )
+        and bool(values.get(CONF_ZERO_INJECTION_ENTITY))
+        and values.get(CONF_ZERO_INJECTION_ENTITY) == values.get(CONF_EXPORT_SWITCH)
+    )
+
+
 def validate_grid(user_input: dict[str, Any]) -> dict[str, str]:
     """Either one signed grid sensor, or both the export and the import sensors.
 
@@ -595,11 +610,23 @@ class SolarSplitOptionsFlow(OptionsFlow):
             # A cleared optional field is missing from the input: stored as None, as in the first step.
             chosen = {**dict.fromkeys(EXPORT_OPTIONAL), **user_input}
             if not (errors := validate_export({**current, **chosen})):
-                return self.async_create_entry(data={**self._settings, **chosen})
+                self._settings = {**self._settings, **chosen}
+                if export_entity_unused({**current, **chosen}):
+                    return await self.async_step_export_entity_unused()
+                return self.async_create_entry(data=self._settings)
         values = {**current, **(user_input or {})}
         if user_input is not None:
             values.update({key: user_input.get(key) for key in EXPORT_OPTIONAL})
         return self.async_show_form(step_id="export_control", data_schema=export_schema(values), errors=errors)
+
+    async def async_step_export_entity_unused(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Say that the export-limited entity, the same as the actuator, is not used in manage mode."""
+        if user_input is not None:
+            return self.async_create_entry(data=self._settings)
+        return self.async_show_form(
+            step_id="export_entity_unused", data_schema=vol.Schema({}),
+            description_placeholders={"entity": self._settings[CONF_ZERO_INJECTION_ENTITY]},
+        )
 
 
 class LoadSubentryFlow(ConfigSubentryFlow):

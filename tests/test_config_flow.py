@@ -638,3 +638,35 @@ async def test_manage_mode_needs_the_sell_price_and_its_actuator(hass: HomeAssis
     assert (settings["export_percent_min"], settings["export_price_threshold"]) == (5, 0.01)
     assert settings["export_number"] == "number.power_limit" and settings["export_free_value"] is None
     assert entry.runtime_data.export_mode == "manage"
+
+
+async def test_the_export_limited_entity_may_be_the_actuator_in_manage_mode(hass: HomeAssistant) -> None:
+    """After 0.11: the old zero-injection entity is the switch manage mode limits with. No error, only a notice."""
+    hass.states.async_set("input_boolean.zero_injection", "off")
+    hass.states.async_set("sensor.sell_price", "0.05")
+    entry = MockConfigEntry(
+        domain=DOMAIN, unique_id=DOMAIN, data={
+            **SENSORS, "zero_injection_entity": "input_boolean.zero_injection",
+            "sell_price_sensor": "sensor.sell_price",
+        },
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    result = await _to_export_step(hass, entry)
+    result = await _export_step(
+        hass, result, {"export_mode": "manage", "export_switch": "input_boolean.zero_injection"}
+    )
+    assert result["type"] is FlowResultType.FORM and result["step_id"] == "export_entity_unused"
+    assert not result.get("errors")
+    assert result["description_placeholders"] == {"entity": "input_boolean.zero_injection"}
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    settings = get_settings(entry)
+    assert settings["export_mode"] == "manage"
+    assert settings["zero_injection_entity"] == settings["export_switch"] == "input_boolean.zero_injection"
+
+    # Another entity, or none, is saved without the notice.
+    result = await _to_export_step(hass, entry)
+    result = await _export_step(hass, result, {"zero_injection_entity": "input_boolean.other"})
+    assert result["type"] is FlowResultType.CREATE_ENTRY

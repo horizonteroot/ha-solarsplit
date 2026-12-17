@@ -389,6 +389,80 @@ def test_hours_are_final_once_the_deadline_has_passed() -> None:
     assert again.objectives_met == 0.25 and again.objectives["pump"]["final"] is False
 
 
+def _day_two(done: float, deadline: float) -> LoadSample:
+    """The pump on the second day (it starts at 24 h), as its hours and deadline entities show it."""
+    return pump(objective=ObjectiveSample(
+        OBJECTIVE_HOURS, key="day-2", start=24 * 3600, done=done, minimum=2, deadline=deadline,
+    ))
+
+
+def test_a_closed_objective_does_not_pass_to_the_next_day() -> None:
+    """A real night: the hours and deadline entities moved on to the new day 11 s after midnight."""
+    m = Metrics()
+    first = {"key": "day-1", "start": 0.0, "minimum": 2, "deadline": 17 * 3600}
+    run(m, 1, pump(objective=ObjectiveSample(OBJECTIVE_HOURS, done=2.769, **first)), start=17 * 60)
+    assert m.objectives["pump"]["value"] == 1.0 and m.objectives["pump"]["final"] is True
+    # 00:00, the new day: both entities still show yesterday (2.769 h, deadline yesterday at 17:00).
+    run(m, 1, _day_two(2.769, 17 * 3600), day="2026-12-15", start=24 * 60)
+    assert m.objectives["pump"] == {
+        "type": "hours", "value": None, "counted": False, "excluded": None, "blocked": False, "final": False,
+    }
+    assert m.final == {} and m.objectives_met is None
+    # They move on; at 11:00 the objective is open at 0 %.
+    run(m, 1, _day_two(0.0, 41 * 3600), day="2026-12-15", start=35 * 60)
+    assert m.objectives["pump"] == {
+        "type": "hours", "value": 0.0, "counted": True, "excluded": None, "blocked": False, "final": False,
+    }
+    assert m.objectives_met == 0.0
+    # It is closed by its own deadline, with the hours of its own day.
+    run(m, 1, _day_two(0.5, 41 * 3600), day="2026-12-15", start=41 * 60)
+    assert m.objectives["pump"]["value"] == 0.25 and m.objectives["pump"]["final"] is True
+    (day,) = m.history
+    assert day["date"] == DAY and day["objectives_met"] == 100.0
+
+
+def test_an_objective_closed_before_its_deadline_is_open_again() -> None:
+    """Saved by 0.12.0 on such a night: closed at 100 % under today's key, with the deadline still to come."""
+    m = Metrics()
+    m.restore({
+        "day": {"date": "2026-12-15", "sun": True, "loads": {"pump": {"counted": True}}},
+        "objectives": {"pump": {
+            "type": "hours", "value": 1.0, "counted": True, "excluded": None, "blocked": False, "final": True,
+        }},
+        "final": {"pump": {"key": "day-2", "value": 1.0, "excluded": None, "blocked": False, "counted": True}},
+    }, "2026-12-15")
+    run(m, 1, _day_two(0.0, 41 * 3600), day="2026-12-15", start=35 * 60)
+    assert m.objectives["pump"]["value"] == 0.0 and m.objectives["pump"]["final"] is False
+    assert m.final == {}
+    # A result closed by a deadline that has passed stays, also while its entity cannot be read.
+    run(m, 1, _day_two(0.5, 41 * 3600), day="2026-12-15", start=41 * 60)
+    unreadable = pump(objective=ObjectiveSample(
+        OBJECTIVE_HOURS, key="day-2", start=24 * 3600, done=2.0, minimum=2, deadline=None,
+    ))
+    run(m, 1, unreadable, day="2026-12-15", start=42 * 60)
+    assert m.objectives["pump"]["value"] == 0.25 and m.objectives["pump"]["final"] is True
+
+
+def test_a_day_restored_on_another_date_goes_to_the_history() -> None:
+    m = Metrics()
+    run(m, 60, heater(1000), hours(2.5), start=20 * 60)
+    assert m.objectives["pump"]["final"] is True
+    saved = json.loads(json.dumps(m.as_dict()))
+    # Home Assistant was stopped across midnight: nothing of that day is today's, before any cycle.
+    again = Metrics()
+    again.restore(saved, "2026-12-15")
+    assert again.day.date == "2026-12-15" and again.day.solar_used == 0 and again.day.loads == {}
+    assert again.objectives == {} and again.objectives_met is None and again.day_score is None
+    (day,) = again.history
+    assert day["date"] == DAY and day["solar_used"] == 1.0 and day["objectives_met"] == 100.0
+    assert again.summary_of(DAY) == day and DAY in again.lines
+    # The same date: the day goes on.
+    same = Metrics()
+    same.restore(saved, DAY)
+    assert same.day.solar_used == pytest.approx(1.0) and same.history == []
+    assert same.objectives["pump"]["final"] is True
+
+
 def test_a_load_without_a_minimum_today_has_no_objective() -> None:
     m = Metrics()
     run(m, 1, hours(1.0, minimum=0))

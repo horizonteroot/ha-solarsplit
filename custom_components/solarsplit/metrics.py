@@ -68,8 +68,9 @@ class ObjectiveSample:
     kind: str  # one of OBJECTIVE_TYPES
     excluded: str | None = None  # one of EXCLUSIONS: it does not count now
     blocked: bool = False  # blocked by an external switch-off: it counts, and the cause is shown
-    # Hours: the objective's day, the hours done, the minimum and the deadline.
+    # Hours: the objective's day (its key and its start), the hours done, the minimum and the deadline.
     key: str = ""
+    start: float | None = None
     done: float | None = None
     minimum: float | None = None
     deadline: float | None = None
@@ -364,9 +365,18 @@ class Metrics:
             # has done, whatever it is now: only one that never was is left out.
             counted = excluded is None or totals.counted
             if objective.kind == OBJECTIVE_HOURS:
+                deadline = objective.deadline
+                # A deadline at or before the start of the objective's day is the one of the day
+                # before: its entity (and most likely the hours) has not moved on to this day yet.
+                stale = deadline is not None and objective.start is not None and deadline <= objective.start
                 kept = self.final.get(load.id)
-                if kept is not None and kept["key"] != objective.key:
-                    del self.final[load.id]  # that was another objective's day
+                if kept is not None and (
+                    kept["key"] != objective.key  # that was another objective's day
+                    # Closed, yet the deadline is still to come: it was closed with a deadline
+                    # that was not this day's (until 0.12.0), or the deadline has been moved.
+                    or (deadline is not None and not stale and sample.time < deadline)
+                ):
+                    del self.final[load.id]
                     kept = None
                 if kept is not None:
                     value, excluded, final = kept["value"], kept["excluded"], True
@@ -375,9 +385,9 @@ class Metrics:
                     counted = bool(kept.get("counted", excluded is None))
                 elif not objective.minimum or objective.minimum <= 0:
                     continue  # no minimum today (or not readable): no objective
-                else:
+                elif not stale:
                     value = ratio(objective.done, objective.minimum)
-                    if value is not None and objective.deadline is not None and sample.time >= objective.deadline:
+                    if value is not None and deadline is not None and sample.time >= deadline:
                         self.final[load.id] = {
                             "key": objective.key, "value": value, "excluded": excluded, "blocked": blocked,
                             "counted": counted,
@@ -557,8 +567,12 @@ class Metrics:
             },
         }
 
-    def restore(self, data: dict[str, Any] | None) -> None:
-        """Bring back what `as_dict` saved. A later cycle on another date closes that day."""
+    def restore(self, data: dict[str, Any] | None, today: str | None = None) -> None:
+        """Bring back what `as_dict` saved.
+
+        With `today` (the local date), a day saved on another date is closed into the history
+        at once: nothing of it is ever shown as today's. Without it, the next cycle does that.
+        """
         if not data:
             return
         day = dict(data.get("day") or {})
@@ -578,3 +592,5 @@ class Metrics:
             }
             for date, slots in (data.get("lines") or {}).items()
         }
+        if today is not None and self.day.date and self.day.date != today:
+            self._new_day(today)

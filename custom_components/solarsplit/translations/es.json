@@ -182,7 +182,7 @@
         },
         "data_description": {
           "export_mode": "Apagado: como hasta ahora, la entidad de exportación limitada (si la hay) solo pausa el bucle. Seguir: otro limita la exportación; SolarSplit no toca el inversor y sigue repartiendo sondeando cargas. Gestionar: SolarSplit decide cuándo limitar y lo hace con el actuador de abajo.",
-          "zero_injection_entity": "Modos apagado y seguir. Una entidad que está encendida mientras otro limita la exportación. En el modo seguir hacen falta además el sensor de potencia FV y una previsión solar, para estimar lo que el inversor recorta.",
+          "zero_injection_entity": "Modos apagado y seguir. Una entidad que está encendida mientras otro limita la exportación. En el modo seguir hacen falta además el sensor de potencia FV y una previsión solar, para estimar lo que el inversor recorta. En el modo gestionar se ignora: SolarSplit sabe lo que ha ordenado, así que nunca se pausa por ella, tampoco cuando es la misma entidad que el actuador.",
           "export_actuator": "Modo gestionar. Interruptor: un switch o input boolean encendido mientras se limita. Scripts: un script para limitar y otro para liberar. Número en W: un límite de exportación en W. Número en %: un límite de producción en %, regulado en lazo cerrado.",
           "export_switch": "Actuador interruptor. Un switch o input boolean: SolarSplit lo enciende para limitar la exportación y lo apaga para liberarla.",
           "export_limit_script": "Actuador scripts. Se ejecuta una vez cada vez que hay que limitar la exportación.",
@@ -202,6 +202,10 @@
           "export_measure_interval": "Modo gestionar. Mientras se limita, la exportación se libera una ventana corta al menos con esta frecuencia, para medir el excedente real y repartirlo; también en cuanto una carga empieza a querer sol.",
           "export_measure_time": "Modo gestionar. Lo que dura esa ventana; se alarga mientras alguna carga pueda coger lo que se exporta."
         }
+      },
+      "export_entity_unused": {
+        "title": "Entidad de exportación limitada sin uso",
+        "description": "La entidad de exportación limitada ({entity}) es la misma que el interruptor con el que SolarSplit limita la exportación. No es un problema: en el modo gestionar la entidad de exportación limitada se ignora, así que SolarSplit nunca se pausa al encender su propio actuador. Puedes dejarla como está o vaciar el campo en el paso anterior. Envía para guardar."
       }
     },
     "error": {

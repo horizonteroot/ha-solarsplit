@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.12.1 (2026-12-17)
+
+### Fixed
+
+- **A closed objective no longer passes to the next day.** With a load whose deadline comes from an entity holding a date and time (and its hours from a sensor), the first cycles after the objective's day started could still read the deadline and the hours of the day before: those entities move on a few seconds later. SolarSplit saw a deadline that had already passed and the hours of yesterday, and closed the new day's objective at once with yesterday's result (`final: true`, 100 %), which **Objectives met** and **Day score** then showed all day. Now:
+  - a deadline at or before the start of the objective's day is the one of the day before: the objective has no value until its entities move on, and it is never closed by it;
+  - every objective starts its day open, with that day's hours (0 % if it has done nothing), and is only closed by its own day's deadline;
+  - an objective that is closed while its deadline is still to come is open again. That also repairs a result closed too early by 0.12.0, on the first cycle after the update.
+- **A day saved on another date goes to the history when the metrics are restored**, not at the first cycle: after a restart across midnight nothing of the day before is shown as today's.
+- **Manage mode and an export-limited entity that is the actuator itself.** After an update from 0.11 the old zero-injection entity can be the same switch or input boolean manage mode limits the export with. That entity was already ignored in manage mode; its help now says so, **Configure** accepts it and shows a notice that it is not used, and a test checks that SolarSplit neither pauses nor takes its own limit for somebody else's.
+
+### When updating
+
+- **Nothing to configure.** No setting, entity or entity ID changes.
+- **Today's figures may correct themselves**: if **Objectives met** showed a load at 100 % and closed since midnight without having done its hours, the first cycle after the update opens that objective again with what it has really done today, and **Day score** follows. Days already in the history are not recalculated.
+- If the *Export-limited entity* is the same entity as the actuator of manage mode, nothing has to be done: it is not used. You can clear it in **Configure → Export control**.
+
 ## 0.12.0 (2026-12-16)
 
 Export control: SolarSplit keeps sharing the sun while the inverter's export is limited (zero injection), and can limit it itself when the sell price says so. Until now it paused and left the loads alone at the very hours with the most sun. Off by default: nothing changes until a mode is chosen.

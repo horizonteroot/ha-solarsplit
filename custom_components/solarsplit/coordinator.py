@@ -949,7 +949,8 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         Home Assistant was stopped.
         """
         try:
-            self.metrics.restore(await self._metrics_store.async_load())
+            # A day saved on another date (a restart across midnight) goes to the history, never to today.
+            self.metrics.restore(await self._metrics_store.async_load(), dt_util.now().date().isoformat())
         except Exception:  # the metrics never stop the loop: they start again from nothing
             _LOGGER.exception("Could not restore the saved metrics")
             self.metrics = Metrics(self.metrics.use_weight, self.metrics.objectives_weight)
@@ -2310,7 +2311,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         blocked = state.switched_off
         if load.has_minimum and (objective := self.objectives.get(load.id)) is not None:
             return ObjectiveSample(
-                OBJECTIVE_HOURS, excluded, blocked, key=objective.key, done=objective.done,
+                OBJECTIVE_HOURS, excluded, blocked, key=objective.key, start=objective.day_start, done=objective.done,
                 minimum=objective.minimum, deadline=objective.deadline,
             )
         if load.on_demand:
