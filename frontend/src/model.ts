@@ -21,7 +21,7 @@ export interface Objective {
 export interface LoadModel {
   id: string;
   name: string;
-  /** on, off, waiting, blocked, manual, unmanaged, unavailable, external; null: unknown. */
+  /** on, off, waiting, blocked, manual, unmanaged, unavailable, external, starting; null: unknown. */
   state: string | null;
   reason: string | null;
   power: number | null;
@@ -97,7 +97,8 @@ export interface Model {
   modeEntity?: string;
 }
 
-const OWN_STATES = new Set(["on", "off", "waiting", "blocked"]);
+// A load that is starting stays in the lists: it was SolarSplit's a moment ago, most likely.
+const OWN_STATES = new Set(["on", "off", "waiting", "blocked", "starting"]);
 
 function noGrid(solar: number | null, grid: number | null): number | null {
   if (solar === null || grid === null || solar + grid <= 0) return null;

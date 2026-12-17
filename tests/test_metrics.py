@@ -347,6 +347,26 @@ def hours(done: float | None, minimum: float | None = 2, deadline: float = 20 * 
     ))
 
 
+def test_minimum_hours_met_count_for_a_load_that_was_never_managed() -> None:
+    """A pump run by a boost all day, its Manage switch off: its hours come from its own sensor."""
+    m = Metrics()
+    run(m, 1, hours(1.0, excluded=EXCLUDED_UNMANAGED))
+    # Not met yet and never SolarSplit's: left out, and the breakdown says why.
+    assert m.objectives["pump"] == {
+        "type": "hours", "value": 0.5, "counted": False, "excluded": "unmanaged", "blocked": False, "final": False,
+    }
+    assert m.objectives_met is None
+    run(m, 1, hours(2.4, excluded=EXCLUDED_UNMANAGED))
+    assert m.objectives["pump"] == {
+        "type": "hours", "value": 1.0, "counted": True, "excluded": "unmanaged", "blocked": False, "final": False,
+    }
+    assert m.objectives_met == 1.0
+    # Closed at the deadline as met, still excluded.
+    run(m, 1, hours(2.4, excluded=EXCLUDED_UNMANAGED), start=20 * 60)
+    assert m.objectives["pump"]["final"] is True and m.objectives["pump"]["counted"] is True
+    assert m.objectives_met == 1.0
+
+
 def urgency(active: bool, **extra: Any) -> LoadSample:
     return heater(objective=ObjectiveSample(OBJECTIVE_URGENCY, active=active, **extra))
 

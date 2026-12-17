@@ -25,6 +25,16 @@ A load only switches on after the surplus has covered it for its switch-on delay
 
 A load can have a **daily objective**: a minimum of hours guaranteed before a deadline, completed from the grid in the cheapest hours when the expected surplus is not enough, and a maximum used only with surplus (see [Objectives and grid fill](#objectives-and-grid-fill)). An **urgency entity** can put a load first for a while: for example the water heater while TankWise says its plan is at risk.
 
+### Start-up
+
+Right after Home Assistant starts, or the integration is reloaded, some of the entities SolarSplit reads may have no state yet: a helper that is restored a moment later, the sensors of another integration that is still loading. Deciding with them would show a load as `blocked` with `condition_unknown` or `global_unknown`, and could raise a repair issue, for something that is not real.
+
+So SolarSplit waits. From its start until **every input entity has a state**, and for **60 seconds at the most**, the mode is `starting` and every load shows the state and the reason `starting`. Meanwhile nothing is decided or switched, no load is marked as blocked, no repair issue is created, nothing is published to a grid-feed load and nothing is added to the [metrics](docs/metrics.md); the loads stay as they are. With every entity known at the first cycle (the usual case after a reload) there is no window at all.
+
+The input entities are the conditions (the global condition, the season entity and the export-limited entity) and, for every load whose **Manage** switch is on: its own entity, its usage condition, its availability and urgency entities, its sensor of hours, its minimum, maximum and deadline entities and, for a regulable load, its mode and limit entities. The meters (grid, PV, power sensors), the prices and the solar forecast are not waited for: without them nothing is decided anyway.
+
+When the window ends the next cycle decides as usual. An hour planned from the grid that has already begun starts in that first cycle. If an entity still has no state after the 60 seconds, the window ends all the same, a warning in the log names it (*Still without a state 60 s after the start, used as they are: …*) and it is treated as it always was: the load that needs it is `blocked` with its `…_unknown` reason until it has one.
+
 ### Without solar production
 
 Without solar production surplus management does not apply (mode `no_solar`). Production comes from the *Solar production entity* (a binary sensor; unknown or unavailable counts as no production, so nothing is switched off by mistake) or, without it, from the PV power sensor: production above the *Solar production threshold* (100 W), none below it less 50 W. Without either, the rule does not apply.
@@ -171,7 +181,7 @@ The **SolarSplit** device:
 | Available budget (sensor, W) | Budget of the last cycle. Attributes `grid_import` and `grid_export`: the smoothed grid reading it comes from, in W (none while it is missing or frozen). |
 | Assigned power (sensor, W) | Power of the managed loads that are on, in whole watts. A load that is off adds nothing, whatever its meter reads at rest, and a change of less than 5 W is not published (going back to 0 W always is). |
 | Reserved surplus (sensor, W) | Surplus the loads ahead of the water heater count on in the current hour, from their plans. Attributes `hours`, `loads`, `reference_load`, `reference_urgent` and `hours_if_not_urgent`. See [Reserved surplus](#reserved-surplus). |
-| Mode (sensor) | `normal`, `zero_injection` (the inverter's export is limited), `paused` or `no_solar` (no solar production). |
+| Mode (sensor) | `normal`, `zero_injection` (the inverter's export is limited), `paused`, `no_solar` (no solar production) or `starting` (see [Start-up](#start-up)). |
 | Export (select) | [Export control](#export-control) in manage mode: `auto`, `limited` or `free`. |
 | Export limited (binary sensor) | With export control: on while the inverter's export is limited. Attributes `reason`, `phase` (`free`, `limited`, `measuring`), `would_limit` (shadow mode) and `limit_percent`. |
 | Export limit reason (sensor) | With export control: `price`, `manual`, `follow` or `none`. |
@@ -194,7 +204,7 @@ One device per load:
 | Entity | Description |
 | --- | --- |
 | Manage (switch) | Include or exclude the load without deleting it. |
-| State (sensor) | `on`, `off` (also when there is not enough surplus), `waiting` (a change is wanted and a delay or minimum time holds it), `blocked` (off and not allowed to start even with surplus: switched off by something else, usage or global condition off or unknown, maximum reached, out of season, no request), `manual`, `unmanaged` or `unavailable`; attributes `power`, `effective_priority`, for a relay load `blocked_since` and `blocked_until` (see [Switched off externally](#switched-off-externally)) and, for a regulable load, `limit` and `saturated`. A [grid-feed load](#grid-feed-loads) is `on` while it draws power, and has the attributes `grid`, `reserve_ahead`, `reserve_loads`, `virtual_grid`, `publishing`, `min_start_power`, `available` and `saturated`. |
+| State (sensor) | `on`, `off` (also when there is not enough surplus), `waiting` (a change is wanted and a delay or minimum time holds it), `blocked` (off and not allowed to start even with surplus: switched off by something else, usage or global condition off or unknown, maximum reached, out of season, no request), `manual`, `unmanaged`, `unavailable` or `starting` (SolarSplit has just started and decides nothing yet: see [Start-up](#start-up)); attributes `power`, `effective_priority`, for a relay load `blocked_since` and `blocked_until` (see [Switched off externally](#switched-off-externally)) and, for a regulable load, `limit` and `saturated`. A [grid-feed load](#grid-feed-loads) is `on` while it draws power, and has the attributes `grid`, `reserve_ahead`, `reserve_loads`, `virtual_grid`, `publishing`, `min_start_power`, `available` and `saturated`. |
 | Reason (sensor) | Why, for example `no_budget`, `on_delay`, `min_on_time` or `not_eligible`. |
 | Priority (number) | Applied on the fly, without reloading; also stored in the load's settings. |
 | Time on today (sensor, h) | Hours the load has been on today, counted by SolarSplit from the load's state (whoever switched it). Resets at local midnight and survives restarts. |
@@ -346,7 +356,7 @@ Every load gets its own device with **Manage**, **State**, **Reason** and **Prio
 ### 4. Watch it for a week or two
 
 - **Last decision**: its history shows every `turn_on` / `turn_off` SolarSplit would have done, with `load` and `reason` attributes. Compare it with what your automations did.
-- **State** and **Reason** of each load: `waiting` means it wants a change and the reason says what holds it (`on_delay`, `min_on_time`, `settling`…); `off` with `no_budget`, `waiting_higher` or `grid_limit` means it would start with more surplus; `blocked` means it would not start even with surplus, and the reason says why (`switched_off`, `not_eligible`, `target_reached`…); `global_shutdown` means it would be switched off because the global condition is off.
+- **State** and **Reason** of each load: `starting` means SolarSplit has just started and is waiting for its entities (a minute at the most); `waiting` means it wants a change and the reason says what holds it (`on_delay`, `min_on_time`, `settling`…); `off` with `no_budget`, `waiting_higher` or `grid_limit` means it would start with more surplus; `blocked` means it would not start even with surplus, and the reason says why (`switched_off`, `not_eligible`, `target_reached`…); `global_shutdown` means it would be switched off because the global condition is off.
 - **Available budget** next to your export sensor in a history graph: it should follow the surplus without jumping with every cloud.
 - **Diagnostics** (integration page → **⋮ → Download diagnostics**) when something looks wrong: settings, memory of every load and the last cycle.
 

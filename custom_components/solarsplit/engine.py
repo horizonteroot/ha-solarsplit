@@ -70,6 +70,7 @@ class Reason(StrEnum):
     SOURCE_CHANGE = "source_change"  # the grid reading has just changed of sensor: nothing is switched yet
     GRID_FEED = "grid_feed"  # a grid-feed load with nothing reserved ahead of it: it is told the real grid
     GRID_FEED_RESERVED = "grid_feed_reserved"  # ...told the real grid plus what the loads ahead still take
+    STARTING = "starting"  # just started: an input entity has no state yet, nothing is decided
 
 
 @dataclass(frozen=True)

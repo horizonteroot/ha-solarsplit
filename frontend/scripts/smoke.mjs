@@ -307,6 +307,16 @@ try {
     same("paused: mode", await read(`window.demo.text(".pill")`), "Paused · Shadow mode");
     same("paused: sentence", await read(`window.demo.text("[data-sentence]")`), "Paused: the master switch is off and every load stays as it is.");
   });
+  await page("starting=1", async ({ read }) => {
+    same("starting: mode", await read(`window.demo.text(".pill")`), "Starting");
+    same("starting: sentence", await read(`window.demo.text("[data-sentence]")`), "SolarSplit has just started: nothing is decided until its entities have a state.");
+  });
+  await page("starting=1&preset=cockpit", async ({ read }) => {
+    same("starting: no load is shown as blocked or running", await read(`window.demo.all("[data-dot]").map(function (dot) { return dot.getAttribute("data-dot"); }).filter(function (key, index, all) { return all.indexOf(key) === index; })`), ["dot_starting"]);
+  });
+  await page("starting=1&lang=es", async ({ read }) => {
+    same("starting: Spanish", await read(`window.demo.text(".pill")`), "Arrancando");
+  });
   await page("shadow=1", async ({ read }) => {
     same("shadow: sentence ends with it", await read(`/Shadow mode: nothing is switched for real\\.$/.test(window.demo.text("[data-sentence]"))`), true);
   });

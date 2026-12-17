@@ -161,6 +161,7 @@ Query parameters:
 | `savings` | `0`: no price sensor, so no savings | |
 | `shadow` | `1`: shadow mode | |
 | `paused` | `1`: the master switch is off | |
+| `starting` | `1`: the start-up window: mode, state and reason of every load are `starting` | |
 | `unknown` | `1`: every sensor is unknown | |
 | `empty` | `1`: a day without a line | |
 | `noentry` | `1`: no SolarSplit entry | |

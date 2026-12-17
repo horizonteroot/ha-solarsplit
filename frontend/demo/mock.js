@@ -234,7 +234,7 @@ function line(scene) {
 
 /**
  * Build the mock. Options: `scene` (a key of CASES), `savings` (false: no
- * price sensor, so no savings entity), `shadow`, `paused`, `unknown` (every
+ * price sensor, so no savings entity), `shadow`, `paused`, `starting`, `unknown` (every
  * sensor unknown, as right after a restart), `fail` (an answer the card cannot
  * draw), `noEntry` (the websocket command fails), `empty` (a day without a
  * line), `language`, `server`, `timeFormat` (`12` or `24`), `dark`.
@@ -253,6 +253,7 @@ export function createHass(options) {
     };
   };
   const value = (number) => (number === null || number === undefined ? "unknown" : number);
+  const starting = options.starting === true;
   const breakdown = {};
   const managed = LOADS.map((load) => {
     const [state, reason, power, priority, objective, solar, hours] = scene.loads[load.id];
@@ -270,8 +271,8 @@ export function createHass(options) {
           }
         : null,
     };
-    set(ids.load_state, state, { power, effective_priority: priority });
-    set(ids.load_reason, reason);
+    set(ids.load_state, starting ? "starting" : state, { power: starting ? 0 : power, effective_priority: priority });
+    set(ids.load_reason, starting ? "starting" : reason);
     set(ids.on_today, hours ? hours[0] : 0);
     set(ids.managed, "on");
     set(ids.priority, priority);
@@ -284,7 +285,7 @@ export function createHass(options) {
 
   const paused = options.paused === true;
   const [use, objectives, score] = scene.percents;
-  set(IDS.mode, paused ? "paused" : scene.mode);
+  set(IDS.mode, starting ? "starting" : paused ? "paused" : scene.mode);
   const gridNow = scene.budget === null ? null : scene.budget - scene.assigned;
   set(IDS.budget, value(scene.budget), {
     grid_import: gridNow === null ? null : Math.max(-gridNow, 0),

@@ -418,6 +418,114 @@ def _pool_entities(hass: HomeAssistant, done: float, day: int = 0) -> None:
     hass.states.async_set(DEADLINE, dt_util.as_utc(midnight + timedelta(hours=17)).isoformat())
 
 
+def _boost_day(hass: HomeAssistant, freezer: FrozenDateTimeFactory, at: str, done: float, minimum: float) -> None:
+    """17 December at a local time, with what PoolWise says of the pump then."""
+    freezer.move_to(f"2026-12-17 {at}+01:00")
+    hass.states.async_set(HOURS, str(done), {"unit_of_measurement": "h"})
+    hass.states.async_set(MINIMUM, str(minimum), {"unit_of_measurement": "h"})
+
+
+async def test_hours_of_the_load_s_sensor_count_whoever_ran_it(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """17 December: 1.93 h managed by SolarSplit, then a boost (Manage off) up to 3.56 h by the deadline."""
+    await hass.config.async_set_time_zone("Europe/Madrid")
+    _boost_day(hass, freezer, "14:00:03", 0.32, 2.0)
+    entry = await _setup(hass, shadow=False, loads=[_load("Pool", POOL, 530, 3, **{
+        CONF_HOURS_SENSOR: HOURS, CONF_MIN_ENTITY: MINIMUM, CONF_DEADLINE: "17:00:00",
+    })])
+    switch_on = async_mock_service(hass, "switch", "turn_on")
+    await _cycle(hass, entry, export=1000)
+    assert len(switch_on) == 1
+    hass.states.async_set(POOL, "on")
+    _boost_day(hass, freezer, "15:36:41", 1.93, 2.0)
+    await _cycle(hass, entry, export=400)
+    assert _pool(hass)["value"] == 96.5 and _pool(hass)["excluded"] is None
+    # The boost of the pool integration takes the pump: Manage off, and it keeps running.
+    entry.runtime_data.set_managed(_sid(POOL), False)
+    _boost_day(hass, freezer, "16:10:00", 2.49, 2.0)
+    await _cycle(hass, entry, imp=530)
+    assert _pool(hass) == {
+        "type": "hours", "value": 100.0, "counted": True, "excluded": "unmanaged", "blocked": False, "final": False,
+    }
+    _boost_day(hass, freezer, "17:00:02", 3.56, 2.0)
+    await _cycle(hass, entry, imp=530)
+    assert _pool(hass) == {
+        "type": "hours", "value": 100.0, "counted": True, "excluded": "unmanaged", "blocked": False, "final": True,
+    }
+    assert _value(hass, "objectives_met") == 100
+
+
+async def test_the_minimum_read_at_the_deadline_is_the_one_that_counts(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """What 17 December really was: the minimum entity went from 2 h to 3.5 h at 15:37, with 3.38 h done at 17:00."""
+    await hass.config.async_set_time_zone("Europe/Madrid")
+    _boost_day(hass, freezer, "15:36:41", 1.93, 2.0)
+    entry = await _setup(hass, shadow=False, pool="on", loads=[_load("Pool", POOL, 530, 3, **{
+        CONF_HOURS_SENSOR: HOURS, CONF_MIN_ENTITY: MINIMUM, CONF_DEADLINE: "17:00:00",
+    })])
+    await _cycle(hass, entry, imp=530)
+    entry.runtime_data.set_managed(_sid(POOL), False)
+    _boost_day(hass, freezer, "15:37:02", 1.94, 3.5)  # the pool integration asks for more hours today
+    await _cycle(hass, entry, imp=530)
+    assert _pool(hass)["value"] == 55.4
+    _boost_day(hass, freezer, "17:00:02", 3.38, 3.5)
+    await _cycle(hass, entry, imp=530)
+    assert _pool(hass) == {
+        "type": "hours", "value": 96.6, "counted": True, "excluded": "unmanaged", "blocked": False, "final": True,
+    }
+    # Hours made after the deadline, or a minimum raised again, do not change a closed objective.
+    _boost_day(hass, freezer, "17:07:17", 3.5, 4.0)
+    await _cycle(hass, entry, imp=530)
+    assert _pool(hass)["value"] == 96.6
+
+
+async def test_a_minimum_met_with_a_boost_alone_counts(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    """Manage off since before the first sun: the load is excluded, and its minimum is met all the same."""
+    await hass.config.async_set_time_zone("Europe/Madrid")
+    _boost_day(hass, freezer, "10:00:00", 0.0, 2.0)
+    hass.states.async_set(SUN, "off")
+    entry = await _setup(hass, shadow=False, loads=[_load("Pool", POOL, 530, 3, **{
+        CONF_HOURS_SENSOR: HOURS, CONF_MIN_ENTITY: MINIMUM, CONF_DEADLINE: "17:00:00",
+    })], **{CONF_SOLAR_ENTITY: SUN})
+    entry.runtime_data.set_managed(_sid(POOL), False)
+    hass.states.async_set(SUN, "on")
+    hass.states.async_set(POOL, "on")
+    _boost_day(hass, freezer, "11:00:00", 1.0, 2.0)
+    await _cycle(hass, entry, imp=530)
+    assert _pool(hass) == {
+        "type": "hours", "value": 50.0, "counted": False, "excluded": "unmanaged", "blocked": False, "final": False,
+    }
+    assert _sensor(hass, "objectives_met").state == "unknown"
+    _boost_day(hass, freezer, "12:05:00", 2.08, 2.0)
+    await _cycle(hass, entry, imp=530)
+    assert _pool(hass) == {
+        "type": "hours", "value": 100.0, "counted": True, "excluded": "unmanaged", "blocked": False, "final": False,
+    }
+    assert _value(hass, "objectives_met") == 100
+
+
+async def test_the_own_count_includes_the_time_not_managed(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    """Without a sensor of hours SolarSplit counts the time the load is on, managed or not."""
+    await hass.config.async_set_time_zone("Europe/Madrid")
+    freezer.move_to("2026-12-17 14:00:00+01:00")
+    entry = await _setup(hass, shadow=False, loads=[_load("Pool", POOL, 530, 3, **{
+        CONF_MIN_HOURS: 2, CONF_DEADLINE: "17:00:00",
+    })])
+    await _cycle(hass, entry, export=1000)
+    hass.states.async_set(POOL, "on")
+    await _run(hass, entry, freezer, 30, export=400)  # half an hour with SolarSplit
+    assert _pool(hass)["value"] == pytest.approx(25, abs=1)
+    entry.runtime_data.set_managed(_sid(POOL), False)  # a boost keeps it on for two more hours
+    await _run(hass, entry, freezer, 120, imp=530)
+    assert float(_state_of(hass, "on_today")) == pytest.approx(2.5, abs=0.02)
+    assert _pool(hass) == {
+        "type": "hours", "value": 100.0, "counted": True, "excluded": "unmanaged", "blocked": False, "final": False,
+    }
+    assert _value(hass, "objectives_met") == 100
+
+
 async def test_a_closed_objective_does_not_pass_to_the_next_day(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory
 ) -> None:

@@ -40,7 +40,8 @@ OBJECTIVE_REQUEST = "request"  # an on-demand load: time requested and kept on
 OBJECTIVE_TYPES = [OBJECTIVE_HOURS, OBJECTIVE_URGENCY, OBJECTIVE_REQUEST]
 
 # Why a load is not SolarSplit's now: always a deliberate choice of the user. Its objective is left
-# out only if that was so all the time with sun today (`LoadDay.counted`).
+# out only if that was so all the time with sun today (`LoadDay.counted`), and minimum hours that
+# are met count even then.
 EXCLUDED_UNMANAGED = "unmanaged"  # its Manage switch is off
 EXCLUDED_MANUAL = "manual"
 EXCLUDED_OUT_OF_SEASON = "out_of_season"
@@ -387,6 +388,10 @@ class Metrics:
                     continue  # no minimum today (or not readable): no objective
                 elif not stale:
                     value = ratio(objective.done, objective.minimum)
+                    # Minimum hours that are met are met, whoever ran the load: a load that was
+                    # never SolarSplit's today (a boost, a person) still counts once it has them.
+                    if value is not None and value >= 1.0:
+                        counted = True
                     if value is not None and deadline is not None and sample.time >= deadline:
                         self.final[load.id] = {
                             "key": objective.key, "value": value, "excluded": excluded, "blocked": blocked,

@@ -627,7 +627,8 @@
           "normal": "Normal",
           "zero_injection": "Export limited",
           "paused": "Paused",
-          "no_solar": "No solar production"
+          "no_solar": "No solar production",
+          "starting": "Starting"
         }
       },
       "grid_source": {
@@ -693,7 +694,8 @@
               "maintenance": "Maintenance: nothing is switched",
               "source_change": "Grid sensor changed: waiting for the smoothing window",
               "grid_feed": "Follows the real grid: nothing reserved ahead of it",
-              "grid_feed_reserved": "Follows the virtual grid: surplus reserved for the loads ahead"
+              "grid_feed_reserved": "Follows the virtual grid: surplus reserved for the loads ahead",
+              "starting": "Starting: waiting for its input entities to have a state"
             }
           },
           "budget": {
@@ -759,7 +761,8 @@
               "maintenance": "Maintenance: nothing is switched",
               "source_change": "Grid sensor changed: waiting for the smoothing window",
               "grid_feed": "Follows the real grid: nothing reserved ahead of it",
-              "grid_feed_reserved": "Follows the virtual grid: surplus reserved for the loads ahead"
+              "grid_feed_reserved": "Follows the virtual grid: surplus reserved for the loads ahead",
+              "starting": "Starting: waiting for its input entities to have a state"
             }
           },
           "last_time": {
@@ -812,7 +815,8 @@
           "manual": "Manual",
           "unmanaged": "Not managed",
           "unavailable": "Unavailable",
-          "external": "External"
+          "external": "External",
+          "starting": "Starting"
         },
         "state_attributes": {
           "power": {
@@ -895,7 +899,8 @@
           "maintenance": "Maintenance: nothing is switched",
           "source_change": "Grid sensor changed: waiting for the smoothing window",
           "grid_feed": "Follows the real grid: nothing reserved ahead of it",
-          "grid_feed_reserved": "Follows the virtual grid: surplus reserved for the loads ahead"
+          "grid_feed_reserved": "Follows the virtual grid: surplus reserved for the loads ahead",
+          "starting": "Starting: waiting for its input entities to have a state"
         }
       },
       "on_today": {

@@ -505,6 +505,8 @@ const loadsBars: Renderer = (ctx, section) => {
 
 /** The dot of a load: running, waiting, blocked, nobody asked, or just off. */
 function dot(load: LoadModel): { tone: string; key: TextKey } {
+  // Just started: nothing is known of the load yet, not even whether it is blocked.
+  if (load.state === "starting") return { tone: "idle", key: "dot_starting" };
   if (load.running) return { tone: "ok live", key: "dot_running" };
   if (load.state === "waiting") return { tone: "sun", key: "dot_waiting" };
   if (load.state === "blocked" && load.reason === "waiting_request") return { tone: "idle", key: "dot_idle" };
@@ -800,6 +802,7 @@ export function sentence(ctx: Context): string {
   const { model, lang } = ctx;
   if (model.mode === null) return t(lang, "footer_unknown");
   if (model.mode === "paused") return t(lang, "footer_paused");
+  if (model.mode === "starting") return t(lang, "footer_starting");
   const parts: string[] = [];
   if (model.mode === "zero_injection") {
     const why = limitReason(ctx);

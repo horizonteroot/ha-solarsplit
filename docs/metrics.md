@@ -19,6 +19,11 @@ the latest ones, not the smoothed ones the engine decides with.
 
 A cycle belongs to the local day it runs in. The totals start again at local midnight.
 
+Nothing is measured during the **start-up window** (mode `starting`: the first seconds
+after a start, while an input entity still has no state, a minute at the most): no
+energy, no objective, no slot of the line. The time of the window is not charged to the
+first cycle after it.
+
 ## What is measured
 
 "Managed loads" are the loads whose power is SolarSplit's in that cycle: the relay loads
@@ -142,11 +147,38 @@ A percentage of the day: the mean of the loads that have an objective today.
 A load has one objective: its minimum hours if it has them; else its requests, if it is
 on demand; else its urgency.
 
+### Minimum hours and the sensor of hours done
+
+The hours done come from one place, in every cycle and whoever is running the load:
+
+- **With a sensor of hours done** on the load (*Hours-on sensor*, for example the hours
+  filtered today that the pool integration counts): its value, as it is. Hours the load
+  runs while it is not managed (its **Manage** switch off during a boost, a person who
+  switched it on) are in that sensor, so they count. The percentage is the sensor ÷ the
+  minimum hours, 100 % at the most.
+- **Without one**: SolarSplit's own count of the time the load is on in the objective's
+  day, which also runs while the load is not managed or is manual.
+
+The **minimum** is read in every cycle too. With a minimum entity, the percentage follows
+it: if the entity asks for more hours during the day, the percentage goes down, and the
+one that counts for the final result is the minimum in force when the deadline passes.
+On 17 December a pump with a minimum of 2 h had done 1.93 h when a boost took it; the
+pool integration then raised its minimum to 3.5 h, and with 3.38 h done at the 17:00
+deadline the day closed at 96.6 %, not at 100 %: the hours of the boost counted, the
+minimum had grown.
+
+**Minimum hours that are met count, whoever made them.** A load that was never managed
+with sun today is left out (below) while its minimum is not met; once the hours done
+reach the minimum it counts, at 100 %, and its breakdown still says why it is excluded
+(`counted: true` with `excluded: unmanaged`, for example). A pump that did all its hours
+in a boost has met its objective.
+
 Only the user's own choices take a load out, and only when they cover the whole day:
 **a load counts if it was managed at some moment of the day with solar production**, with
 what it has done. A pump that did its 4 hours with sun and is then handed to another
 integration (its **Manage** switch off) when its deadline arrives still counts, at 100 %.
-A load that was never managed with sun today is left out: its percentage is still shown
+A load that was never managed with sun today is left out, unless it has minimum hours
+and has met them: its percentage is still shown
 in the breakdown, with `counted: false` and the reason in `excluded`. A load that counts
 although it is excluded right now has `counted: true` and keeps the reason in `excluded`.
 

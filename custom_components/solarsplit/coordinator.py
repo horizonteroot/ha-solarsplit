@@ -250,6 +250,7 @@ MEMORY_SAVE_INTERVAL = 300
 MARKS_MAX_GAP = 120  # s, delay marks older than this gap are dropped on restore
 FORECAST_REFRESH = 300  # s between two reads of the solar forecast
 FORECAST_WAIT = 900  # s after the start without grid fill while the forecast has not arrived
+STARTUP_WAIT = 60  # s after the start, at the most, waiting for the input entities to have a state
 # Coordination data messages (docs/coordination-protocol.md): how often each one goes
 # out at least, and the changes that send it earlier (at most once a minute).
 SEND_EVERY_HEARTBEAT = timedelta(seconds=60)
@@ -276,7 +277,8 @@ MODE_NORMAL = "normal"
 MODE_ZERO_INJECTION = "zero_injection"  # the inverter's export is limited (docs/export-control.md)
 MODE_PAUSED = "paused"
 MODE_NO_SOLAR = "no_solar"  # no solar production: only SolarSplit's own loads and grid fill are managed
-MODES = [MODE_NORMAL, MODE_ZERO_INJECTION, MODE_PAUSED, MODE_NO_SOLAR]
+MODE_STARTING = "starting"  # just started: waiting for the input entities to have a state
+MODES = [MODE_NORMAL, MODE_ZERO_INJECTION, MODE_PAUSED, MODE_NO_SOLAR, MODE_STARTING]
 
 LOAD_ON = "on"
 LOAD_OFF = "off"
@@ -286,8 +288,10 @@ LOAD_MANUAL = "manual"
 LOAD_UNMANAGED = "unmanaged"
 LOAD_UNAVAILABLE = "unavailable"
 LOAD_EXTERNAL = "external"  # a regulable load outside its automatic mode
+LOAD_STARTING = "starting"  # SolarSplit has just started and decides nothing yet
 LOAD_STATES = [
     LOAD_ON, LOAD_OFF, LOAD_WAITING, LOAD_BLOCKED, LOAD_MANUAL, LOAD_UNMANAGED, LOAD_UNAVAILABLE, LOAD_EXTERNAL,
+    LOAD_STARTING,
 ]
 
 # Reasons that keep a load off whatever the surplus. Lack of surplus (no_budget,
@@ -788,6 +792,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         self.forecast: dict[float, float] | None = None  # Wh per local hour start, summed
         self._forecast_read: float | None = None  # time of the last read
         self._started = dt_util.utcnow().timestamp()  # waiting for the forecast counts from here
+        self.starting = True  # the start-up window is open: nothing is decided yet
         self.provisional = False  # the plan lacks the forecast it should have: no grid fill yet
         self.solar = True  # solar production in this cycle
         self._solar_tracker = SolarTracker(
@@ -1777,11 +1782,80 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             return state
         return replace(state, grid_fill=Reason.GRID_FILL if current.priced else Reason.GRID_FILL_NO_PRICE)
 
+    def _startup_inputs(self) -> list[str]:
+        """The entities a decision depends on, whose state must be known before the first one.
+
+        The conditions (global condition, season, export-limited entity) and, for every
+        load with its Manage switch on, its own entity and the ones that say whether it
+        may run and how far its objective is. Not the meters (grid, PV, power sensors),
+        the prices nor the forecast: without them nothing is decided anyway, and no load
+        is shown as blocked.
+        """
+        settings = self.settings
+        inputs = [settings[CONF_GLOBAL_CONDITION], settings[CONF_SEASON_ENTITY]]
+        if self.export_mode != EXPORT_MODE_MANAGE:
+            inputs.append(settings[CONF_ZERO_INJECTION_ENTITY])
+        for load in self.loads:
+            if not self.memory[load.id].managed:
+                continue
+            inputs += [
+                load.entity_id, load.condition_entity, load.hours_sensor, load.deadline_entity,
+                load.urgency_entity, load.available_entity,
+                load.min_entity if load.has_minimum else None,
+                load.target_entity if load.has_target else None,
+            ]
+            if load.regulable:
+                inputs += [load.mode_entity, load.limit_entity]
+        return list(dict.fromkeys(entity_id for entity_id in inputs if entity_id))
+
+    def _startup_pending(self) -> list[str]:
+        """The input entities that have no usable state yet."""
+        return [
+            entity_id for entity_id in self._startup_inputs()
+            if (state := self._state(entity_id)) is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN)
+        ]
+
+    def _still_starting(self, now: float) -> bool:
+        """Whether the start-up window is open: it closes for good, and says what it could not wait for."""
+        if not self.starting:
+            return False
+        pending = self._startup_pending()
+        if pending and now - self._started < STARTUP_WAIT:
+            return True
+        self.starting = False
+        if pending:
+            _LOGGER.warning(
+                "Still without a state %d s after the start, used as they are: %s",
+                STARTUP_WAIT, ", ".join(pending),
+            )
+        return False
+
+    def _starting_result(self, now: float) -> CycleResult:
+        """A cycle of the start-up window: nothing is read into the memory, decided, switched or measured."""
+        loads = {}
+        for load in self.loads:
+            memory = self.memory[load.id]
+            state = None if load.grid_feed else self._state(load.entity_id)
+            loads[load.id] = LoadView(
+                LOAD_STARTING, Reason.STARTING, None if state is None else load_is_on(state),
+                read_watts(self._state(load.power_sensor)) or 0.0,
+                on_today=memory.on_time(now, self._midnight) / 3600, effective_priority=load.priority,
+            )
+        return CycleResult(
+            time=now, mode=MODE_STARTING, shadow=self.shadow, export_w=None, import_w=None, assigned_w=0,
+            decision=Decision(None, reason=Reason.STARTING), loads=loads,
+            grid_source=self.grid_source, backup_switches=self.backup_switches,
+        )
+
     async def _async_update_data(self) -> CycleResult:
         """Run one control cycle."""
         now = dt_util.utcnow().timestamp()
         self._today = dt_util.now().date().isoformat()
         self._midnight = dt_util.start_of_local_day().timestamp()
+        if self._still_starting(now):
+            # Right after a start some entities have no state yet: deciding with them would
+            # show loads as blocked, and raise issues, for something that is not real.
+            return self._starting_result(now)
         grid = self._grid(now)
 
         global_entity = self.settings[CONF_GLOBAL_CONDITION]

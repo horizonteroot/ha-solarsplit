@@ -627,7 +627,8 @@
           "normal": "Normal",
           "zero_injection": "Exportación limitada",
           "paused": "En pausa",
-          "no_solar": "Sin sol"
+          "no_solar": "Sin sol",
+          "starting": "Arrancando"
         }
       },
       "grid_source": {
@@ -693,7 +694,8 @@
               "maintenance": "Mantenimiento: no se enciende ni se apaga nada",
               "source_change": "Cambio de sensor de red: esperando la ventana de suavizado",
               "grid_feed": "Sigue la red real: nada reservado por delante",
-              "grid_feed_reserved": "Sigue la red virtual: excedente reservado para las cargas de delante"
+              "grid_feed_reserved": "Sigue la red virtual: excedente reservado para las cargas de delante",
+              "starting": "Arrancando: esperando a que sus entidades de entrada tengan estado"
             }
           },
           "budget": {
@@ -759,7 +761,8 @@
               "maintenance": "Mantenimiento: no se enciende ni se apaga nada",
               "source_change": "Cambio de sensor de red: esperando la ventana de suavizado",
               "grid_feed": "Sigue la red real: nada reservado por delante",
-              "grid_feed_reserved": "Sigue la red virtual: excedente reservado para las cargas de delante"
+              "grid_feed_reserved": "Sigue la red virtual: excedente reservado para las cargas de delante",
+              "starting": "Arrancando: esperando a que sus entidades de entrada tengan estado"
             }
           },
           "last_time": {
@@ -812,7 +815,8 @@
           "manual": "Manual",
           "unmanaged": "No gestionada",
           "unavailable": "No disponible",
-          "external": "Externa"
+          "external": "Externa",
+          "starting": "Arrancando"
         },
         "state_attributes": {
           "power": {
@@ -895,7 +899,8 @@
           "maintenance": "Mantenimiento: no se enciende ni se apaga nada",
           "source_change": "Cambio de sensor de red: esperando la ventana de suavizado",
           "grid_feed": "Sigue la red real: nada reservado por delante",
-          "grid_feed_reserved": "Sigue la red virtual: excedente reservado para las cargas de delante"
+          "grid_feed_reserved": "Sigue la red virtual: excedente reservado para las cargas de delante",
+          "starting": "Arrancando: esperando a que sus entidades de entrada tengan estado"
         }
       },
       "on_today": {

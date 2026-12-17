@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.12.2 (2026-12-17)
+
+### Fixed
+
+- **No false `blocked` right after a start.** For the first seconds after Home Assistant starts, or the integration is reloaded, an entity SolarSplit reads may have no state yet (a helper restored a moment later, the sensors of another integration that is still loading). A load was then shown as `blocked` with `condition_unknown` or `global_unknown` for one cycle: on 17 December a pool pump was `blocked` for 5 s after each of two restarts, the second one 2 s before an hour planned from the grid. There is now a **start-up window**: from the start until every input entity has a state, 60 s at the most, nothing is decided or switched, no load is marked as blocked, no repair issue is created and nothing is added to the metrics. The mode, and the state and the reason of every load, are `starting`.
+  - The input entities are the global condition, the season entity, the export-limited entity and, for every load whose **Manage** switch is on, its own entity, its usage condition, its availability and urgency entities, its sensor of hours, its minimum, maximum and deadline entities and, for a regulable load, its mode and limit entities. Meters, prices and the forecast are not waited for.
+  - With every entity known at the first cycle there is no window.
+  - When it ends, the next cycle decides as usual: an hour planned from the grid that has already begun starts in that cycle.
+  - An entity that still has no state after 60 s is used as before (the load that needs it is `blocked` with its `…_unknown` reason), and a warning in the log names it.
+- **Minimum hours met by a load that was never managed count.** A load whose **Manage** switch was off all the time with sun (a pump run by a boost all day) was left out of **Objectives met** even with its hours done. Minimum hours that are met now count, at 100 %, whoever made them; the breakdown still says why the load is excluded (`counted: true`, `excluded: unmanaged`). A load that has not met them and was never managed is still left out.
+
+### Changed
+
+- New state `starting` of the **State** sensor of a load, new reason `starting` and new mode `starting`, in English and Spanish. The card shows them (*Starting* in the header, the dot of each load and the sentence *SolarSplit has just started: nothing is decided until its entities have a state.*) and keeps the loads in its lists meanwhile.
+- [docs/metrics.md](docs/metrics.md) spells out the minimum hours objective with a sensor of hours done: the percentage is that sensor ÷ the minimum hours, whoever runs the load and whether it is managed or not, and the minimum is the one read at each moment. That was already so; tests now pin it down, with the real day of 17 December (hours made in a boost with **Manage** off count; a minimum entity that grows during the day lowers the percentage).
+
+### When updating
+
+- **Nothing to configure.** No setting or entity ID changes.
+- An automation or a template that lists the states of a load's **State** sensor, or of the **Mode** sensor, may want to know the new value `starting`. It lasts a few seconds after a start, a minute at the most.
+- If a warning *Still without a state 60 s after the start* names an entity at every start, that entity is missing or unavailable for good: fix it or clear it from the load, or every start waits the whole minute.
+
 ## 0.12.1 (2026-12-17)
 
 ### Fixed
