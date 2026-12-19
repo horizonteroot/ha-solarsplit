@@ -37,7 +37,12 @@ CONF_MAINTENANCE_MARGIN = "maintenance_margin"  # min of maintenance window afte
 CONF_SOLAR_THRESHOLD = "solar_threshold"  # W of PV above which there is production, without that entity
 CONF_SOLAR_ON_DELAY = "solar_on_delay"  # s of production seen before leaving the mode without production
 CONF_SOLAR_OFF_DELAY = "solar_off_delay"  # s without production seen before entering it
-CONF_COOPERATIVE_MODE = "cooperative_mode"  # cooperative mode with TankWise (docs/coordination-protocol.md)
+CONF_COOPERATIVE_MODE = "cooperative_mode"  # cooperative mode with the participants (docs/coordination-protocol.md)
+# Which load goes first when a switched participant's load and a regulable one have the same priority
+CONF_COOPERATIVE_ORDER = "cooperative_order"
+ORDER_SWITCHED_FIRST = "switched_first"
+ORDER_REGULABLE_FIRST = "regulable_first"
+COOPERATIVE_ORDERS = [ORDER_SWITCHED_FIRST, ORDER_REGULABLE_FIRST]
 CONF_SCORE_USE_WEIGHT = "score_use_weight"  # weight of the solar use in the day score (docs/metrics.md)
 CONF_SCORE_OBJECTIVES_WEIGHT = "score_objectives_weight"  # weight of the objectives met
 # Export control (docs/export-control.md). Nothing here knows about an inverter brand.
@@ -60,7 +65,6 @@ CONF_EXPORT_MIN_POWER = "export_min_power"  # W exported above which that time c
 CONF_EXPORT_CONDITION = "export_condition"  # while off, the export is not limited
 CONF_EXPORT_MEASURE_INTERVAL = "export_measure_interval"  # min between two releases to measure
 CONF_EXPORT_MEASURE_TIME = "export_measure_time"  # s a release to measure lasts
-PEER_DOMAIN = "tankwise"  # the other integration of the coordination protocol
 
 GRID_SIGN_EXPORT_NEGATIVE = "export_negative"  # negative = export, positive = import
 GRID_SIGN_EXPORT_POSITIVE = "export_positive"
@@ -94,6 +98,7 @@ DEFAULT_EXPORT_MEASURE_TIME = 45  # s
 DEFAULT_GRID_SIGN = GRID_SIGN_EXPORT_NEGATIVE
 DEFAULT_SHADOW_MODE = True  # decide and publish, but never switch a load
 DEFAULT_COOPERATIVE_MODE = False  # the user enables it; never enabled by itself
+DEFAULT_COOPERATIVE_ORDER = ORDER_SWITCHED_FIRST
 DEFAULT_CYCLE_INTERVAL = 5  # s, control loop period
 DEFAULT_SAFETY_MARGIN = 100  # W, never hand out the last watts
 DEFAULT_SMOOTHING_WINDOW = 30  # s, moving average of the measurements
@@ -179,6 +184,8 @@ CONF_CLEAR_BLOCK = "clear_block_at_day_change"  # the external-off block ends wh
 CONF_SEASONS = "seasons"  # options of the season entity; empty = all year
 CONF_URGENCY_ENTITY = "urgency_entity"  # while on, the load uses its urgency priority
 CONF_URGENCY_PRIORITY = "urgency_priority"
+CONF_HOLD_MAX = "hold_max"  # min, the longest hold a cooperative participant gets
+CONF_STOP_NOTICE = "stop_notice"  # min before a foreseen stop a cooperative participant is told
 
 # Daily objective: section of the load form, flattened when stored. The maximum keeps
 # the keys of the former daily target.
@@ -229,6 +236,8 @@ DEFAULT_DAY_START = "00:00:00"
 DEFAULT_MIN_HOURS = 0  # h, 0 = no minimum
 DEFAULT_MIN_PRIORITY = 0  # 0 = keep the normal priority
 DEFAULT_URGENCY_PRIORITY = 1
+DEFAULT_HOLD_MAX = 60
+DEFAULT_STOP_NOTICE = 5
 URGENCY_DOMAINS = ["binary_sensor", "input_boolean", "switch"]
 DEADLINE_DOMAINS = ["input_datetime", "sensor", "time"]
 PRICE_DOMAINS = ["sensor"]

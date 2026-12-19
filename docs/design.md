@@ -14,7 +14,7 @@ switch on.
 | `solar.py` | Solar production with a time hysteresis, cycle by cycle. No Home Assistant imports. |
 | `maintenance.py` | The maintenance window: the maintenance entity and its margin (which hold every switch), and devices of loads unavailable or restarted (learning only). No Home Assistant imports. |
 | `coordinator.py` | Reads Home Assistant, builds the engine's inputs, keeps the memory that survives restarts, runs the plan and executes the decision. It never decides. |
-| `coordination.py` | The coordination with TankWise (phases 2 and 3 of [the protocol](coordination-protocol.md)): detection, hello, heartbeat, bye, the mode states and the data messages. It only talks through events on the bus; the same module is kept in TankWise. |
+| `coordination.py` | The coordination with the participants ([the protocol](coordination-protocol.md)): one session per participant entry (detection, hello, heartbeat, bye, the mode states) and the data messages. It only talks through events on the bus. |
 | `export_control.py` | [Export control](export-control.md): when the inverter's export is limited (`manage_step`, with the closed loop of a limit in %), the probing of loads while something else limits it (`probe_step`) and the estimate of the curtailment. No Home Assistant imports; it knows no inverter, only "limit" and "release". |
 | `metrics.py` | How well the surplus is used ([metrics](metrics.md)): energy per cycle, avoidable spill, objectives met, the day's 5-minute line. It only observes: nothing goes back into a decision, and a failure is logged and never stops a cycle. No Home Assistant imports. |
 | `websocket.py` | The websocket commands of the card (`docs/card.md`): `solarsplit/day`, the day's line and the entities it reads, and `solarsplit/entries`. |
@@ -249,44 +249,62 @@ The full description is in [export-control.md](export-control.md). The decisions
   that does not answer, unload, stop) releases the export. The order given is saved at
   once, so a restart without a clean stop knows the inverter may be limited.
 - **The mode sensor keeps `zero_injection`** for "the export is limited", whoever limits
-  it, so dashboards and the protocol with TankWise see no new state.
+  it, so dashboards and the coordination protocol see no new state.
 
-## Coordination with TankWise
+## Coordination with the participants
 
-The contract between the two integrations is [docs/coordination-protocol.md](coordination-protocol.md),
-kept byte for byte in both repositories. In this version (phases 2 and 3) SolarSplit implements:
+The contract is [docs/coordination-protocol.md](coordination-protocol.md), kept byte for byte in
+this repository (the canonical copy) and in every participant's. SolarSplit is the coordinator;
+`coordination.py` keeps one `Session` per participant entry, whatever its domain.
 
-- **Detection**: a loaded TankWise entry, and the same water heater: the regulator entities SolarSplit
-  announces (the limit, mode and output entities of every regulable load) share an entity with
-  TankWise's, or belong to the same device.
-- **Hello** at the end of the entry's setup when TankWise is loaded (and in answer to its hello), with
-  the protocol versions (1), the capabilities (the nine data messages), the *Cooperative mode* option and those
-  entities. The highest version both understand is used; none in common: independent and a repair
-  issue.
-- **Heartbeat** every 60 s while there is a session, with the option and whether a maintenance
-  window is open. Without TankWise's heartbeat for 5 min the mode is `degraded`; a heartbeat after
-  that is answered with a new hello, and its reply restores the session. A **bye** on unload ends it
-  at once (degraded if it was cooperative).
-- **States**: `independent`, `proposed` (both there, the option off on a side: a repair notice on the
-  side where it is off), `cooperative` and `degraded`, shown by the *Coordination* diagnostic sensor.
+- **Detection**: a message from any other domain whose entry is loaded, and the same device: the
+  entities SolarSplit announces (the limit, mode and output entities of every regulable load, and
+  the entity of every relay load) share an entity with the participant's, or belong to the same
+  device. The device is looked for among the loads of the participant's profile.
+- **Hello** in answer to a participant's hello, and on its own setup when a loaded entry exists of
+  a domain it knows (`tankwise`, and every domain it has had a session with: they are saved in the
+  memory). The highest version both understand is used; none in common: independent and a repair
+  issue, for that session only.
+- **Heartbeat** every 60 s to every session, with the option and whether a maintenance window is
+  open. Without a participant's heartbeat for 5 min its session is `degraded`; a heartbeat after
+  that is answered with a new hello, and its reply restores the session. A **bye** on unload ends
+  it at once (degraded if it was cooperative).
+- **States**: `independent`, `proposed`, `cooperative` and `degraded` per session. The
+  *Coordination* sensor shows the session that most needs attention and lists them all.
 
-- **Data messages** (phase 3), only in a cooperative session and only those TankWise announced, at
-  the end of every cycle: `solar_state` (on change, at least every 15 min), `power_margin` (every
-  60 s, or on a change of more than 200 W), `solar_allocation` (only with solar production: the
-  heater's draw while SolarSplit controls it, the kWh it took today, kept in its memory, and its place
-  in the walk; every 60 s, or on a change of 50 W) and `surplus_forecast` (the expected surplus of
-  every hour until the end of tomorrow, as the plan computes it, with the reserve and the reserve if
-  the heater were not urgent; every hour, or on a change of 100 W in any hour).
+**Regulable profile (TankWise).** Every cycle the coordinator works out the heater's loads
+(`heater_ids`: the regulable loads whose regulator entities, or their devices, the participant
+announced; empty outside `cooperative`). For them, the participant's `urgency` replaces the urgency
+entity (`critical`: urgent, with the load's urgency priority, and with the kind `hot_water` first in
+the walk: `LoadState.hot_water`) and `capacity_now` gives the engine `accepts` and `rated_w` (see
+grid-feed loads); without `accepts_heat`, `max_w` 0 marks the load saturated at once. At the end of
+every cycle it sends `solar_state`, `power_margin`, `solar_allocation` and `surplus_forecast`, as
+before. The ownership of the regulator is still only defined.
 
-The coordinator creates the session with the settings and starts it after the platforms. Every
-cycle it works out the heater's loads (`heater_ids`: the regulable loads whose regulator entities, or
-their devices, TankWise announced; empty outside `cooperative`). For them, TankWise's `urgency`
-replaces the urgency entity (`critical`: urgent, with the load's urgency priority) and
-`capacity_now` gives the engine `accepts` and `rated_w` (see grid-feed loads); without
-`accepts_heat` (an older TankWise, or not known), `max_w` 0 marks the load saturated at once (its
-`saturated_since` goes back by the saturation time; the engine still needs to see the export while
-it draws below its limit). The
-engine and the planner do not know where the urgency came from; the reserve follows it as before.
-Outside `cooperative` the coordination hands out no data, so every decision is the independent one.
-The ownership of the regulator (only TankWise writes to it in cooperative mode, and SolarSplit gives
-the limit its maximum back in automatic mode when TankWise is lost) comes in phase 4.
+**Switched profile (PoolWise, or any participant of a relay load).** `switched` maps each relay
+load to its cooperative session.
+
+- `load_need` replaces the objective's entities in `_objective` (`Objective.external`), and its
+  `policy` `grid_allowed` makes `_fill` mark an urgent pending minimum as grid fill now
+  (`Reason.GRID_FILL_URGENT`).
+- Requests arrive between cycles (`_on_request`): they are accepted or rejected at once, answered
+  with `request_result`, and a cycle is run. Run requests and holds live in `LoadRequests`, never
+  saved: after a hello the participant sends them again. A safety stop lives in the load's memory
+  (`stopped`), saved, until it is released or acknowledged.
+- The engine gets three flags per relay load: `stop`, `run` and `hold`. A load with one of them in
+  force is `directed`: its power is not surplus (it is out of the budget, like grid fill) and the
+  walk skips it. `_directed` decides it ahead of the budget, also when the cycle is not active or
+  the grid is unknown (not with the master switch off: `direct=False`), and `_direct_action`
+  switches it ahead of everything else: a safety stop waits for nothing, a run only for the
+  minimum off time. Runs and holds give way to the grid limit.
+- At the start of every cycle `_update_requests` ends what is over, lost its session, is not
+  managed any more or loses the arbitration (hot water at risk ends holds and every run but
+  `frost`).
+- At the end of every cycle `_publish_switched` sends `load_state` (who has the load), `load_plan`
+  (the planned periods and the expected stop) and, once per stop, `stop_notice`.
+- Among loads with the same priority, `LoadState.rank` puts the switched participant's load before
+  or after the regulable participant's one (*Cooperative order*).
+
+The engine and the planner do not know where an urgency or a request came from. Outside
+`cooperative` a session hands out no data and takes no request, so every decision is the
+independent one.

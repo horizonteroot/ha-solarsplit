@@ -167,7 +167,7 @@ def load_samples(states: list[LoadState], decision: Decision, cfg: EngineConfig)
             ):
                 blocked, blocked_need = state.nominal_w, relay_need
         samples.append(LoadSample(
-            id=state.id, order=state.order, power_w=power, managed=state.controlled or state.filling,
+            id=state.id, order=state.order, power_w=power, managed=state.controlled or state.filling or state.directed,
             room_w=room, need_w=need, blocked_w=blocked, blocked_need_w=blocked_need,
         ))
     return samples

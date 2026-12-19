@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.13.0 (2026-12-20)
+
+### Added
+
+- **The coordination protocol is now a standard for any integration.** [docs/coordination-protocol.md](docs/coordination-protocol.md) is the *SolarSplit coordination protocol*: SolarSplit is the coordinator and any integration that manages one of its loads can be a participant, with one session per participant. It has profiles (`regulable`, what TankWise does on the water heater, unchanged; and the new `switched`, for relay loads with a daily objective), common messages (`urgency` with an optional `kind`, `safety_stop`, `request_result`), an arbitration, a checklist to integrate a new integration with its conformance tests, and its own changelog. Everything stays in version 1: only new capabilities and optional fields.
+- **Any domain can be a participant.** SolarSplit no longer looks for TankWise only: it accepts a hello from any loaded integration that announces the protocol and manages the device of one of its loads. Each session has its own state, version, data and repair issue, and the failure of one changes nothing in the others. The domains it has had a session with are remembered, so it greets them on its own after a restart.
+- **Relay loads in cooperative mode (profile `switched`).** For a participant such as PoolWise on the filtration pump, SolarSplit becomes the only one that switches the relay:
+  - `load_need` (guaranteed hours, maximum hours, deadline, hours done and energy policy) replaces the entities of the load's daily objective, and the participant's urgency replaces the urgency entity, while the session is cooperative.
+  - **Run requests**: the load is switched on now for a time whatever the surplus (reason `run_request`), its time counts in the hours on, and it is switched off when the request ends or is cancelled. **Manage** is never touched and the load is never left `blocked` with `switched_off`.
+  - **Holds**: the load is not switched off for a while, up to the new *Longest hold* of the load.
+  - **Safety stop**: off at once, and never on again until the participant releases it or you press the new **Acknowledge safety stop** button of the load. Kept across restarts, with a repair notice.
+  - SolarSplit answers every request (`request_result`: accepted, rejected or ended, with the reason) and sends `load_state` (whether it switches the load now, and why not), `load_plan` (the planned periods and the expected stop) and `stop_notice` before a stop it can foresee.
+  - With the policy `grid_allowed`, an urgent minimum also runs from the grid now (reason `grid_fill_urgent`).
+- **Arbitration.** A safety stop goes over everything; frost runs only give way to the contracted power; hot water at risk goes first in the priority walk and breaks the other participants' holds and runs (`water_heater_priority`); then the other urgencies and the normal priorities.
+- New settings: **Cooperative order** (which load goes first when a participant's relay load and another participant's regulable load have the same priority: the relay load by default), and per relay load **Longest hold** (60 min) and **Stop notice** (5 min).
+- The load's *State* sensor has the attributes `safety_stop`, `run_until` and `hold_until`; the *Coordination* sensor has `participants`. The card names the four new reasons.
+
+### Changed
+
+- The option **Cooperative mode with TankWise** is now **Cooperative mode**: the same option, with its value kept, covers every participant.
+- The hello announces the entity of every relay load too, next to the regulator entities of the regulable loads, and the new capabilities. TankWise ignores both.
+- A `critical` urgency of TankWise now puts the water heater first in the walk even when another urgent load has a lower urgency priority number. Before, the heater only used its own urgency priority.
+- With several participants, the *Coordination* sensor shows the session that most needs attention.
+
+### When updating
+
+- Nothing to do with TankWise: the session, its messages and what SolarSplit does with them are the same, and TankWise needs no update.
+- For PoolWise on the pump: update PoolWise to 0.8.0, switch on **Cooperative mode** in both, and leave the pump's objective entities configured as they are (they are used whenever the session is not cooperative). Check *Longest hold* of the pump: it must be at least the hold PoolWise asks for a dose (60 min by default in both).
+- One new entity per relay load: the **Acknowledge safety stop** button.
+
 ## 0.12.2 (2026-12-17)
 
 ### Fixed

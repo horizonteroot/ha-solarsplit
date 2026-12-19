@@ -163,7 +163,8 @@ async def test_both_enabled_hello_and_cooperative(hass: HomeAssistant, freezer: 
     assert hello["protocol"] == 1 and hello["sender"] == DOMAIN and hello["entry_id"] == entry.entry_id
     assert hello["payload"]["versions"] == [1]
     assert hello["payload"]["cooperative"] is True
-    assert hello["payload"]["regulator_entities"] == sorted([LIMIT, MODE])
+    # The regulator's entities, and since 0.13.0 the entity of every relay load too.
+    assert hello["payload"]["regulator_entities"] == sorted([LIMIT, MODE, POOL])
     assert _coordination(hass, entry) == "cooperative"
     assert _issues(hass) == set()
 
@@ -350,11 +351,17 @@ def _view(entry: MockConfigEntry, entity: str):
 
 
 async def test_hello_announces_the_data_messages(hass: HomeAssistant) -> None:
-    """SolarSplit implements every data message of version 1."""
+    """SolarSplit implements every data message of version 1: the nine of the water heater, as
+    always, and since 0.13.0 those of the switched profile and the common ones."""
     peer = FakeTankWise(hass)
     await _setup_heater(hass, **{CONF_COOPERATIVE_MODE: True})
     (hello,) = peer.sent("hello")
-    assert sorted(hello["payload"]["capabilities"]) == sorted(ALL_DATA)
+    capabilities = hello["payload"]["capabilities"]
+    assert set(ALL_DATA) <= set(capabilities)
+    assert set(capabilities) - set(ALL_DATA) == {
+        "load_need", "run_request", "hold", "safety_stop", "request_result", "load_state", "load_plan",
+        "stop_notice",
+    }
 
 
 async def test_no_data_to_a_peer_that_did_not_announce_it(hass: HomeAssistant) -> None:

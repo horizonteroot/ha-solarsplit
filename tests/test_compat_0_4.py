@@ -336,8 +336,9 @@ async def test_entry_and_store_of_0_4_0_load_unchanged(
     assert again["version"] == saved["version"]
     assert again.get("minor_version") == saved.get("minor_version")
     # 0.5.1 adds the label_id of the label it gives the entities and 0.8.0 the day's count of
-    # switches to the backup grid sensor, and 0.12.0 the export control; nothing else changes.
-    assert set(again["data"]) == set(data) | {"label_id", "grid", "last_switch", "export"}
+    # switches to the backup grid sensor, 0.12.0 the export control and 0.13.0 the domains of the
+    # participants it has had a session with; nothing else changes.
+    assert set(again["data"]) == set(data) | {"label_id", "grid", "last_switch", "export", "participants"}
     assert again["data"]["label_id"] == "surplus_management"
     assert set(again["data"]["loads"]) == set(data["loads"])
 
@@ -345,10 +346,15 @@ async def test_entry_and_store_of_0_4_0_load_unchanged(
     # surplus sensor of the loop device, 0.6.0 its Coordination sensor, 0.8.0 its Grid
     # source sensor and 0.10.0 the sensors of the day's metrics (Savings today only with
     # a buy price sensor, which this installation has not). 0.12.0 adds the export sensors:
-    # this installation has an entity that tells when the export is limited.
+    # this installation has an entity that tells when the export is limited. 0.13.0 adds
+    # the Acknowledge safety stop button of every load SolarSplit switches.
     names, before = _names(hass, entry), _read("names.json")
     added = [entity for entity in names["entities"] if entity not in before["entities"]]
-    assert sorted(unique_id for _, unique_id, _, _ in added) == sorted(
+    buttons = [unique_id for _, unique_id, _, _ in added if unique_id.endswith("_acknowledge_stop")]
+    assert sorted(buttons) == sorted(
+        f"{load.id}_acknowledge_stop" for load in coordinator.loads if load.switched
+    )
+    assert sorted(unique_id for _, unique_id, _, _ in added if unique_id not in buttons) == sorted(
         f"{config['entry_id']}_{key}" for key in (
             "coordination", "grid_source", "reserved_surplus", "solar_used_today", "avoidable_spill_today",
             "grid_with_sun_today", "solar_use", "objectives_met", "day_score",

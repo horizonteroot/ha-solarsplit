@@ -71,6 +71,11 @@ class Reason(StrEnum):
     GRID_FEED = "grid_feed"  # a grid-feed load with nothing reserved ahead of it: it is told the real grid
     GRID_FEED_RESERVED = "grid_feed_reserved"  # ...told the real grid plus what the loads ahead still take
     STARTING = "starting"  # just started: an input entity has no state yet, nothing is decided
+    # Asked for by the integration that looks after the load (docs/coordination-protocol.md).
+    SAFETY_STOP = "safety_stop"  # stopped for safety: off at once, never on until it is released
+    RUN_REQUEST = "run_request"  # asked to run now: on whatever the surplus
+    HOLD = "hold"  # asked not to be switched off for now
+    GRID_FILL_URGENT = "grid_fill_urgent"  # its minimum is urgent and may use the grid now
 
 
 @dataclass(frozen=True)
@@ -229,11 +234,29 @@ class LoadState:
     # apply: only loads SolarSplit switched on by surplus are managed (switched off when
     # the surplus is gone), and grid fill follows its plan. The rest are left alone.
     solar: bool = True
+    # Requests of a cooperative participant for a relay load (docs/coordination-protocol.md).
+    # `stop`: a safety stop, off at once and never on. `run`: on now, whatever the surplus.
+    # `hold`: not switched off while it is on. Its power is then not surplus.
+    stop: bool = False
+    run: bool = False
+    hold: bool = False
+    # Its urgency is hot water at risk: first in the walk, whatever the priorities.
+    hot_water: bool = False
+    # Place among loads with the same priority in a cooperative session (lower goes first).
+    rank: int = 0
+
+    @property
+    def directed(self) -> bool:
+        """Whether a participant's request rules this relay load now, instead of the surplus."""
+        return (
+            self.regulator is None and self.feed is None and self.managed and self.available
+            and (self.stop or ((self.run or (self.hold and self.is_on)) and not self.switched_off and not self.manual))
+        )
 
     @property
     def night(self) -> bool:
         """Whether the no-production rule leaves this load as it is."""
-        if self.solar or self.filling:
+        if self.solar or self.filling or self.directed:
             return False
         if self.regulator is not None or self.kind is LoadKind.VARIABLE:
             return True  # the water heater is TankWise's at night: its maximum back, nothing written
@@ -263,15 +286,17 @@ class LoadState:
         return self.request_first and self.on_demand and self.request
 
     @property
-    def order(self) -> tuple[int, bool, bool, int, str]:
+    def order(self) -> tuple[bool, int, bool, bool, int, int, str]:
         """Place in the priority walk.
 
-        On a tie, an on-demand load with *Before urgent loads* whose request is active goes
-        first, then an urgent one, then the lower normal priority.
+        Hot water at risk goes first. Then, on a tie, an on-demand load with *Before urgent
+        loads* whose request is active goes first, then an urgent one, then the cooperative
+        order, then the lower normal priority.
         """
         return (
+            not (self.hot_water and self.urgent),
             self.effective_priority, not self.asked, not (self.urgent and self.urgency_priority is not None),
-            self.priority, self.id,
+            self.rank, self.priority, self.id,
         )
 
     @property
@@ -317,6 +342,7 @@ class LoadState:
             # A grid-feed load that is not available for surplus draws grid power, not ours.
             and (self.feed is None or self.eligible is True)
             and not self.filling
+            and not self.directed
             and not self.night
         )
 
@@ -399,6 +425,60 @@ def _limit_writes(
     return writes
 
 
+def _directed(
+    loads: list[LoadState], meas: Measurements | None, cfg: EngineConfig
+) -> tuple[dict[str, bool], dict[str, Reason]]:
+    """What the participants' requests ask of their loads, whatever the surplus.
+
+    A safety stop switches the load off and keeps it off. A run request switches it on,
+    and a hold keeps it on, unless the import would go over the grid limit.
+    """
+    desired: dict[str, bool] = {}
+    reasons: dict[str, Reason] = {}
+    for load in loads:
+        if not load.directed:
+            continue
+        if load.stop:
+            desired[load.id], reasons[load.id] = False, Reason.SAFETY_STOP
+            continue
+        extra = 0.0 if load.is_on else load.nominal_w
+        if cfg.grid_limit is not None and meas is not None and meas.import_w + extra > cfg.grid_limit:
+            desired[load.id], reasons[load.id] = False, Reason.GRID_LIMIT
+        else:
+            desired[load.id], reasons[load.id] = True, Reason.RUN_REQUEST if load.run else Reason.HOLD
+    return desired, reasons
+
+
+def _direct_action(
+    now: float, by_id: dict[str, LoadState], desired: dict[str, bool], reasons: dict[str, Reason],
+    hold: Reason | None,
+) -> tuple[Action, str, Reason] | None:
+    """The switch a request needs now, ahead of everything the surplus decides.
+
+    A safety stop waits for nothing: no minimum on time, no delay, no settle time, no
+    maintenance hold. A run request waits for the minimum off time of the load only.
+    """
+    for load_id in sorted(desired):
+        if reasons[load_id] is Reason.SAFETY_STOP and by_id[load_id].is_on:
+            return Action.TURN_OFF, load_id, Reason.SAFETY_STOP
+    if hold is not None:
+        return None
+    for load_id in sorted(desired):
+        load = by_id[load_id]
+        since = float("inf") if load.last_change is None else now - load.last_change
+        if reasons[load_id] is Reason.GRID_LIMIT and load.is_on:
+            if since < load.min_on:
+                reasons[load_id] = Reason.MIN_ON_TIME
+                continue
+            return Action.TURN_OFF, load_id, Reason.GRID_LIMIT
+        if reasons[load_id] is Reason.RUN_REQUEST and not load.is_on:
+            if since < load.min_off:
+                reasons[load_id] = Reason.MIN_OFF_TIME
+                continue
+            return Action.TURN_ON, load_id, Reason.RUN_REQUEST
+    return None
+
+
 def compute_budget(meas: Measurements | None, loads: list[LoadState], cfg: EngineConfig) -> float | None:
     """Power available to hand out, counting what controlled loads already use."""
     if meas is None:
@@ -416,6 +496,7 @@ def decide(
     active: bool = True,
     pause_reason: Reason = Reason.PAUSED,
     hold: Reason | None = None,
+    direct: bool = True,
 ) -> Decision:
     """Run one control cycle.
 
@@ -426,17 +507,28 @@ def decide(
     sensor) the cycle works out everything as usual, limits included, but no load
     is switched on or off, whatever the cause (surplus, grid fill, global
     shutdown), and every delay mark resets: the delays start again afterwards.
+
+    With `direct`, the requests of the participants (a safety stop, a run, a hold) are
+    carried out whatever the surplus, also when the cycle is not active (the export is
+    limited) or the grid is unknown. Without it (the master switch is off) they are not.
     """
     budget = compute_budget(meas, loads, cfg)
-    if not active:
-        return Decision(budget, reason=pause_reason, writes=_limit_writes(now, loads, {}))
-    if budget is None:
-        # Giving back the limit of a load SolarSplit no longer limits needs no grid reading.
-        released = [load for load in loads if load.regulator and (not load.managed or not load.regulator.auto)]
-        return Decision(budget, reason=Reason.GRID_UNKNOWN, writes=_limit_writes(now, released, {}))
+    by_id = {load.id: load for load in loads}
+    desired, reasons = _directed(loads, meas, cfg) if direct else ({}, {})
+    if not active or budget is None:
+        if not active:
+            base, writes = pause_reason, _limit_writes(now, loads, {})
+        else:
+            # Giving back the limit of a load SolarSplit no longer limits needs no grid reading.
+            released = [load for load in loads if load.regulator and (not load.managed or not load.regulator.auto)]
+            base, writes = Reason.GRID_UNKNOWN, _limit_writes(now, released, {})
+        if not desired:
+            return Decision(budget, reason=base, writes=writes)
+        act = _direct_action(now, by_id, desired, reasons, hold)
+        if act is None:
+            return Decision(budget, reason=base, desired=desired, reasons=reasons, writes=writes)
+        return Decision(budget, act[0], act[1], act[2], desired, reasons, writes=writes)
 
-    desired: dict[str, bool] = {}
-    reasons: dict[str, Reason] = {}
     limits: dict[str, float] = {}
     remaining = budget
     gap = False  # an eligible relay load before this one was left off
@@ -456,7 +548,7 @@ def decide(
         if (extra := power - load.assigned_w) >= 1:
             ahead.append((load.id, extra))
 
-    def order(load: LoadState) -> tuple[int, bool, bool, int, str]:
+    def order(load: LoadState) -> tuple[bool, int, bool, bool, int, int, str]:
         return load.order
 
     saturated_since: dict[str, float] = {}
@@ -464,6 +556,8 @@ def decide(
     saturated_w: dict[str, float] = {}
     fed = [load for load in loads if load.feed is not None and load.controlled]  # grid-feed loads drawing surplus
     for load in sorted(loads, key=order):
+        if load.id in desired and load.directed:
+            continue  # a participant's request rules it: decided above, outside the budget
         if not load.managed:
             reasons[load.id] = Reason.UNMANAGED
             continue
@@ -645,7 +739,6 @@ def decide(
             reasons[load.id] = Reason.NO_BUDGET
             gap = True
 
-    by_id = {load.id: load for load in loads}
     reached = tuple(sorted(i for i, reason in reasons.items() if reason is Reason.TARGET_REACHED))
     offs = sorted(
         (by_id[i] for i, on in desired.items() if not on and by_id[i].is_on),
@@ -657,7 +750,8 @@ def decide(
     off_since = {load.id: _since(load.off_since, now) for load in offs}
     if hold is not None:
         for load in (*offs, *ons):
-            reasons[load.id] = hold
+            if reasons[load.id] is not Reason.SAFETY_STOP:  # a safety stop waits for nothing
+                reasons[load.id] = hold
         on_since, off_since = {}, {}
 
     def result(action: Action = Action.NONE, load_id: str | None = None,
@@ -668,6 +762,8 @@ def decide(
             tuple(sorted(saturated)), feeds, saturated_w,
         )
 
+    if (act := _direct_action(now, by_id, desired, reasons, hold)) is not None:
+        return result(*act)
     if hold is not None:
         return result(reason=hold)
     if not offs and not ons:
@@ -693,7 +789,8 @@ def decide(
             if since < load.min_off:
                 reasons[load.id] = Reason.MIN_OFF_TIME
                 continue
-            if load.grid_fill is None and now - on_since[load.id] < load.on_delay:
+            deliberate = load.grid_fill is not None or reasons[load.id] is Reason.RUN_REQUEST
+            if not deliberate and now - on_since[load.id] < load.on_delay:
                 reasons[load.id] = Reason.ON_DELAY
                 continue
         return result(action, load.id, reasons[load.id])

@@ -232,7 +232,7 @@ class GridSourceSensor(SolarSplitEntity, SensorEntity):
 
 
 class CoordinationSensor(SolarSplitEntity, SensorEntity):
-    """State of the coordination with TankWise (docs/coordination-protocol.md)."""
+    """State of the coordination with the participants (docs/coordination-protocol.md)."""
 
     _attr_device_class = SensorDeviceClass.ENUM
     _attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -430,6 +430,10 @@ class LoadStateSensor(LoadSensor):
         if self.load.switched:
             attributes["blocked_since"] = _iso(self.view.blocked_since)
             attributes["blocked_until"] = _iso(self.view.blocked_until)
+            # What the integration that looks after the load asked for (cooperative mode).
+            attributes["safety_stop"] = self.view.stopped
+            attributes["run_until"] = _iso(self.view.run_until)
+            attributes["hold_until"] = _iso(self.view.hold_until)
         if self.load.regulable:
             attributes["limit"] = None if self.view.limit is None else round(self.view.limit)
             attributes["saturated"] = self.view.saturated

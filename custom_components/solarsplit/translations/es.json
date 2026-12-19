@@ -37,7 +37,8 @@
           "solar_off_delay": "Retardo para detectar que no hay producción solar",
           "maintenance_entity": "Entidad de mantenimiento",
           "maintenance_margin": "Margen tras mantenimiento",
-          "cooperative_mode": "Modo cooperativo con TankWise",
+          "cooperative_mode": "Modo cooperativo",
+          "cooperative_order": "Orden cooperativo",
           "score_use_weight": "Puntuación del día: peso del aprovechamiento solar",
           "score_objectives_weight": "Puntuación del día: peso de los objetivos cumplidos"
         },
@@ -71,7 +72,8 @@
           "solar_off_delay": "Segundos seguidos que la lectura debe indicar que no hay producción (FV por debajo del umbral, entidad apagada o desconocida) antes de que SolarSplit entre en el modo sin sol. Una lectura que parpadea durante un ciclo no cambia nada. 0: al instante.",
           "maintenance_entity": "Script, input boolean, sensor binario o interruptor encendido mientras se actualizan dispositivos (por ejemplo el script que actualiza todos los dispositivos ESPHome). Desde que se enciende, y durante el margen posterior a que se apague, SolarSplit no enciende ni apaga ninguna carga (ni por excedente, ni por llenado con red, ni por objetivo diario, ni por la condición global): las cargas se quedan como estén, y los retardos de encendido y apagado empiezan de nuevo al acabar. Tampoco aprende de las lecturas (consumo base y excedente por hora, potencia por circuito, saturación de las regulables). Sin ella, un dispositivo de una carga que pasa a no disponible y vuelve en menos de 15 minutos, o se reinicia, abre la misma ventana solo para el aprendizaje: las decisiones siguen.",
           "maintenance_margin": "Minutos que dura la ventana de mantenimiento después de que la entidad se apague, un dispositivo vuelva o se reinicie: los dispositivos se reinician tras actualizarse. Con la entidad de mantenimiento, durante el margen tampoco se enciende ni se apaga ninguna carga.",
-          "cooperative_mode": "Desactivado por defecto. Cuando TankWise gestiona el mismo termo, las dos integraciones intercambian un saludo y un latido por el bus de Home Assistant (ver docs/coordination-protocol.md). En esta versión solo comprueban que la otra está y está sana: no cambia ninguna decisión.",
+          "cooperative_mode": "Desactivado por defecto. SolarSplit se coordina con las integraciones que gestionan una de sus cargas (TankWise en el termo, PoolWise en la depuradora, cualquier otra que hable docs/coordination-protocol.md) intercambiando mensajes por el bus de Home Assistant. Solo tiene efecto con una integración que también tenga activado su propio modo cooperativo; esta opción vale para todas. Con TankWise, su urgencia y lo que admite el depósito sustituyen a lo que SolarSplit calcula por su cuenta. Con PoolWise, su necesidad diaria sustituye a las entidades del objetivo de la bomba, y SolarSplit es la única que la enciende y la apaga: la pone en marcha cuando PoolWise lo pide (un Boost, una dosis, una lectura, heladas) y la para al instante con una parada de seguridad.",
+          "cooperative_order": "Solo en modo cooperativo, cuando una carga que un participante conmuta a través de SolarSplit (la depuradora de PoolWise) y una carga regulable de otro participante (el termo de TankWise) tienen la misma prioridad: cuál se lleva antes el excedente. Si las prioridades de las cargas son distintas, mandan ellas, y el agua caliente en riesgo va siempre primero se elija lo que se elija aquí.",
           "score_use_weight": "Peso del porcentaje Aprovechamiento solar en el sensor Puntuación del día (ver docs/metrics.md). Solo importa la proporción entre los dos pesos: 60 y 40 es lo mismo que 3 y 2. No cambia nada en cómo se reparte el excedente.",
           "score_objectives_weight": "Peso del porcentaje Objetivos cumplidos en el sensor Puntuación del día. Cuando uno de los dos porcentajes es desconocido, el otro es toda la puntuación. Con los dos pesos a 0 la puntuación es su media simple."
         }
@@ -116,7 +118,8 @@
           "solar_off_delay": "Retardo para detectar que no hay producción solar",
           "maintenance_entity": "Entidad de mantenimiento",
           "maintenance_margin": "Margen tras mantenimiento",
-          "cooperative_mode": "Modo cooperativo con TankWise",
+          "cooperative_mode": "Modo cooperativo",
+          "cooperative_order": "Orden cooperativo",
           "score_use_weight": "Puntuación del día: peso del aprovechamiento solar",
           "score_objectives_weight": "Puntuación del día: peso de los objetivos cumplidos"
         },
@@ -150,7 +153,8 @@
           "solar_off_delay": "Segundos seguidos que la lectura debe indicar que no hay producción (FV por debajo del umbral, entidad apagada o desconocida) antes de que SolarSplit entre en el modo sin sol. Una lectura que parpadea durante un ciclo no cambia nada. 0: al instante.",
           "maintenance_entity": "Script, input boolean, sensor binario o interruptor encendido mientras se actualizan dispositivos (por ejemplo el script que actualiza todos los dispositivos ESPHome). Desde que se enciende, y durante el margen posterior a que se apague, SolarSplit no enciende ni apaga ninguna carga (ni por excedente, ni por llenado con red, ni por objetivo diario, ni por la condición global): las cargas se quedan como estén, y los retardos de encendido y apagado empiezan de nuevo al acabar. Tampoco aprende de las lecturas (consumo base y excedente por hora, potencia por circuito, saturación de las regulables). Sin ella, un dispositivo de una carga que pasa a no disponible y vuelve en menos de 15 minutos, o se reinicia, abre la misma ventana solo para el aprendizaje: las decisiones siguen.",
           "maintenance_margin": "Minutos que dura la ventana de mantenimiento después de que la entidad se apague, un dispositivo vuelva o se reinicie: los dispositivos se reinician tras actualizarse. Con la entidad de mantenimiento, durante el margen tampoco se enciende ni se apaga ninguna carga.",
-          "cooperative_mode": "Desactivado por defecto. Cuando TankWise gestiona el mismo termo, las dos integraciones intercambian un saludo y un latido por el bus de Home Assistant (ver docs/coordination-protocol.md). En esta versión solo comprueban que la otra está y está sana: no cambia ninguna decisión.",
+          "cooperative_mode": "Desactivado por defecto. SolarSplit se coordina con las integraciones que gestionan una de sus cargas (TankWise en el termo, PoolWise en la depuradora, cualquier otra que hable docs/coordination-protocol.md) intercambiando mensajes por el bus de Home Assistant. Solo tiene efecto con una integración que también tenga activado su propio modo cooperativo; esta opción vale para todas. Con TankWise, su urgencia y lo que admite el depósito sustituyen a lo que SolarSplit calcula por su cuenta. Con PoolWise, su necesidad diaria sustituye a las entidades del objetivo de la bomba, y SolarSplit es la única que la enciende y la apaga: la pone en marcha cuando PoolWise lo pide (un Boost, una dosis, una lectura, heladas) y la para al instante con una parada de seguridad.",
+          "cooperative_order": "Solo en modo cooperativo, cuando una carga que un participante conmuta a través de SolarSplit (la depuradora de PoolWise) y una carga regulable de otro participante (el termo de TankWise) tienen la misma prioridad: cuál se lleva antes el excedente. Si las prioridades de las cargas son distintas, mandan ellas, y el agua caliente en riesgo va siempre primero se elija lo que se elija aquí.",
           "score_use_weight": "Peso del porcentaje Aprovechamiento solar en el sensor Puntuación del día (ver docs/metrics.md). Solo importa la proporción entre los dos pesos: 60 y 40 es lo mismo que 3 y 2. No cambia nada en cómo se reparte el excedente.",
           "score_objectives_weight": "Peso del porcentaje Objetivos cumplidos en el sensor Puntuación del día. Cuando uno de los dos porcentajes es desconocido, el otro es toda la puntuación. Con los dos pesos a 0 la puntuación es su media simple."
         }
@@ -277,7 +281,9 @@
                 "clear_block_at_day_change": "Quitar el bloqueo por apagado externo al cambiar de día",
                 "seasons": "Temporadas",
                 "urgency_entity": "Entidad de urgencia",
-                "urgency_priority": "Prioridad de urgencia"
+                "urgency_priority": "Prioridad de urgencia",
+                "hold_max": "Retención máxima",
+                "stop_notice": "Aviso de parada"
               },
               "data_description": {
                 "on_demand": "La carga solo se usa mientras alguien la pide: encenderla desde fuera (una persona, una automatización, un mando) abre una petición, y apagarla desde fuera la cierra. Durante la petición SolarSplit la apaga si falta excedente y la vuelve a encender cuando vuelve; un climatizador recupera el modo, la temperatura y el ventilador que se pusieron. SolarSplit nunca la enciende sin petición. Sustituye a Respetar cambios manuales.",
@@ -287,7 +293,9 @@
                 "clear_block_at_day_change": "Una carga que se apaga desde fuera (un corte de seguridad, una persona, una automatización) queda bloqueada con el motivo Apagada desde fuera y SolarSplit no la vuelve a encender. Activado: el bloqueo se quita solo cuando empieza el siguiente día de la carga (el Inicio del día de su objetivo diario, medianoche por defecto) y la carga vuelve a gestionarse con normalidad. Desactivado: el bloqueo sigue hasta que la carga vuelva a estar encendida o se apague y encienda Gestionar. En los dos casos un aviso de reparación indica que la carga está bloqueada.",
                 "seasons": "La carga solo se usa en estas temporadas de la entidad de temporada (ajustes globales). Vacío: todo el año. Fuera de temporada no se usa, y SolarSplit la apaga si la encendió él.",
                 "urgency_entity": "Sensor binario, input boolean o interruptor. Mientras está encendida, la carga usa la prioridad de urgencia en lugar de la normal o la de hasta el mínimo: por ejemplo un termo que pasa primero cuando su plan está en riesgo. Desconocida: sin urgencia.",
-                "urgency_priority": "Prioridad mientras la entidad de urgencia está encendida (1 = primero). En un empate va primero la carga urgente, salvo que la otra sea una carga bajo demanda con Antes que las urgentes y con la petición activa."
+                "urgency_priority": "Prioridad mientras la entidad de urgencia está encendida (1 = primero). En un empate va primero la carga urgente, salvo que la otra sea una carga bajo demanda con Antes que las urgentes y con la petición activa.",
+                "hold_max": "Solo en modo cooperativo. La integración que cuida de esta carga puede pedir a SolarSplit que no la apague durante un rato (PoolWise durante una dosis, su tiempo de mezcla y la lectura de comprobación). Esta es la retención más larga que se le concede: una más larga se recorta a este tiempo. Con 0 se rechazan todas.",
+                "stop_notice": "Solo en modo cooperativo. Con cuánta antelación a una parada que puede prever (el fin de una franja planificada, el máximo diario, el fin de una petición) avisa SolarSplit a la integración que cuida de esta carga, para que termine lo que esté haciendo o pida una retención."
               }
             },
             "regulable": {
@@ -430,7 +438,9 @@
                 "clear_block_at_day_change": "Quitar el bloqueo por apagado externo al cambiar de día",
                 "seasons": "Temporadas",
                 "urgency_entity": "Entidad de urgencia",
-                "urgency_priority": "Prioridad de urgencia"
+                "urgency_priority": "Prioridad de urgencia",
+                "hold_max": "Retención máxima",
+                "stop_notice": "Aviso de parada"
               },
               "data_description": {
                 "on_demand": "La carga solo se usa mientras alguien la pide: encenderla desde fuera (una persona, una automatización, un mando) abre una petición, y apagarla desde fuera la cierra. Durante la petición SolarSplit la apaga si falta excedente y la vuelve a encender cuando vuelve; un climatizador recupera el modo, la temperatura y el ventilador que se pusieron. SolarSplit nunca la enciende sin petición. Sustituye a Respetar cambios manuales.",
@@ -440,7 +450,9 @@
                 "clear_block_at_day_change": "Una carga que se apaga desde fuera (un corte de seguridad, una persona, una automatización) queda bloqueada con el motivo Apagada desde fuera y SolarSplit no la vuelve a encender. Activado: el bloqueo se quita solo cuando empieza el siguiente día de la carga (el Inicio del día de su objetivo diario, medianoche por defecto) y la carga vuelve a gestionarse con normalidad. Desactivado: el bloqueo sigue hasta que la carga vuelva a estar encendida o se apague y encienda Gestionar. En los dos casos un aviso de reparación indica que la carga está bloqueada.",
                 "seasons": "La carga solo se usa en estas temporadas de la entidad de temporada (ajustes globales). Vacío: todo el año. Fuera de temporada no se usa, y SolarSplit la apaga si la encendió él.",
                 "urgency_entity": "Sensor binario, input boolean o interruptor. Mientras está encendida, la carga usa la prioridad de urgencia en lugar de la normal o la de hasta el mínimo: por ejemplo un termo que pasa primero cuando su plan está en riesgo. Desconocida: sin urgencia.",
-                "urgency_priority": "Prioridad mientras la entidad de urgencia está encendida (1 = primero). En un empate va primero la carga urgente, salvo que la otra sea una carga bajo demanda con Antes que las urgentes y con la petición activa."
+                "urgency_priority": "Prioridad mientras la entidad de urgencia está encendida (1 = primero). En un empate va primero la carga urgente, salvo que la otra sea una carga bajo demanda con Antes que las urgentes y con la petición activa.",
+                "hold_max": "Solo en modo cooperativo. La integración que cuida de esta carga puede pedir a SolarSplit que no la apague durante un rato (PoolWise durante una dosis, su tiempo de mezcla y la lectura de comprobación). Esta es la retención más larga que se le concede: una más larga se recorta a este tiempo. Con 0 se rechazan todas.",
+                "stop_notice": "Solo en modo cooperativo. Con cuánta antelación a una parada que puede prever (el fin de una franja planificada, el máximo diario, el fin de una petición) avisa SolarSplit a la integración que cuida de esta carga, para que termine lo que esté haciendo o pida una retención."
               }
             },
             "regulable": {
@@ -583,6 +595,12 @@
         "number_w": "Número en W (límite de exportación)",
         "number_percent": "Número en % (límite de producción)"
       }
+    },
+    "cooperative_order": {
+      "options": {
+        "switched_first": "Primero la carga conmutada (la depuradora antes que el termo)",
+        "regulable_first": "Primero la carga regulable (el termo antes que la depuradora)"
+      }
     }
   },
   "entity": {
@@ -695,7 +713,11 @@
               "source_change": "Cambio de sensor de red: esperando la ventana de suavizado",
               "grid_feed": "Sigue la red real: nada reservado por delante",
               "grid_feed_reserved": "Sigue la red virtual: excedente reservado para las cargas de delante",
-              "starting": "Arrancando: esperando a que sus entidades de entrada tengan estado"
+              "starting": "Arrancando: esperando a que sus entidades de entrada tengan estado",
+              "safety_stop": "Parada por seguridad",
+              "run_request": "Marcha pedida",
+              "hold": "Retenida encendida por petición",
+              "grid_fill_urgent": "Mínimo urgente con red"
             }
           },
           "budget": {
@@ -762,7 +784,11 @@
               "source_change": "Cambio de sensor de red: esperando la ventana de suavizado",
               "grid_feed": "Sigue la red real: nada reservado por delante",
               "grid_feed_reserved": "Sigue la red virtual: excedente reservado para las cargas de delante",
-              "starting": "Arrancando: esperando a que sus entidades de entrada tengan estado"
+              "starting": "Arrancando: esperando a que sus entidades de entrada tengan estado",
+              "safety_stop": "Parada por seguridad",
+              "run_request": "Marcha pedida",
+              "hold": "Retenida encendida por petición",
+              "grid_fill_urgent": "Mínimo urgente con red"
             }
           },
           "last_time": {
@@ -802,6 +828,9 @@
           },
           "data_received": {
             "name": "Datos recibidos"
+          },
+          "participants": {
+            "name": "Participantes"
           }
         }
       },
@@ -857,6 +886,15 @@
           },
           "blocked_until": {
             "name": "Bloqueada hasta"
+          },
+          "safety_stop": {
+            "name": "Parada de seguridad"
+          },
+          "run_until": {
+            "name": "Marcha pedida hasta"
+          },
+          "hold_until": {
+            "name": "Retenida hasta"
           }
         }
       },
@@ -900,7 +938,11 @@
           "source_change": "Cambio de sensor de red: esperando la ventana de suavizado",
           "grid_feed": "Sigue la red real: nada reservado por delante",
           "grid_feed_reserved": "Sigue la red virtual: excedente reservado para las cargas de delante",
-          "starting": "Arrancando: esperando a que sus entidades de entrada tengan estado"
+          "starting": "Arrancando: esperando a que sus entidades de entrada tengan estado",
+          "safety_stop": "Parada por seguridad",
+          "run_request": "Marcha pedida",
+          "hold": "Retenida encendida por petición",
+          "grid_fill_urgent": "Mínimo urgente con red"
         }
       },
       "on_today": {
@@ -1155,16 +1197,21 @@
           "free": "Libre"
         }
       }
+    },
+    "button": {
+      "acknowledge_stop": {
+        "name": "Reconocer parada de seguridad"
+      }
     }
   },
   "issues": {
     "cooperative_available": {
       "title": "Puedes activar el modo cooperativo con {peer}",
-      "description": "{peer} gestiona el mismo termo. Las dos pueden trabajar en modo cooperativo: SolarSplit reparte el excedente solar y {peer} asegura el agua caliente, sin pisarse.\n\nPara activarlo, abre **Ajustes → Dispositivos y servicios → SolarSplit → Configurar**, activa **Modo cooperativo con TankWise** y actívalo también en {peer}. Nada cambia hasta que lo hagas; este aviso desaparece al activarlo."
+      "description": "{peer} gestiona un dispositivo que también es una carga de SolarSplit. Las dos pueden trabajar en modo cooperativo: SolarSplit reparte el excedente solar y {peer} cuida de aquello para lo que sirve el dispositivo, sin pisarse.\n\nPara activarlo, abre **Ajustes → Dispositivos y servicios → SolarSplit → Configurar**, activa **Modo cooperativo** y actívalo también en {peer}. Nada cambia hasta que lo hagas; este aviso desaparece al activarlo."
     },
     "coordination_incompatible": {
       "title": "{peer} usa un protocolo de coordinación incompatible",
-      "description": "{peer} gestiona el mismo termo, pero las dos integraciones no tienen ninguna versión del protocolo de coordinación en común, así que cada una funciona por su cuenta. Actualiza las dos a su última versión; este aviso desaparece solo cuando acuerden una versión."
+      "description": "{peer} gestiona un dispositivo que también es una carga de SolarSplit, pero las dos integraciones no tienen ninguna versión del protocolo de coordinación en común, así que cada una funciona por su cuenta. Actualiza las dos a su última versión; este aviso desaparece solo cuando acuerden una versión."
     },
     "mqtt_missing": {
       "title": "{load} no puede recibir su red: MQTT no está configurado",
@@ -1177,6 +1224,10 @@
     "load_switched_off_kept": {
       "title": "{load} está bloqueada: se apagó desde fuera",
       "description": "La carga {load} se apagó desde fuera de SolarSplit (un corte de seguridad, una persona, una automatización) el {since}. SolarSplit nunca vuelve a encender una carga así, por lo que está bloqueada con el motivo Apagada desde fuera y no se gestiona: no recibe excedente ni horas de red para su mínimo diario.\n\n**Quitar el bloqueo por apagado externo al cambiar de día** está desactivado en esta carga, así que el bloqueo no se quita al cambiar de día: sigue hasta que la carga se vuelva a encender. Para desbloquearla ahora, apaga y vuelve a encender el interruptor **Gestionar** de la carga. Este aviso desaparece solo cuando se quita el bloqueo."
+    },
+    "load_safety_stop": {
+      "title": "{load} está parada por seguridad",
+      "description": "{by} pidió a SolarSplit parar la carga {load} por seguridad a las {since} (motivo: {reason}). SolarSplit la apagó y no la volverá a encender por ningún motivo: ni con excedente, ni con horas de red, ni con peticiones.\n\nPrimero busca y resuelve la causa. La parada termina cuando {by} la libera, o cuando pulsas **Reconocer parada de seguridad** en el dispositivo de la carga en SolarSplit. Este aviso desaparece solo entonces."
     },
     "export_no_estimate": {
       "title": "El modo seguir no puede sondear: falta el sensor FV o la previsión solar",

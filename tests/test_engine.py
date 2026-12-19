@@ -723,3 +723,92 @@ def test_hold_leaves_loads_that_want_no_change_with_their_reason() -> None:
     d = decide(NOW, Measurements(100, 0), [pool(is_on=True, actual_w=700), ac()], CFG, hold=Reason.MAINTENANCE)
     assert d.reasons == {"pool": Reason.FITS, "ac": Reason.NO_BUDGET}
     assert (d.action, d.reason) == (Action.NONE, Reason.MAINTENANCE)
+
+
+# ----------------------------------------------------------------------
+# Requests of a cooperative participant: safety stop, run and hold
+# ----------------------------------------------------------------------
+
+
+def test_safety_stop_switches_off_at_once_and_never_on() -> None:
+    """No minimum on time, no off delay, no settle time, no maintenance hold; and no surplus switches it on."""
+    pump = LoadState("pump", 1, 530, True, owned=True, min_on=1800, off_delay=300, last_change=990.0, stop=True)
+    decision = decide(1000.0, Measurements(2000, 0), [pump], EngineConfig(), last_action=995.0, hold=Reason.MAINTENANCE)
+    assert (decision.action, decision.load_id, decision.reason) == (Action.TURN_OFF, "pump", Reason.SAFETY_STOP)
+    off = LoadState("pump", 1, 530, False, stop=True, run=True, hold=True)
+    decision = decide(2000.0, Measurements(3000, 0), [off], EngineConfig())
+    assert decision.action is Action.NONE and decision.reasons["pump"] is Reason.SAFETY_STOP
+    assert decision.desired["pump"] is False
+
+
+def test_run_request_switches_on_whatever_the_surplus() -> None:
+    """At night, with its daily target met and out of its conditions: on, and its power is not surplus."""
+    pump = LoadState(
+        "pump", 1, 530, False, run=True, solar=False, target_done=True, eligible=False, global_ok=False,
+        on_delay=300,
+    )
+    other = LoadState("other", 2, 400, True, owned=True, actual_w=400)
+    decision = decide(1000.0, Measurements(0, 900), [pump, other], EngineConfig())
+    assert (decision.action, decision.load_id, decision.reason) == (Action.TURN_ON, "pump", Reason.RUN_REQUEST)
+    running = LoadState("pump", 1, 530, True, owned=True, actual_w=530, run=True, solar=False)
+    assert not running.controlled
+    assert compute_budget(Measurements(0, 530), [running], EngineConfig()) == -630
+    decision = decide(1000.0, Measurements(0, 530), [running], EngineConfig())
+    assert decision.action is Action.NONE and decision.reasons["pump"] is Reason.RUN_REQUEST
+
+
+def test_run_request_waits_for_the_minimum_off_time_only() -> None:
+    pump = LoadState("pump", 1, 530, False, run=True, min_off=600, last_change=900.0)
+    decision = decide(1000.0, Measurements(0, 0), [pump], EngineConfig(), last_action=999.0)
+    assert decision.action is Action.NONE and decision.reasons["pump"] is Reason.MIN_OFF_TIME
+    decision = decide(1600.0, Measurements(0, 0), [pump], EngineConfig(), last_action=1599.0)
+    assert decision.action is Action.TURN_ON  # the settle time does not hold a request
+
+
+def test_run_request_works_with_the_grid_unknown_or_the_export_limited() -> None:
+    pump = LoadState("pump", 1, 530, False, run=True)
+    assert decide(1000.0, None, [pump], EngineConfig()).action is Action.TURN_ON
+    assert decide(1000.0, Measurements(0, 0), [pump], EngineConfig(), active=False).action is Action.TURN_ON
+    # Not with the master switch off: the loop leaves every load as it is.
+    paused = decide(1000.0, Measurements(0, 0), [pump], EngineConfig(), active=False, direct=False)
+    assert paused.action is Action.NONE and paused.reason is Reason.PAUSED and paused.desired == {}
+
+
+def test_requests_give_way_to_the_power_limit() -> None:
+    cfg = EngineConfig(grid_limit=3000)
+    pump = LoadState("pump", 1, 530, False, run=True)
+    decision = decide(1000.0, Measurements(0, 2800), [pump], cfg)
+    assert decision.action is Action.NONE and decision.reasons["pump"] is Reason.GRID_LIMIT
+    held = LoadState("pump", 1, 530, True, owned=True, hold=True, last_change=0.0)
+    decision = decide(1000.0, Measurements(0, 3200), [held], cfg)
+    assert (decision.action, decision.reason) == (Action.TURN_OFF, Reason.GRID_LIMIT)
+
+
+def test_hold_keeps_a_load_on_but_never_switches_it_on() -> None:
+    held = LoadState("pump", 1, 530, True, owned=True, actual_w=530, hold=True, target_done=True)
+    decision = decide(1000.0, Measurements(0, 900), [held], EngineConfig())
+    assert decision.action is Action.NONE and decision.reasons["pump"] is Reason.HOLD
+    off = LoadState("pump", 1, 530, False, hold=True)
+    decision = decide(1000.0, Measurements(0, 900), [off], EngineConfig())
+    assert decision.action is Action.NONE and decision.reasons["pump"] is Reason.NO_BUDGET
+
+
+def test_requests_do_not_touch_a_load_that_is_not_ours() -> None:
+    """Not managed, manual or blocked by an external switch-off: the walk says why, nothing is switched."""
+    for extra, reason in (
+        ({"managed": False}, Reason.UNMANAGED), ({"manual": True}, Reason.MANUAL),
+        ({"switched_off": True}, Reason.SWITCHED_OFF), ({"available": False}, Reason.UNAVAILABLE),
+    ):
+        pump = LoadState("pump", 1, 530, False, run=True, **extra)
+        decision = decide(1000.0, Measurements(0, 0), [pump], EngineConfig())
+        assert decision.action is Action.NONE and decision.reasons["pump"] is reason
+
+
+def test_hot_water_at_risk_is_walked_first_and_the_rank_breaks_ties() -> None:
+    heater = LoadState("heater", 5, 1600, True, urgent=True, urgency_priority=3, hot_water=True)
+    pump = LoadState("pump", 1, 530, False, urgent=True, urgency_priority=1)
+    assert min([pump, heater], key=lambda load: load.order).id == "heater"
+    calm = replace(heater, urgent=False)
+    assert min([pump, calm], key=lambda load: load.order).id == "pump"
+    a, b = LoadState("a", 2, 100, False, rank=2), LoadState("b", 2, 100, False, rank=0)
+    assert min([a, b], key=lambda load: load.order).id == "b"

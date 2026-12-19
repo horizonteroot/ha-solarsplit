@@ -137,16 +137,46 @@ The *Reserved surplus* sensor tells TankWise how much of the solar forecast the 
 
 The sensor is recalculated every cycle from the current plans: when a plan changes, when a minimum is met and when the urgency changes. With the pool pump at priority 1 until its 3 h minimum and sun forecast from 10:00, `hours` lists 530 W at 10:00, 11:00 and 12:00, and 0 W once the minimum is met or while the water heater is urgent.
 
-### Cooperative mode with TankWise
+### Cooperative mode
 
-SolarSplit works on its own. When TankWise is installed too and manages the same water heater (they share an entity of the regulator, such as its mode select, or entities of the same regulator device), the two integrations can work in **cooperative mode**: SolarSplit runs the house's loads on the surplus, in the order of their priorities, and TankWise keeps hot water covered at the lowest cost, without stepping on each other. The contract between them is [docs/coordination-protocol.md](docs/coordination-protocol.md).
+SolarSplit works on its own. Another integration that manages one of its loads can coordinate with it through the **SolarSplit coordination protocol** ([docs/coordination-protocol.md](docs/coordination-protocol.md)): SolarSplit is the coordinator, and each of those integrations is a participant that only talks to SolarSplit. Today **TankWise** (the water heater) and **PoolWise** (the filtration pump) are participants; any other integration can be one by following the checklist of that document.
 
-- Cooperative mode is **off by default** (*Configure → Cooperative mode with TankWise*). When TankWise is found on the same water heater, a repair notice says it can be enabled; SolarSplit never enables it by itself. It must be enabled in both integrations.
-- They talk through `energy_coordination` events on the Home Assistant bus: a hello with the protocol version, and a heartbeat every 60 s. Without a heartbeat for 5 minutes the mode is `degraded` and SolarSplit goes on alone; when TankWise comes back (a reload, a restart) they greet each other again and the mode is restored without any action.
+- Cooperative mode is **off by default** (*Configure → Cooperative mode*; one option covers every participant). When a participant is found on one of the loads, a repair notice says it can be enabled; SolarSplit never enables it by itself. It must be enabled in both integrations.
+- A participant is found by itself: its config entry is loaded, and it manages the device of a load (it shares an entity with the load, or entities of the same device).
+- They talk through `energy_coordination` events on the Home Assistant bus: a hello with the protocol version, and a heartbeat every 60 s. There is **one session per participant**: without a heartbeat for 5 minutes that session is `degraded` and SolarSplit goes on alone for that load; when the participant comes back (a reload, a restart) they greet each other again and the session is restored without any action. What happens to one session changes nothing in the others.
 - No version of the protocol in common: each one works on its own and a repair issue asks to update them.
-- In a cooperative session the two exchange data messages: SolarSplit sends the solar state, the power margin, the sun allocated to the water heater and the expected and reserved surplus per hour (TankWise plans with this reserve instead of reading the *Reserved surplus* sensor); TankWise sends the heater's need, its capacity now, its urgency, the value of the sun per hour and its planned grid heating.
-- SolarSplit then takes the water heater's urgency from TankWise (`critical` gives it its urgency priority, as the urgency entity does alone), and when TankWise says the tank takes no heat (thermostat open, tank full) the loads behind the heater get the surplus at once, without waiting the saturation time; when it says the tank takes heat again, the heater gets its place back even if a [grid-feed load](#grid-feed-loads) behind it is using the whole surplus (TankWise 0.20.1 or later; with an older one, only a full tank is known). SolarSplit still writes the heater's limit, as in independent mode.
-- Outside a cooperative session (TankWise not installed, cooperative mode off, or `degraded`) none of this is used: the urgency entity and the *Reserved surplus* sensor work as described above. The **Coordination** diagnostic sensor shows the state and, in `data_received`, when each message last arrived.
+- The **Coordination** diagnostic sensor shows the state and, in `data_received`, when each message last arrived. With several participants it shows the session that most needs attention (`degraded`, then `proposed`, then `cooperative`, then `independent`), and its `participants` attribute lists every session.
+- Outside a cooperative session (the participant not installed, cooperative mode off on a side, or `degraded`) none of this is used: every load works from its entities, as described in the rest of this document.
+
+#### With TankWise (the water heater, profile `regulable`)
+
+TankWise manages the same water heater when it shares an entity of the regulator with a regulable load (such as its mode select), or entities of the same regulator device.
+
+- The two exchange data messages: SolarSplit sends the solar state, the power margin, the sun allocated to the water heater and the expected and reserved surplus per hour (TankWise plans with this reserve instead of reading the *Reserved surplus* sensor); TankWise sends the heater's need, its capacity now, its urgency, the value of the sun per hour and its planned grid heating.
+- SolarSplit then takes the water heater's urgency from TankWise, and when TankWise says the tank takes no heat (thermostat open, tank full) the loads behind the heater get the surplus at once, without waiting the saturation time; when it says the tank takes heat again, the heater gets its place back even if a [grid-feed load](#grid-feed-loads) behind it is using the whole surplus (TankWise 0.20.1 or later; with an older one, only a full tank is known). SolarSplit still writes the heater's limit, as in independent mode.
+- Hot water at risk (TankWise's `critical` urgency) always goes first in the priority walk, whatever the priorities of the other loads.
+
+#### With PoolWise, or any participant of a relay load (profile `switched`)
+
+The participant manages a relay load when it announces the entity SolarSplit switches (the switch of the pump), or an entity of the same device. In a cooperative session **SolarSplit is the only one that switches the relay**: the participant asks, and never touches the relay nor the **Manage** switch of the load.
+
+- **The day's need** (`load_need`) replaces the entities of the load's [daily objective](#daily-objective): guaranteed hours, maximum hours, deadline and hours done; the participant's urgency replaces the urgency entity. The *Day start* stays the one of the load. Keep the entities configured: they are used again whenever the session is not cooperative.
+- **Energy policy.** With the policy `cheapest` (the default) the hours missing are bought in the cheapest hours before the deadline, as always. With `grid_allowed`, while the participant's urgency is `critical` and guaranteed hours are missing, the load also runs from the grid now (reason `grid_fill_urgent`), within the contracted power.
+- **Run requests.** The participant can ask for the load to run now for a time (a boost, a dose, a reading, a shock, frost protection). SolarSplit switches it on whatever the surplus, the price, the daily maximum, the season and the conditions of the load (reason `run_request`), counts the time in its hours on, and switches it off when the request ends or is cancelled, unless the plan or the surplus wants it on. The minimum on and off times of the load still apply. It is neither a manual change nor an external switch-off: the load is never left `blocked`.
+- **Holds.** The participant can ask that the load is not switched off for a while (a dose and its mixing time). A hold never switches the load on, and it lasts at most the *Longest hold* of the load (60 min by default): a longer one is trimmed.
+- **Stop notice.** *Stop notice* minutes (5 by default) before a stop SolarSplit can foresee (the end of a planned period, of a request, or the daily maximum), and as soon as a switch-off delay starts when the surplus goes, the participant is told, unless a hold covers that time.
+- **Safety stop.** The participant can ask SolarSplit to stop the load at once (a pump running dry): no minimum on time and no delay are waited for, and nothing switches the load on again (no surplus, no grid hours, no request, no hold) until the participant releases the stop or you press **Acknowledge safety stop** on the load's device. A repair notice says so meanwhile. It is kept across restarts.
+- **When SolarSplit does not switch the load** (shadow mode, the master switch off, **Manage** off, the load unavailable, manual or blocked by an external switch-off) it says so, rejects the requests with that reason, and the participant works as it does alone until SolarSplit has the load again.
+- The load's *State* sensor has the attributes `safety_stop` (the reason of the stop in force), `run_until` and `hold_until`.
+
+#### When they meet: the arbitration
+
+1. A **safety stop** goes over everything. Then **frost runs** (a run request with the reason `frost`): they run whenever the load is managed, whatever the price and the surplus, and only give way to the contracted power.
+2. **Hot water at risk** goes first. While it lasts, the other participants' holds are broken and their run requests (other than frost) are rejected or ended, with the reason `water_heater_priority`: their loads go back to their place in the walk, behind the heater.
+3. Any other `critical` urgency gives its load its *Urgency priority*.
+4. The normal priorities. When a participant's relay load and another participant's regulable load have the **same** priority, *Cooperative order* says which goes first: the relay load by default (the pump before the heater), or the regulable one.
+
+Every run started for a request, and every load a hold keeps on, respects the contracted power less the grid margin: over it the request is rejected, or the load is switched off, with the reason `grid_limit`.
 
 ### Metrics
 
@@ -197,7 +227,7 @@ The **SolarSplit** device:
 | Objectives met (sensor, %) | Mean of the loads with an objective today; `unknown` when none has one and before the day's first solar production (hours already done count from before). Attributes `average_7d` and `loads`. |
 | Day score (sensor, %) | Weighted mean of *Solar use* and *Objectives met*; `unknown` until the day's first solar production. Attributes `average_7d`, `use_weight`, `objectives_weight` and `history` (the last 7 days). |
 | Savings today (sensor, currency) | Only with a buy price sensor: what the solar energy used saved, at the buy price less the sell price of each moment. |
-| Coordination (diagnostic sensor) | `independent`, `proposed`, `cooperative` or `degraded`; attributes `agreed_version`, `last_heartbeat`, `last_message`, `peer`, `peer_cooperative`, `cooperative_enabled` and `data_received`. See [Cooperative mode with TankWise](#cooperative-mode-with-tankwise). |
+| Coordination (diagnostic sensor) | `independent`, `proposed`, `cooperative` or `degraded`; attributes `agreed_version`, `last_heartbeat`, `last_message`, `peer`, `peer_cooperative`, `cooperative_enabled` and `data_received`. See [Cooperative mode with TankWise](#cooperative-mode). |
 
 One device per load:
 
@@ -216,7 +246,7 @@ One device per load:
 
 Diagnostics (on the integration's menu) include the settings, every load and the last cycle.
 
-How the loop, the priorities, the plan and the reserved surplus work: [docs/design.md](docs/design.md). The contract with TankWise: [docs/coordination-protocol.md](docs/coordination-protocol.md). What the metrics measure: [docs/metrics.md](docs/metrics.md).
+How the loop, the priorities, the plan and the reserved surplus work: [docs/design.md](docs/design.md). The contract with the integrations that coordinate with SolarSplit (TankWise, PoolWise): [docs/coordination-protocol.md](docs/coordination-protocol.md). What the metrics measure: [docs/metrics.md](docs/metrics.md).
 
 ## Lovelace card
 
@@ -401,7 +431,8 @@ All settings live in the UI; there is no YAML. They can be changed later from th
 | Margin after maintenance | 10 min | How long the maintenance window lasts after the entity goes off, a device comes back or restarts. |
 | Stale data timeout | 20 s | A non-zero grid reading not reported for longer, or both grid sensors quiet at once, counts as unknown. 0 disables the check. |
 | Shadow mode | on | Decide and publish decisions without switching any load. |
-| Cooperative mode with TankWise | off | Work with TankWise on the same water heater. See [Cooperative mode with TankWise](#cooperative-mode-with-tankwise). |
+| Cooperative mode | off | Coordinate with the integrations that manage one of the loads (TankWise on the water heater, PoolWise on the filtration pump). One option covers all of them, and each one has its own too. See [Cooperative mode](#cooperative-mode). |
+| Cooperative order | Switched load first | Only in cooperative mode: which load goes first when a participant's relay load (the pump) and another participant's regulable load (the heater) have the same priority. Hot water at risk always goes first. |
 | Day score: weight of the solar use | 60 | Weight of *Solar use* in the *Day score* sensor. Only the proportion between the two weights matters. See [Metrics](#metrics). |
 | Day score: weight of the objectives met | 40 | Weight of *Objectives met* in the *Day score* sensor. When one of the two percentages is unknown, the other is the whole score. |
 
@@ -442,6 +473,8 @@ The **Manual control, season and urgency** section of the form (collapsed unless
 | Seasons | all year | Options of the season entity in which the load is used. Shown only when a season entity is set; empty: all year. |
 | Urgency entity | none | Binary sensor, input boolean or switch. While on, the load uses the urgency priority (see [Urgency](#urgency)). |
 | Urgency priority | 1 | Priority while the urgency entity is on. |
+| Longest hold | 60 min | Relay loads, only in cooperative mode. The longest time the integration that looks after the load can ask SolarSplit not to switch it off; a longer hold is trimmed to it. 0 refuses every hold. |
+| Stop notice | 5 min | Relay loads, only in cooperative mode. How long before a stop it can foresee SolarSplit tells that integration. |
 
 - **On demand.** Switching the load on from anywhere but SolarSplit (a person, an automation, a remote) starts a **request**; switching it off from anywhere but SolarSplit ends it. While the request lasts, the load is managed with its priority: SolarSplit switches it off when the surplus runs out (after its delays and minimum on time) and back on when the surplus returns; that switch-off does not end the request. Without a request it is never switched on, even first in line with surplus (reason `waiting_request`), and its power is the house's. A climate gets back, when switched on again, the HVAC mode, target temperature and fan mode that were set when it was asked for, not the load's *Climate mode when on*. The request is kept across restarts; the binary sensor **Request active** shows it. In shadow mode requests are followed the same way and the decisions are only published.
 - **Manage off.** While Manage is off the load's power is not reassigned: it counts as the house's consumption.
@@ -569,7 +602,7 @@ The device applies its own minimum, maximum, smoothing and minimum charge time. 
 
 **When nothing is published:** the grid reading is unknown or frozen (the device's own watchdog must take over: SolarSplit never publishes a made-up value), in shadow mode, after the integration is unloaded or disabled, and while Home Assistant's MQTT integration is not set up. In that last case the load is `unavailable` and a repair issue says so.
 
-A regulable load ahead whose thermostat has cut is saturated, so nothing is reserved for it. How SolarSplit knows depends on whether [TankWise](#cooperative-mode-with-tankwise) is there:
+A regulable load ahead whose thermostat has cut is saturated, so nothing is reserved for it. How SolarSplit knows depends on whether [TankWise](#cooperative-mode) is there:
 
 - **With TankWise in cooperative mode** (TankWise 0.20.1 or later), TankWise says whether the tank takes heat. While it does not (thermostat open, tank at its cut-off temperature) the heater is saturated at once and the grid-feed load is offered the whole surplus. As soon as it does again, the heater claims up to its limit even while it draws 0 W: in the next cycle the virtual grid shows that reserve as import, the grid-feed load goes down and the diverter finds the surplus. TankWise does not see the thermostat itself: after a cut-off it says the tank takes heat again when the element draws power or the tank is 5 °C below its cut-off temperature. If it says so and the heater still leaves the surplus (exported for a minute), the heater counts as saturated for 10 minutes at most, and is then offered the surplus again. The learned power of the element, when it is below the heater's limit, is the most that is reserved for it.
 - **Without TankWise** (or with cooperative mode off, an older TankWise, or a session in `degraded`), the cut is seen in the surplus: more than 150 W exported for a minute while the heater draws well below its limit. While the heater draws nothing (50 W or less), what the grid-feed load behind it draws still counts as surplus it left, so it stays saturated when that load takes the surplus. **Limitation:** when the thermostat closes again the diverter finds no export to take, so the heater does not get its place back until it draws more than 50 W (the grid-feed load gives way, stops or the surplus grows beyond what it takes) or its urgency entity goes on.

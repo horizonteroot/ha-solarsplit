@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from collections import deque
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta
@@ -16,7 +17,7 @@ from typing import Any
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.const import CONF_NAME, STATE_UNAVAILABLE, STATE_UNKNOWN
-from homeassistant.core import HomeAssistant, State
+from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -38,6 +39,7 @@ from .const import (
     CONF_CONDITION_STATE,
     CONF_CONTRACTED_POWER,
     CONF_COOPERATIVE_MODE,
+    CONF_COOPERATIVE_ORDER,
     CONF_CYCLE_INTERVAL,
     CONF_DAY_START,
     CONF_DEADLINE,
@@ -78,6 +80,7 @@ from .const import (
     CONF_GRID_MARGIN,
     CONF_GRID_SENSOR,
     CONF_GRID_SIGN,
+    CONF_HOLD_MAX,
     CONF_HOURS_SENSOR,
     CONF_HVAC_MODE,
     CONF_IMPORT_SENSOR,
@@ -125,6 +128,7 @@ from .const import (
     CONF_SOLAR_ON_DELAY,
     CONF_SOLAR_THRESHOLD,
     CONF_STALE_TIMEOUT,
+    CONF_STOP_NOTICE,
     CONF_TARGET_ENTITY,
     CONF_TARGET_HOURS,
     CONF_URGENCY_ENTITY,
@@ -148,19 +152,32 @@ from .const import (
     LOAD_TYPE_REGULABLE,
     LOAD_TYPE_RELAY,
     MQTT_DOMAIN,
-    PEER_DOMAIN,
+    ORDER_REGULABLE_FIRST,
     SOLAR_HYSTERESIS,
 )
 from .coordination import (
     DATA_CAPABILITIES,
+    KIND_HOT_WATER,
     MESSAGE_CAPACITY_NOW,
+    MESSAGE_HOLD,
+    MESSAGE_LOAD_NEED,
+    MESSAGE_LOAD_PLAN,
+    MESSAGE_LOAD_STATE,
     MESSAGE_POWER_MARGIN,
+    MESSAGE_REQUEST_RESULT,
+    MESSAGE_RUN_REQUEST,
+    MESSAGE_SAFETY_STOP,
     MESSAGE_SOLAR_ALLOCATION,
     MESSAGE_SOLAR_STATE,
+    MESSAGE_STOP_NOTICE,
     MESSAGE_SURPLUS_FORECAST,
     MESSAGE_URGENCY,
+    PROFILE_REGULABLE,
+    PROFILE_SWITCHED,
+    SEED_DOMAINS,
     URGENCY_CRITICAL,
     Coordination,
+    Session,
 )
 from .engine import (
     Action,
@@ -268,10 +285,31 @@ ADOPT_WINDOW = 10  # s
 ISSUE_MQTT = "mqtt_missing"  # a grid-feed load cannot publish: the MQTT integration is not set up
 ISSUE_SWITCHED_OFF = "load_switched_off"  # a load is blocked because something else switched it off
 ISSUE_SWITCHED_OFF_KEPT = "load_switched_off_kept"  # the same, when the block does not end at the day change
+ISSUE_SAFETY_STOP = "load_safety_stop"  # a load is stopped for safety by the integration that looks after it
 ISSUE_EXPORT_ESTIMATE = "export_no_estimate"  # follow mode cannot estimate the curtailment: it only pauses
 ISSUE_EXPORT_ACTUATOR = "export_actuator_failed"  # the export actuator did not do what it was told
 EXPORT_RETRY = 300  # s without limiting after the export actuator failed
 EXPORT_VERIFY = 60  # s a switch or a number may take to show what was written to it
+
+# Requests of a cooperative participant (docs/coordination-protocol.md).
+RUN_FROST = "frost"  # an installation safety run: it does not give way to hot water
+POLICY_GRID_ALLOWED = "grid_allowed"  # an urgent minimum may use the grid now, not only its cheapest hours
+PLAN_CHANGE = 60  # s the expected stop must move for the plan to be sent again
+# Why SolarSplit does not switch a load now (`load_state`), and so rejects its requests.
+NOT_SHADOW = "shadow"
+NOT_PAUSED = "paused"
+NOT_UNMANAGED = "unmanaged"
+NOT_UNAVAILABLE = "unavailable"
+NOT_BLOCKED = "blocked"
+NOT_MANUAL = "manual"
+END_COMPLETED = "completed"
+END_CANCELLED = "cancelled"
+END_RELEASED = "released"
+END_EXPIRED = "expired"
+END_ACKNOWLEDGED = "acknowledged"
+END_GRID_LIMIT = "grid_limit"
+END_HOT_WATER = "water_heater_priority"
+END_SAFETY_STOP = "safety_stop"
 
 MODE_NORMAL = "normal"
 MODE_ZERO_INJECTION = "zero_injection"  # the inverter's export is limited (docs/export-control.md)
@@ -299,7 +337,7 @@ LOAD_STATES = [
 _BLOCKING = (
     Reason.NOT_ELIGIBLE, Reason.GLOBAL_CONDITION, Reason.GLOBAL_UNKNOWN, Reason.CONDITION_UNKNOWN,
     Reason.SWITCHED_OFF, Reason.TARGET_REACHED, Reason.WAITING_REQUEST, Reason.OUT_OF_SEASON,
-    Reason.SEASON_UNKNOWN,
+    Reason.SEASON_UNKNOWN, Reason.SAFETY_STOP,
 )
 _STATE_FOR = {
     Reason.MANUAL: LOAD_MANUAL,
@@ -367,6 +405,67 @@ def _price_at(state: State | None, hour: datetime, today: date) -> tuple[float |
         return float(state.attributes[key]), estimated
     except (KeyError, TypeError, ValueError):
         return None, False
+
+
+def _timestamp(value: Any) -> float | None:
+    """A time of a message (ISO 8601) as a timestamp; None if it is not one."""
+    if not isinstance(value, str) or (moment := dt_util.parse_datetime(value)) is None:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=dt_util.get_default_time_zone())
+    return moment.timestamp()
+
+
+def _iso(timestamp: float | None) -> str | None:
+    """A timestamp as a local ISO 8601 time for a message."""
+    if timestamp is None:
+        return None
+    return dt_util.as_local(dt_util.utc_from_timestamp(timestamp)).replace(microsecond=0).isoformat()
+
+
+def _number_of(value: Any) -> float | None:
+    """A number of a message; None if it is not one."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return float(value)
+
+
+@dataclass
+class RunRequest:
+    """A participant asked for the load to run now."""
+
+    id: str
+    reason: str
+    until: float
+    session: str  # the participant's entry ID
+    ends: str = END_COMPLETED  # what is said when `until` comes: completed, or expired
+
+
+@dataclass
+class Hold:
+    """A participant asked for the load not to be switched off."""
+
+    id: str
+    until: float
+    session: str
+    reason: str | None = None
+
+
+@dataclass
+class LoadRequests:
+    """The requests in force for one load. Not saved: the participant sends them again."""
+
+    runs: dict[str, RunRequest] = field(default_factory=dict)
+    holds: dict[str, Hold] = field(default_factory=dict)
+    noticed: float | None = None  # the stop the last notice was about
+
+    def running(self, now: float) -> bool:
+        """Whether a run request is active."""
+        return any(run.until > now for run in self.runs.values())
+
+    def holding(self, now: float) -> float | None:
+        """Until when the load is held; None without a hold."""
+        return max((hold.until for hold in self.holds.values() if hold.until > now), default=None)
 
 
 def _deadline_from(state: State | None, day_start: datetime) -> float | None:
@@ -444,6 +543,8 @@ class LoadConfig:
     available_entity: str | None = None  # it can take surplus while this entity has the state below
     available_state: str = ""
     clear_block: bool = True  # the external-off block ends when the objective's day changes
+    hold_max: float = 3600  # s, the longest hold a cooperative participant gets
+    stop_notice: float = 300  # s before a foreseen stop a cooperative participant is told
 
     @classmethod
     def from_subentry(cls, subentry: ConfigSubentry) -> LoadConfig:
@@ -514,6 +615,8 @@ class LoadConfig:
             available_entity=s[CONF_FEED_AVAILABLE_ENTITY],
             available_state=s[CONF_FEED_AVAILABLE_STATE],
             clear_block=bool(s[CONF_CLEAR_BLOCK]),
+            hold_max=float(s[CONF_HOLD_MAX]) * 60,
+            stop_notice=float(s[CONF_STOP_NOTICE]) * 60,
         )
 
     @property
@@ -569,6 +672,12 @@ class LoadMemory:
     blocked_since: float | None = None  # time of the switch-off that set `switched_off`
     managed_since: float | None = None  # time Manage was last switched back on
     adopting: bool = False  # just included again: the next state seen is adopted, never a switch-off
+    # A safety stop asked by the integration that looks after the load: its reason, the
+    # domain that asked and when. Kept until that integration releases it or the user
+    # acknowledges it, across restarts and outside a cooperative session.
+    stopped: str | None = None
+    stopped_by: str | None = None
+    stopped_at: float | None = None
 
     def new_day(self, today: str, day_start: float | None = None, midnight: float | None = None) -> None:
         """Reset the day's counters when the local date, or the objective's day, changes.
@@ -659,6 +768,8 @@ class Objective:
     done: float | None  # h; None: the hours sensor is not usable
     minimum: float | None  # h; None: no minimum, or its entity is not usable
     maximum: float | None  # h; None: no maximum, or its entity is not usable
+    external: bool = False  # it comes from a cooperative participant, not from the load's entities
+    has_maximum: bool = False  # with `external`: the participant gave a maximum
 
     @property
     def key(self) -> str:
@@ -707,6 +818,9 @@ class LoadView:
     feed: FeedView | None = None  # grid feed: the grid it is told
     blocked_since: float | None = None  # blocked by an external switch-off since then
     blocked_until: float | None = None  # that block ends then; None: not blocked, or kept across days
+    stopped: str | None = None  # the reason of the safety stop in force
+    run_until: float | None = None  # a participant's run request keeps it on until then
+    hold_until: float | None = None  # a participant's hold keeps it from being switched off until then
 
 
 class ExportActuatorError(HomeAssistantError):
@@ -818,17 +932,27 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         # The same as if it were not urgent: what TankWise counts on while it
         # does not ask for priority, so its request does not undo itself.
         self.reserve_if_not_urgent: dict[float, Reserve] = {}
-        # Coordination with TankWise: the session, and the data messages. In a cooperative
-        # session TankWise's urgency replaces the heater's urgency entity, and a full tank
-        # lets the loads behind the heater have the sun at once.
+        # Coordination with the participants (docs/coordination-protocol.md): one session
+        # with each. In a cooperative session TankWise's urgency replaces the heater's
+        # urgency entity, and a full tank lets the loads behind the heater have the sun at
+        # once; a switched participant's need replaces its load's objective entities, and
+        # its requests switch the load.
         self.coordination = Coordination(
-            hass, domain=DOMAIN, peer_domain=PEER_DOMAIN, entry_id=entry.entry_id,
+            hass, domain=DOMAIN, entry_id=entry.entry_id,
             cooperative=bool(self.settings[CONF_COOPERATIVE_MODE]),
-            regulator_entities=self._regulator_entities,
+            regulator_entities=self._device_entities,
             maintenance=lambda: self.window is not None,
             capabilities=DATA_CAPABILITIES,
+            on_request=self._on_request, on_reset=self._on_session_reset,
+            on_domain=lambda _: self.save_memory(),
         )
         self.heater_ids: set[str] = set()  # regulable loads on TankWise's heater, in this cycle
+        self.switched: dict[str, Session] = {}  # relay loads a cooperative participant looks after
+        self.requests: dict[str, LoadRequests] = {load.id: LoadRequests() for load in self.loads}
+        self.unmanaged: dict[str, str | None] = {}  # why each load is not switched by SolarSplit now
+        self._hot_water = False  # hot water is at risk in this cycle: it goes first
+        self._policies: dict[str, str] = {}  # energy policy of each switched participant's load
+        self._last_meas: Measurements | None = None  # the readings of the last cycle
         self._last_cycle: float | None = None  # time of the previous cycle
         self._feed_sent: dict[str, float] = {}  # time each grid-feed load's grid was last published
         self._feed_failed: set[str] = set()  # grid-feed loads whose last publication failed (logged once)
@@ -874,51 +998,120 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         self._export_fault_until = 0.0  # the actuator failed: nothing is limited before this time
         self._export_issue_checked = False
 
-    def _regulator_entities(self) -> list[str]:
-        """Entities of the regulable loads' regulators, announced to TankWise to tell the same heater."""
+    @staticmethod
+    def _load_entities(load: LoadConfig) -> list[str]:
+        """Entities of a load's device, as announced to the participants."""
+        if load.regulable:
+            return [entity for entity in (load.limit_entity, load.mode_entity, load.output_entity) if entity]
+        return [load.entity_id] if load.switched and load.entity_id else []
+
+    def _device_entities(self, profile: str | None = None) -> list[str]:
+        """Entities of the loads' devices, to tell which load a participant manages.
+
+        Of the regulable loads for the regulable profile (the regulator's limit, mode and
+        output), of the relay loads for the switched one (the entity SolarSplit switches),
+        of both without a profile (what the hello announces).
+        """
         return [
-            entity
-            for load in self.loads if load.regulable
-            for entity in (load.limit_entity, load.mode_entity, load.output_entity) if entity
+            entity for load in self.loads
+            if profile is None or (load.regulable if profile == PROFILE_REGULABLE else load.switched)
+            for entity in self._load_entities(load)
         ]
 
-    def _peer_heater_ids(self) -> set[str]:
-        """Regulable loads on the water heater TankWise manages; empty outside a cooperative session.
-
-        A load is on it when one of its regulator entities is one TankWise announced, or
-        belongs to the same device. If TankWise names the same heater but no load matches
-        that way (it announced other entities of it), the first regulable load is taken.
-        """
-        peer = self.coordination.peer
-        if self.coordination.state != "cooperative" or peer is None:
-            return set()
-        theirs = set(peer.regulator_entities)
+    def _matching(self, session: Session, loads: list[LoadConfig]) -> list[LoadConfig]:
+        """The loads among `loads` on the device a participant announced: the same entity, or the same device."""
+        theirs = set(session.peer.regulator_entities)
         registry = er.async_get(self.hass)
 
         def device(entity_id: str) -> str | None:
             entry = registry.async_get(entity_id)
             return None if entry is None else entry.device_id
 
+        same = [load for load in loads if set(self._load_entities(load)) & theirs]
+        if same:
+            return same
         their_devices = {d for d in map(device, theirs) if d}
+        return [
+            load for load in loads
+            if {d for d in map(device, self._load_entities(load)) if d} & their_devices
+        ]
+
+    def _session_profile(self, session: Session) -> str | None:
+        """A participant's profile: as it says, regulable for TankWise, else the kind of the load it matches."""
+        if (profile := session.peer.profile) in (PROFILE_REGULABLE, PROFILE_SWITCHED):
+            return profile
+        if session.domain in SEED_DOMAINS:
+            return PROFILE_REGULABLE
+        if self._matching(session, [load for load in self.loads if load.switched]):
+            return PROFILE_SWITCHED
+        if self._matching(session, [load for load in self.loads if load.regulable]):
+            return PROFILE_REGULABLE
+        return None
+
+    def _switched_load(self, session: Session) -> LoadConfig | None:
+        """The relay load a switched participant looks after; None when it is not one."""
+        if self._session_profile(session) != PROFILE_SWITCHED:
+            return None
+        found = self._matching(session, [load for load in self.loads if load.switched])
+        return found[0] if found else None
+
+    def _update_sessions(self) -> None:
+        """Which loads the cooperative participants look after, in this cycle."""
+        self.heater_ids, self.switched = set(), {}
+        if (heater := self._heater_session) is not None:
+            self.heater_ids = self._peer_heater_ids(heater)
+        for session in self.coordination.cooperative_sessions():
+            if (load := self._switched_load(session)) is not None:
+                self.switched.setdefault(load.id, session)
+        self._hot_water = self._hot_water_critical()
+
+    @property
+    def _heater_session(self) -> Session | None:
+        """The cooperative session with the participant that manages the water heater (a regulable load)."""
+        return next((
+            session for session in self.coordination.cooperative_sessions()
+            if self._session_profile(session) == PROFILE_REGULABLE
+        ), None)
+
+    def _peer_heater_ids(self, session: Session) -> set[str]:
+        """Regulable loads on the water heater a cooperative participant manages.
+
+        A load is on it when one of its regulator entities is one the participant
+        announced, or belongs to the same device. If it names the same heater but no load
+        matches that way (it announced other entities of it), the first regulable load is taken.
+        """
         regulable = [load for load in self.loads if load.regulable]
-        found = set()
-        for load in regulable:
-            ours = {e for e in (load.limit_entity, load.mode_entity, load.output_entity) if e}
-            if ours & theirs or {d for d in map(device, ours) if d} & their_devices:
-                found.add(load.id)
+        found = {load.id for load in self._matching(session, regulable)}
         if not found and regulable:
             found.add(min(regulable, key=lambda load: (load.priority, load.id)).id)
         return found
 
+    @staticmethod
+    def _urgency_of(session: Session | None) -> tuple[str | None, bool]:
+        """A participant's urgency level, and whether it is hot water at risk; (None, False): not said."""
+        message = None if session is None else session.received(MESSAGE_URGENCY)
+        level = None if message is None else message.get("level")
+        if not isinstance(level, str):
+            return None, False
+        kind = message.get("kind")
+        hot = kind == KIND_HOT_WATER if isinstance(kind, str) else session.domain in SEED_DOMAINS
+        return level, hot and level == URGENCY_CRITICAL
+
+    def _hot_water_critical(self) -> bool:
+        """Whether a cooperative participant says hot water is at risk now."""
+        return any(self._urgency_of(session)[1] for session in self.coordination.cooperative_sessions())
+
     def _peer_urgency(self) -> str | None:
         """TankWise's urgency level in a cooperative session; None: not known (the entity rules)."""
-        message = self.coordination.received(MESSAGE_URGENCY)
-        level = None if message is None else message.get("level")
-        return level if isinstance(level, str) else None
+        return self._urgency_of(self._heater_session)[0]
+
+    def _heater_data(self, kind: str) -> dict[str, Any] | None:
+        """The last message of a type from the heater's participant; None outside a cooperative session."""
+        return None if (session := self._heater_session) is None else session.received(kind)
 
     def _peer_full(self) -> bool:
         """TankWise says the heater can take nothing now (thermostat cut, tank full)."""
-        message = self.coordination.received(MESSAGE_CAPACITY_NOW)
+        message = self._heater_data(MESSAGE_CAPACITY_NOW)
         if message is None:
             return False
         try:
@@ -928,13 +1121,13 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
 
     def _peer_accepts(self) -> bool | None:
         """Whether TankWise says the tank takes heat now; None: not said (older, no data)."""
-        message = self.coordination.received(MESSAGE_CAPACITY_NOW)
+        message = self._heater_data(MESSAGE_CAPACITY_NOW)
         accepts = None if message is None else message.get("accepts_heat")
         return accepts if isinstance(accepts, bool) else None
 
     def _peer_rated(self) -> float | None:
         """The learned power of the heater's element, from TankWise; None: not said."""
-        message = self.coordination.received(MESSAGE_CAPACITY_NOW)
+        message = self._heater_data(MESSAGE_CAPACITY_NOW)
         try:
             rated = float(message.get("heater_w")) if message is not None else None
         except (TypeError, ValueError):
@@ -965,6 +1158,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         self.last_action = data.get("last_action")
         self.last_switch = data.get("last_switch")
         self.label_id = data.get("label_id")
+        self.coordination.known_domains |= {str(domain) for domain in data.get("participants", ())}
         export = data.get("export", {})
         if export.get("select") in SELECTS:
             self.export_select = export["select"]
@@ -992,6 +1186,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             "last_action": self.last_action,
             "last_switch": self.last_switch,
             "label_id": self.label_id,
+            "participants": sorted(self.coordination.known_domains - SEED_DOMAINS),
             "export": {
                 "select": self.export_select, "commanded": self.export_commanded,
                 "factor": {day: [round(v, 1) for v in sums] for day, sums in self.forecast_factor.days.items()},
@@ -1020,7 +1215,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             objective = self.objectives.get(load_id)
             loads.append((
                 load_id, memory.managed, memory.last_seen, memory.switched_off, memory.commanded, memory.request,
-                memory.target_done, memory.day_start, memory.rearm_at,
+                memory.target_done, memory.day_start, memory.rearm_at, memory.stopped,
                 None if objective is None else (objective.minimum, objective.maximum, objective.deadline),
             ))
         return (self.active, self._today, tuple(loads), self.export_select, self.export_commanded)
@@ -1219,6 +1414,16 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
     def _objective(self, load: LoadConfig, memory: LoadMemory, now: float) -> Objective:
         """Hours done since the objective's day started, minimum, maximum and deadline."""
         start = _occurrence(load.day_start, dt_util.utc_from_timestamp(now), after=False)
+        if (need := self._load_need(load)) is not None:
+            # A cooperative participant's need replaces the entities of the objective.
+            deadline = _timestamp(need.get("deadline"))
+            if deadline is None:
+                deadline = _occurrence(load.deadline or load.day_start, start, after=True).timestamp()
+            maximum = _number_of(need.get("maximum_h"))
+            return Objective(
+                start.timestamp(), deadline, _number_of(need.get("done_h")), _number_of(need.get("guaranteed_h")),
+                maximum, external=True, has_maximum=maximum is not None,
+            )
         if load.deadline_entity is not None:
             deadline = _deadline_from(self._state(load.deadline_entity), start)
         else:
@@ -1233,6 +1438,14 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         if load.has_target:
             maximum = load.target_hours if load.target_entity is None else read_number(self._state(load.target_entity))
         return Objective(start.timestamp(), deadline, done, minimum, maximum)
+
+    def _load_need(self, load: LoadConfig) -> dict[str, Any] | None:
+        """The need a cooperative participant sent for a relay load; None: the load's entities rule."""
+        session = self.switched.get(load.id)
+        need = None if session is None else session.received(MESSAGE_LOAD_NEED)
+        if need is None or _number_of(need.get("guaranteed_h")) is None or _number_of(need.get("done_h")) is None:
+            return None
+        return need
 
     def _read_circuits(self, now: float) -> None:
         """Read every circuit sensor, feed the learner and store the measurements that are due."""
@@ -1400,9 +1613,10 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             self._state(load.condition_entity), load.condition_state
         )
         objective = self.objectives[load.id] = self._objective(load, memory, now)
-        hours, target = (objective.done, objective.maximum) if load.has_target else (None, None)
+        has_target = objective.has_maximum if objective.external else load.has_target
+        hours, target = (objective.done, objective.maximum) if has_target else (None, None)
         target_done = memory.target_done == objective.key
-        if load.has_target and None in (hours, target) and not target_done and eligible:
+        if has_target and None in (hours, target) and not target_done and eligible:
             eligible = None  # unknown progress: left as it is
         actual_w = read_watts(self._state(load.power_sensor))
         nominal = load.nominal_w
@@ -1456,6 +1670,30 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             accepts, rated_w = self._peer_accepts(), self._peer_rated()
             if accepts is None and self._peer_full():
                 saturated_since = min(saturated_since or now, now - self.engine_config.saturation_time)
+        hot_water = load.id in self.heater_ids and self._urgency_of(self._heater_session)[1]
+        rank = 0
+        stop = run = hold = False
+        if load.switched:
+            requests = self.requests[load.id]
+            stop = memory.stopped is not None
+            if (session := self.switched.get(load.id)) is not None:
+                # Cooperative: the participant's urgency replaces the urgency entity, and
+                # its requests switch the load whatever the surplus.
+                level, hot = self._urgency_of(session)
+                if level is not None:
+                    urgent, urgency_priority, hot_water = level == URGENCY_CRITICAL, load.urgency_priority, hot
+                need = self._load_need(load)
+                self._policies[load.id] = str((need or {}).get("policy") or "")
+                run, hold = requests.running(now), requests.holding(now) is not None
+        order = self.settings[CONF_COOPERATIVE_ORDER]
+        if load.id in self.switched:
+            rank = 2 if order == ORDER_REGULABLE_FIRST else 0
+        elif load.id in self.heater_ids:
+            rank = 0 if order == ORDER_REGULABLE_FIRST else 2
+        else:
+            rank = 1
+        if not self.switched or not self.heater_ids:
+            rank = 0  # the order only tells a switched participant's load from a regulable one's
         return LoadState(
             id=load.id,
             priority=load.priority,
@@ -1494,6 +1732,11 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             saturated_since=saturated_since,
             accepts=accepts,
             rated_w=rated_w,
+            stop=stop,
+            run=run,
+            hold=hold,
+            hot_water=hot_water,
+            rank=rank,
         )
 
     def _feed_state(self, load: LoadConfig, global_on: bool | None, now: float, season: str | None) -> LoadState:
@@ -1663,6 +1906,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         """Remove the repair issues of the loads (on unload)."""
         for load in self.loads:
             ir.async_delete_issue(self.hass, DOMAIN, f"{ISSUE_SWITCHED_OFF}_{load.id}")
+            ir.async_delete_issue(self.hass, DOMAIN, f"{ISSUE_SAFETY_STOP}_{load.id}")
             if load.grid_feed:
                 ir.async_delete_issue(self.hass, DOMAIN, f"{ISSUE_MQTT}_{load.id}")
         for issue_id in (ISSUE_EXPORT_ESTIMATE, ISSUE_EXPORT_ACTUATOR):
@@ -1772,6 +2016,14 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
     def _fill(self, state: LoadState, now: float) -> LoadState:
         """Mark a load whose plan counts on this hour, and a relay load it fills from the grid."""
         current = self.plans.get(state.id)
+        if (
+            state.min_pending and state.urgent and state.kind is LoadKind.RELAY and state.eligible is True
+            and self._policies.get(state.id) == POLICY_GRID_ALLOWED and state.id in self.switched
+            and not self.provisional
+        ):
+            # Its participant says the urgent hours may come from the grid now.
+            planned = current is not None and current.planned_at(now)
+            return replace(state, planned=planned, grid_fill=Reason.GRID_FILL_URGENT)
         if current is None or not current.planned_at(now) or not state.min_pending:
             return state
         state = replace(state, planned=True)
@@ -1833,6 +2085,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
     def _starting_result(self, now: float) -> CycleResult:
         """A cycle of the start-up window: nothing is read into the memory, decided, switched or measured."""
         loads = {}
+        self.unmanaged = {load.id: NOT_UNAVAILABLE for load in self.loads}
         for load in self.loads:
             memory = self.memory[load.id]
             state = None if load.grid_feed else self._state(load.entity_id)
@@ -1883,7 +2136,8 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             mode = MODE_NO_SOLAR
 
         self.window = self._update_maintenance(now)
-        self.heater_ids = self._peer_heater_ids()
+        self._update_sessions()
+        self._update_requests(now)
         self._read_circuits(now)
         season = self._season()
         states = [self._load_state(load, global_on, now, season) for load in self.loads]
@@ -1929,8 +2183,9 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         decision = decide(
             now, engine_meas, states, self.engine_config,
             self.last_action, active=active, pause_reason=pause_reason,
-            hold=hold,
+            hold=hold, direct=self.active,
         )
+        self._last_meas = meas
         self._export_observe(meas, states, decision)
         for load in self.loads:
             memory = self.memory[load.id]
@@ -1967,7 +2222,9 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         feeds = await self._async_publish_feeds(now, active and mode != MODE_NO_SOLAR, meas, decision, states)
         self._save_memory_if_due(now)
         try:
+            self._after_requests(now, states, decision)
             self._publish_coordination(now, mode, meas, states)
+            self._publish_switched(now, states, decision)
         except Exception:  # never let the messages stop the control loop
             _LOGGER.exception("Could not publish the coordination data")
         try:
@@ -1991,7 +2248,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
                 s.id: self._view(
                     s, decision, self.memory[s.id].on_time(now, self._midnight) / 3600,
                     self.objectives.get(s.id), self.plans.get(s.id), feeds.get(s.id),
-                    *self._block_view(self.load(s.id)),
+                    *self._block_view(self.load(s.id)), *self._request_view(s.id, now),
                 )
                 for s in states
             },
@@ -2245,30 +2502,343 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         _LOGGER.warning("The export limit is released: %s", cause)
 
     # ------------------------------------------------------------------
-    # Coordination data messages (docs/coordination-protocol.md, phase 3)
+    # Requests of the switched participants (docs/coordination-protocol.md)
+    # ------------------------------------------------------------------
+
+    def _not_managed(self, load: LoadConfig) -> str | None:
+        """Why SolarSplit does not switch a load now; None: it does."""
+        memory = self.memory[load.id]
+        if self.shadow:
+            return NOT_SHADOW
+        if not self.active:
+            return NOT_PAUSED
+        if not memory.managed:
+            return NOT_UNMANAGED
+        return self.unmanaged.get(load.id)
+
+    def _result(
+        self, session_id: str, request: str, request_id: str | None, status: str, reason: str | None = None,
+        until: float | None = None, trimmed: bool | None = None,
+    ) -> None:
+        """Answer a request (`request_result`)."""
+        if (session := self.coordination.sessions.get(session_id)) is None:
+            return
+        payload: dict[str, Any] = {
+            "request": request, "id": request_id, "status": status, "reason": reason, "until": _iso(until),
+        }
+        if trimmed is not None:
+            payload["trimmed"] = trimmed
+        session.send(MESSAGE_REQUEST_RESULT, payload)
+
+    def _end_requests(self, load_id: str, reason: str, *, runs: bool = True, holds: bool = True,
+                      keep_frost: bool = False) -> None:
+        """End the run requests and the holds of a load, and tell who asked."""
+        requests = self.requests[load_id]
+        if runs:
+            for run in list(requests.runs.values()):
+                if keep_frost and run.reason == RUN_FROST:
+                    continue
+                del requests.runs[run.id]
+                self._result(run.session, MESSAGE_RUN_REQUEST, run.id, "ended", reason)
+        if holds:
+            for hold in list(requests.holds.values()):
+                del requests.holds[hold.id]
+                self._result(hold.session, MESSAGE_HOLD, hold.id, "ended", reason)
+
+    @callback
+    def _on_session_reset(self, session: Session) -> None:
+        """A hello renewed a session: its requests are dropped, the participant sends them again."""
+        for requests in self.requests.values():
+            requests.runs = {k: run for k, run in requests.runs.items() if run.session != session.entry_id}
+            requests.holds = {k: hold for k, hold in requests.holds.items() if hold.session != session.entry_id}
+
+    def _update_requests(self, now: float) -> None:
+        """At the start of a cycle: end the requests that are over, lost their session or lose the arbitration."""
+        for load in self.loads:
+            requests = self.requests[load.id]
+            if not requests.runs and not requests.holds:
+                continue
+            session = self.switched.get(load.id)
+            for run in list(requests.runs.values()):
+                if session is None or run.session != session.entry_id:
+                    del requests.runs[run.id]  # the session is gone: nobody to tell
+                elif run.until <= now:
+                    del requests.runs[run.id]
+                    self._result(run.session, MESSAGE_RUN_REQUEST, run.id, "ended", run.ends)
+            for hold in list(requests.holds.values()):
+                if session is None or hold.session != session.entry_id:
+                    del requests.holds[hold.id]
+                elif hold.until <= now:
+                    del requests.holds[hold.id]
+                    self._result(hold.session, MESSAGE_HOLD, hold.id, "ended", END_EXPIRED)
+            if self.memory[load.id].stopped is not None:
+                self._end_requests(load.id, END_SAFETY_STOP)
+            elif (reason := self._not_managed(load)) is not None:
+                self._end_requests(load.id, reason)
+            elif self._hot_water and load.id not in self.heater_ids:
+                # Hot water at risk goes first: holds are broken, and only a frost run stays.
+                self._end_requests(load.id, END_HOT_WATER, keep_frost=True)
+
+    def _over_limit(self, load: LoadConfig) -> bool:
+        """Whether switching the load on now would take the import over the house's power limit."""
+        cap, meas = self.grid_cap, self._last_meas
+        if cap is None or meas is None:
+            return False
+        extra = 0.0 if load_is_on(self._state(load.entity_id)) else load.nominal_w
+        return meas.import_w + extra > cap
+
+    @callback
+    def _on_request(self, session: Session, kind: str, payload: dict[str, Any]) -> None:
+        """A participant's request arrived: accept it or say why not, and run a cycle."""
+        if not session.cooperative:
+            return
+        request_id = payload.get("id") if isinstance(payload.get("id"), str) else None
+        action = payload.get("action")
+        if (load := self._switched_load(session)) is None:
+            self._result(session.entry_id, kind, request_id, "rejected", "not_supported")
+            return
+        self.switched.setdefault(load.id, session)
+        now = dt_util.utcnow().timestamp()
+        memory, requests = self.memory[load.id], self.requests[load.id]
+        reject = self._not_managed(load)
+        hot_water = self._hot_water_critical() and load.id not in self.heater_ids
+
+        def answer(status: str, reason: str | None = None, until: float | None = None,
+                   trimmed: bool | None = None) -> None:
+            self._result(session.entry_id, kind, request_id, status, reason, until, trimmed)
+
+        if kind == MESSAGE_SAFETY_STOP:
+            request_id = None
+            if action == "release":
+                if memory.stopped is not None:
+                    self._clear_stop(load, END_RELEASED)
+            elif action != "stop":
+                answer("rejected", "invalid")
+            elif reject in (NOT_SHADOW, NOT_PAUSED, NOT_UNMANAGED, NOT_UNAVAILABLE):
+                answer("rejected", reject)  # SolarSplit does not switch it: the participant stops it itself
+            else:
+                reason = payload.get("reason")
+                memory.stopped = reason if isinstance(reason, str) and reason else "safety"
+                memory.stopped_by, memory.stopped_at = session.domain, now
+                _LOGGER.warning("Safety stop of %s asked by %s: %s", load.name, session.domain, memory.stopped)
+                self._end_requests(load.id, END_SAFETY_STOP)
+                self._stop_issue(load)
+                self.save_memory()
+                answer("accepted")
+        elif request_id is None:
+            answer("rejected", "invalid")
+        elif kind == MESSAGE_RUN_REQUEST:
+            duration, reason = _number_of(payload.get("duration_s")), payload.get("reason")
+            if action == "cancel":
+                if requests.runs.pop(request_id, None) is not None:
+                    answer("ended", END_CANCELLED)
+            elif action != "start" or duration is None or duration <= 0 or not isinstance(reason, str):
+                answer("rejected", "invalid")
+            elif memory.stopped is not None:
+                answer("rejected", END_SAFETY_STOP)
+            elif reject is not None:
+                answer("rejected", reject)
+            elif hot_water and reason != RUN_FROST:
+                answer("rejected", END_HOT_WATER)
+            elif self._over_limit(load):
+                answer("rejected", END_GRID_LIMIT)
+            else:
+                until, ends = now + duration, END_COMPLETED
+                expires = _timestamp(payload.get("expires"))
+                if expires is not None and expires < until:
+                    until, ends = expires, END_EXPIRED
+                if until <= now:
+                    answer("rejected", END_EXPIRED)
+                else:
+                    requests.runs[request_id] = RunRequest(request_id, reason, until, session.entry_id, ends)
+                    answer("accepted", until=until)
+        elif kind == MESSAGE_HOLD:
+            until = _timestamp(payload.get("until"))
+            if action == "release":
+                if requests.holds.pop(request_id, None) is not None:
+                    answer("ended", END_RELEASED)
+            elif action != "start" or until is None or until <= now:
+                answer("rejected", "invalid")
+            elif memory.stopped is not None:
+                answer("rejected", END_SAFETY_STOP)
+            elif reject is not None:
+                answer("rejected", reject)
+            elif hot_water:
+                answer("rejected", END_HOT_WATER)
+            else:
+                trimmed = until > now + load.hold_max
+                until = min(until, now + load.hold_max)
+                reason = payload.get("reason")
+                requests.holds[request_id] = Hold(
+                    request_id, until, session.entry_id, reason if isinstance(reason, str) else None
+                )
+                answer("accepted", until=until, trimmed=trimmed)
+        self.hass.async_create_task(self.async_refresh(), eager_start=False)
+
+    def _clear_stop(self, load: LoadConfig, reason: str) -> None:
+        """End a load's safety stop and tell the participant that asked for it."""
+        memory = self.memory[load.id]
+        memory.stopped = memory.stopped_by = memory.stopped_at = None
+        self._stop_issue(load)
+        self.save_memory()
+        if (session := self.switched.get(load.id)) is None:
+            session = next(
+                (s for s in self.coordination.cooperative_sessions() if self._switched_load(s) is load), None
+            )
+        if session is not None:
+            self._result(session.entry_id, MESSAGE_SAFETY_STOP, None, "ended", reason)
+
+    async def async_acknowledge_stop(self, load_id: str) -> None:
+        """The user acknowledges a load's safety stop: it is managed again."""
+        load = self.load(load_id)
+        if self.memory[load_id].stopped is not None:
+            _LOGGER.info("Safety stop of %s acknowledged by the user", load.name)
+            self._clear_stop(load, END_ACKNOWLEDGED)
+        await self.async_refresh()
+
+    def _stop_issue(self, load: LoadConfig) -> None:
+        """A repair issue while a load is stopped for safety."""
+        memory = self.memory[load.id]
+        issue_id = f"{ISSUE_SAFETY_STOP}_{load.id}"
+        if memory.stopped is None:
+            ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+            return
+        ir.async_create_issue(
+            self.hass, DOMAIN, issue_id, is_fixable=False, severity=ir.IssueSeverity.ERROR,
+            translation_key=ISSUE_SAFETY_STOP,
+            translation_placeholders={
+                "load": load.name, "reason": memory.stopped, "by": memory.stopped_by or "?",
+                "since": _clock(memory.stopped_at or dt_util.utcnow().timestamp()),
+            },
+        )
+
+    def _request_view(self, load_id: str, now: float) -> tuple[str | None, float | None, float | None]:
+        """The safety stop, the run and the hold in force for a load, as the entities show them."""
+        requests = self.requests.get(load_id)
+        if requests is None:
+            return None, None, None
+        run = max((r.until for r in requests.runs.values() if r.until > now), default=None)
+        return self.memory[load_id].stopped, run, requests.holding(now)
+
+    def _after_requests(self, now: float, states: list[LoadState], decision: Decision) -> None:
+        """After the decision: why each load is not managed, and the requests the power limit ended."""
+        for load, state in zip(self.loads, states, strict=True):
+            reason = decision.reasons.get(state.id)
+            if not state.available:
+                self.unmanaged[load.id] = NOT_UNAVAILABLE
+            elif state.switched_off and not state.stop:
+                self.unmanaged[load.id] = NOT_BLOCKED
+            elif state.manual and not state.stop:
+                self.unmanaged[load.id] = NOT_MANUAL
+            else:
+                self.unmanaged[load.id] = None
+            if state.directed and reason is Reason.GRID_LIMIT:
+                self._end_requests(load.id, END_GRID_LIMIT)
+            if self.memory[load.id].stopped is not None:
+                self._stop_issue(load)
+
+    def _expected_stop(
+        self, load: LoadConfig, state: LoadState, decision: Decision, now: float
+    ) -> tuple[float, str] | None:
+        """When a load that is on is expected to be switched off, and why; None: off, or not known."""
+        if not state.is_on:
+            return None
+        requests = self.requests[load.id]
+        reason = decision.reasons.get(load.id)
+        objective = self.objectives.get(load.id)
+        found: tuple[float, str] | None = None
+        if reason is Reason.RUN_REQUEST:
+            found = (max(run.until for run in requests.runs.values()), "request_end")
+        elif state.filling:
+            end = now + (objective.pending or 0.0) * 3600 if objective is not None else now
+            current = self.plans.get(load.id)
+            if current is not None and reason is not Reason.GRID_FILL_URGENT:
+                edge = now
+                for slot in current.slots:  # sorted by start
+                    if slot.start <= edge < slot.end or slot.start == edge:
+                        edge = slot.end
+                end = min(end, edge) if edge > now else end
+            found = (end, "plan_end")
+        elif load.id in decision.off_since and decision.desired.get(load.id) is False:
+            found = (decision.off_since[load.id] + load.off_delay, "no_surplus")
+        if (
+            reason is not Reason.RUN_REQUEST and objective is not None and objective.maximum is not None
+            and objective.done is not None and (not objective.external or objective.has_maximum)
+            and (load.has_target or objective.external)
+        ):
+            target = now + max(objective.maximum - objective.done, 0.0) * 3600
+            if found is None or target < found[0]:
+                found = (target, "target_reached")
+        return found
+
+    def _publish_switched(self, now: float, states: list[LoadState], decision: Decision) -> None:
+        """Tell every switched participant who has its load, its plan and a stop that is coming."""
+        by_id = {state.id: state for state in states}
+        for load_id, session in self.switched.items():
+            load, state, requests = self.load(load_id), by_id[load_id], self.requests[load_id]
+            reason = decision.reasons.get(load_id, decision.reason)
+            session.publish(
+                MESSAGE_LOAD_STATE,
+                {
+                    "managed": self._not_managed(load) is None, "reason": self._not_managed(load),
+                    "on": state.is_on if state.available else None, "cause": reason.value,
+                },
+                every=SEND_EVERY_QUARTER,
+            )
+            stop = self._expected_stop(load, state, decision, now)
+            current = self.plans.get(load_id)
+            session.publish(
+                MESSAGE_LOAD_PLAN,
+                {
+                    "slots": [] if current is None else [
+                        {"start": _iso(slot.start), "end": _iso(slot.end), "source": "grid" if slot.grid else "solar"}
+                        for slot in current.slots if slot.end > now
+                    ],
+                    "running_until": None if stop is None or stop[1] == "no_surplus" else _iso(stop[0]),
+                },
+                every=SEND_EVERY_QUARTER, changed=_plan_changed,
+            )
+            if stop is None:
+                requests.noticed = None
+                continue
+            at, why = stop
+            held = requests.holding(now)
+            if at - now > load.stop_notice or (held is not None and held >= at):
+                continue
+            if requests.noticed is not None and abs(requests.noticed - at) < PLAN_CHANGE:
+                continue  # this stop was already announced
+            if session.send(MESSAGE_STOP_NOTICE, {"at": _iso(max(at, now)), "reason": why}):
+                requests.noticed = at
+
+    # ------------------------------------------------------------------
+    # Coordination data messages (docs/coordination-protocol.md)
     # ------------------------------------------------------------------
 
     def _publish_coordination(
         self, now: float, mode: str, meas: Measurements | None, states: list[LoadState]
     ) -> None:
-        """Send TankWise SolarSplit's data messages (only in a cooperative session)."""
-        coordination = self.coordination
-        if coordination.peer is None:
-            return
-        coordination.publish(
-            MESSAGE_SOLAR_STATE, {"production": self.solar, "mode": mode, "shadow": self.shadow},
-            every=SEND_EVERY_QUARTER,
-        )
+        """Send the participants SolarSplit's data messages (only in a cooperative session).
+
+        The solar state and the power margin go to every participant that announced them;
+        the allocation and the forecast, to the one that manages the water heater.
+        """
         cap = self.grid_cap
         fill = sum(state.consumption for state in states if state.filling)
-        coordination.publish(
-            MESSAGE_POWER_MARGIN,
-            {
-                "margin_w": None if cap is None or meas is None else round(cap - meas.import_w),
-                "grid_fill_w": round(fill),
-            },
-            every=SEND_EVERY_HEARTBEAT, changed=_margin_changed,
-        )
+        for session in self.coordination.cooperative_sessions():
+            session.publish(
+                MESSAGE_SOLAR_STATE, {"production": self.solar, "mode": mode, "shadow": self.shadow},
+                every=SEND_EVERY_QUARTER,
+            )
+            session.publish(
+                MESSAGE_POWER_MARGIN,
+                {
+                    "margin_w": None if cap is None or meas is None else round(cap - meas.import_w),
+                    "grid_fill_w": round(fill),
+                },
+                every=SEND_EVERY_HEARTBEAT, changed=_margin_changed,
+            )
+        if (coordination := self._heater_session) is None:
+            return
         heater = [state for state in states if state.id in self.heater_ids]
         if self.solar and heater:
             # Only with solar production: at night the heater is TankWise's alone.
@@ -2383,7 +2953,8 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         elif state.manual:
             excluded = EXCLUDED_MANUAL
         blocked = state.switched_off
-        if load.has_minimum and (objective := self.objectives.get(load.id)) is not None:
+        objective = self.objectives.get(load.id)
+        if objective is not None and (load.has_minimum or (objective.external and objective.minimum is not None)):
             return ObjectiveSample(
                 OBJECTIVE_HOURS, excluded, blocked, key=objective.key, start=objective.day_start, done=objective.done,
                 minimum=objective.minimum, deadline=objective.deadline,
@@ -2393,7 +2964,10 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             return ObjectiveSample(
                 OBJECTIVE_REQUEST, excluded, blocked, active=request, held=request and state.is_on
             )
-        if load.urgency_entity is not None or (load.id in self.heater_ids and self._peer_urgency() is not None):
+        if (
+            load.urgency_entity is not None or (load.id in self.heater_ids and self._peer_urgency() is not None)
+            or self._urgency_of(self.switched.get(load.id))[0] is not None
+        ):
             return ObjectiveSample(OBJECTIVE_URGENCY, excluded, blocked, active=state.urgent)
         return None
 
@@ -2458,6 +3032,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         state: LoadState, decision: Decision, on_today: float,
         objective: Objective | None = None, current: Plan | None = None, feed: FeedView | None = None,
         blocked_since: float | None = None, blocked_until: float | None = None,
+        stopped: str | None = None, run_until: float | None = None, hold_until: float | None = None,
     ) -> LoadView:
         """Summarise a load for its state and reason entities."""
         reason = decision.reasons.get(state.id, decision.reason)
@@ -2475,6 +3050,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             shown, reason, state.is_on if state.available else None, state.consumption,
             decision.limits.get(state.id), on_today, state.effective_priority,
             state.id in decision.saturated, objective, current, feed, blocked_since, blocked_until,
+            stopped, run_until, hold_until,
         )
 
     def diagnostics(self) -> dict[str, Any]:
@@ -2508,6 +3084,16 @@ def _allocation_changed(old: dict[str, Any], new: dict[str, Any]) -> bool:
     return old.get("priority") != new.get("priority") or abs(
         (old.get("now_w") or 0) - (new.get("now_w") or 0)
     ) >= ALLOCATION_CHANGE
+
+
+def _plan_changed(old: dict[str, Any], new: dict[str, Any]) -> bool:
+    """The planned periods changed, or the expected stop moved by a minute."""
+    if old.get("slots") != new.get("slots"):
+        return True
+    a, b = _timestamp(old.get("running_until")), _timestamp(new.get("running_until"))
+    if (a is None) != (b is None):
+        return True
+    return a is not None and abs(a - b) >= PLAN_CHANGE
 
 
 def _margin_changed(old: dict[str, Any], new: dict[str, Any]) -> bool:

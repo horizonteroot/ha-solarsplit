@@ -38,6 +38,7 @@ from .const import (
     CONF_CONDITION_STATE,
     CONF_CONTRACTED_POWER,
     CONF_COOPERATIVE_MODE,
+    CONF_COOPERATIVE_ORDER,
     CONF_CYCLE_INTERVAL,
     CONF_DAY_START,
     CONF_DEADLINE,
@@ -78,6 +79,7 @@ from .const import (
     CONF_GRID_MARGIN,
     CONF_GRID_SENSOR,
     CONF_GRID_SIGN,
+    CONF_HOLD_MAX,
     CONF_HOURS_SENSOR,
     CONF_HVAC_MODE,
     CONF_IMPORT_SENSOR,
@@ -125,6 +127,7 @@ from .const import (
     CONF_SOLAR_ON_DELAY,
     CONF_SOLAR_THRESHOLD,
     CONF_STALE_TIMEOUT,
+    CONF_STOP_NOTICE,
     CONF_TARGET_ENTITY,
     CONF_TARGET_HOURS,
     CONF_URGENCY_ENTITY,
@@ -133,6 +136,7 @@ from .const import (
     CONF_WINDOW_END,
     CONF_WINDOW_START,
     CONF_ZERO_INJECTION_ENTITY,
+    COOPERATIVE_ORDERS,
     DEADLINE_DOMAINS,
     DOMAIN,
     EXPORT_ACTUATOR_NUMBER_PERCENT,
@@ -293,6 +297,9 @@ def settings_schema(values: dict[str, Any], forecasts: list[tuple[str, str]] | N
             ),
             vol.Required(CONF_SHADOW_MODE, default=values[CONF_SHADOW_MODE]): selector.BooleanSelector(),
             vol.Required(CONF_COOPERATIVE_MODE, default=values[CONF_COOPERATIVE_MODE]): selector.BooleanSelector(),
+            vol.Required(CONF_COOPERATIVE_ORDER, default=values[CONF_COOPERATIVE_ORDER]): selector.SelectSelector(
+                selector.SelectSelectorConfig(options=COOPERATIVE_ORDERS, translation_key=CONF_COOPERATIVE_ORDER)
+            ),
             vol.Required(CONF_SCORE_USE_WEIGHT, default=values[CONF_SCORE_USE_WEIGHT]): _number(0, 100),
             vol.Required(
                 CONF_SCORE_OBJECTIVES_WEIGHT, default=values[CONF_SCORE_OBJECTIVES_WEIGHT]
@@ -473,6 +480,8 @@ def load_schema(values: dict[str, Any], seasons: list[str] | None = None) -> vol
         required(CONF_CLEAR_BLOCK): selector.BooleanSelector(),
         _optional(CONF_URGENCY_ENTITY, values): URGENCY_ENTITY,
         required(CONF_URGENCY_PRIORITY): _number(1, 100),
+        required(CONF_HOLD_MAX): _number(0, 240, UnitOfTime.MINUTES),
+        required(CONF_STOP_NOTICE): _number(0, 60, UnitOfTime.MINUTES),
     }
     if seasons is not None:
         stored = [season for season in values[CONF_SEASONS] if season not in seasons]

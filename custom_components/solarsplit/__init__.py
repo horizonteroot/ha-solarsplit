@@ -24,7 +24,7 @@ from .websocket import async_register as async_register_websocket
 __all__ = ["DEFAULTS", "LOAD_DEFAULTS", "get_settings", "load_settings"]
 
 PLATFORMS: list[Platform] = [
-    Platform.BINARY_SENSOR, Platform.NUMBER, Platform.SELECT, Platform.SENSOR, Platform.SWITCH,
+    Platform.BINARY_SENSOR, Platform.BUTTON, Platform.NUMBER, Platform.SELECT, Platform.SENSOR, Platform.SWITCH,
 ]
 
 type SolarSplitConfigEntry = ConfigEntry[SolarSplitCoordinator]

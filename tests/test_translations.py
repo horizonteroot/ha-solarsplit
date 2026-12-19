@@ -133,7 +133,7 @@ async def test_every_entity_has_a_translated_name(hass: HomeAssistant) -> None:
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     entities = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
-    assert {entity.domain for entity in entities} == {"binary_sensor", "number", "sensor", "switch"}
+    assert {entity.domain for entity in entities} == {"binary_sensor", "button", "number", "sensor", "switch"}
     assert "learned_power" in {entity.translation_key for entity in entities}
     for entity in entities:
         assert entity.translation_key in TEXTS["strings"]["entity"][entity.domain], entity.entity_id
