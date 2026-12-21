@@ -4,6 +4,7 @@ from datetime import timedelta
 
 import pytest
 from freezegun.api import FrozenDateTimeFactory
+from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -33,13 +34,23 @@ from custom_components.solarsplit.maintenance import (
     MaintenanceTracker,
 )
 
-from .test_coordinator import ENTRY_ID, POOL, _cycle, _entity, _load, _setup, _state
+from .test_coordinator import (
+    ENTRY_ID,
+    POOL,
+    _cycle,
+    _entity,
+    _load,
+    _setup,
+    _sid,
+    _state,
+)
 from .test_objectives import BUY, _at, _set_prices
 
 MARGIN = 600.0
 SCRIPT = "script.esphome_update_all_esphome_devices"
 PV = "sensor.pv_power"
 UPTIME = "sensor.pool_pump_uptime"
+FOUNTAIN = "switch.fountain"
 
 
 # Without Home Assistant
@@ -57,16 +68,24 @@ def test_entity_on_and_the_margin_after() -> None:
     assert tracker.overlaps(50, 60) and not tracker.overlaps(0, 5)
 
 
-def test_only_the_maintenance_entity_blocks_decisions() -> None:
+def test_every_window_blocks_decisions_whatever_opened_it() -> None:
     tracker = MaintenanceTracker(margin=MARGIN)
     assert tracker.update(10, True, {}).blocking  # from the first cycle it is on
     assert tracker.update(70, False, {}).blocking  # and through the margin
     assert tracker.update(70 + MARGIN, False, {}) is None
-    # A device that drops off or restarts opens the window for learning, not for decisions.
+    # A device that drops off or restarts blocks too, while it is away and through its margin.
     tracker.update(1000, False, {"ac": Device(True, 500)})
-    assert not tracker.update(1010, False, {"ac": Device(False)}).blocking
-    assert not tracker.update(1020, False, {"ac": Device(True, 3)}).blocking
-    assert tracker.update(1030, True, {"ac": Device(True, 13)}).blocking  # both at once: the entity rules
+    window = tracker.update(1010, False, {"ac": Device(False)})
+    assert window.source == SOURCE_UNAVAILABLE and window.blocking
+    window = tracker.update(1020, False, {"ac": Device(True, 3)})
+    assert window.blocking and window.until == 1020 + MARGIN
+    assert tracker.update(1030, True, {"ac": Device(True, 13)}).blocking
+    assert tracker.update(1040, False, {"ac": Device(True, 23)}).blocking  # the margins still run
+    assert tracker.update(1040 + MARGIN, False, {"ac": Device(True, 623)}) is None
+    # Away for longer than an outage lasts: no window any more, the loop goes on without that load.
+    tracker.update(5000, False, {"ac": Device(False)})
+    assert tracker.update(5000 + MAX_OUTAGE, False, {"ac": Device(False)}).blocking
+    assert tracker.update(5001 + MAX_OUTAGE, False, {"ac": Device(False)}) is None
 
 
 def test_device_unavailable_and_back_within_15_minutes() -> None:
@@ -346,13 +365,58 @@ async def test_a_load_that_is_on_stays_on_during_maintenance(
     assert [c.data["entity_id"] for c in switch_off] == [POOL]
 
 
-async def test_a_device_restart_does_not_stop_decisions(hass: HomeAssistant) -> None:
+async def test_a_device_restart_stops_decisions_until_its_margin_ends(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """No maintenance entity: the restart of a load's device alone holds every switch, on or off."""
     _device_with_uptime(hass, "2026-11-22T20:12:36+00:00")
-    entry = await _setup(hass, shadow=False, loads=[_load("Pool", POOL, 750, 1)])
+    hass.states.async_set(FOUNTAIN, "off")
+    entry = await _setup(
+        hass, shadow=False, loads=[_load("Pool", POOL, 750, 1), _load("Fountain", FOUNTAIN, 900, 2)],
+    )
+    switch_on = async_mock_service(hass, "switch", "turn_on")
+    switch_off = async_mock_service(hass, "switch", "turn_off")
+    hass.states.async_set(FOUNTAIN, "on")
+    entry.runtime_data.memory[_sid(FOUNTAIN)].commanded = True  # SolarSplit switched it on earlier
+    await _cycle(hass, entry)  # the surplus just covers it
+    assert switch_on == [] and switch_off == []
+
+    hass.states.async_set(UPTIME, dt_util.utcnow().isoformat())  # the pump's device rebooted
+    await _cycle(hass, entry, export=1000)  # surplus for the pump: it would go on
+    window = hass.states.get(_entity(hass, f"{ENTRY_ID}_maintenance", "binary_sensor"))
+    assert window.state == "on" and window.attributes["source"] == "restart"
+    assert window.attributes["blocking"] is True
+    assert switch_on == [] and _decision(hass) == ("none", "maintenance")
+    assert hass.states.get(_entity(hass, f"{ENTRY_ID}_last_decision")).attributes["maintenance"] == "restart"
+    assert _state(hass, entry, "load_reason", POOL) == "maintenance"
+
+    freezer.tick(timedelta(minutes=5))
+    await _cycle(hass, entry, imp=2000)  # no surplus at all: the other load would go off
+    assert switch_off == [] and _decision(hass) == ("none", "maintenance")
+    assert _state(hass, entry, "load_reason", FOUNTAIN) == "maintenance"
+
+    freezer.tick(timedelta(minutes=5))  # the margin is over
+    await _cycle(hass, entry, imp=2000)
+    assert [c.data["entity_id"] for c in switch_off] == [FOUNTAIN]
+    assert hass.states.get(_entity(hass, f"{ENTRY_ID}_last_decision")).attributes["maintenance"] is None
+
+
+async def test_a_device_unavailable_stops_decisions_while_it_is_maintenance(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """A device that drops off holds every switch; after an outage's length it no longer does."""
+    _device_with_uptime(hass, "2026-11-22T20:12:36+00:00")
+    hass.states.async_set(FOUNTAIN, "off")
+    entry = await _setup(
+        hass, shadow=False, loads=[_load("Pool", POOL, 750, 1), _load("Fountain", FOUNTAIN, 900, 2)],
+    )
     switch_on = async_mock_service(hass, "switch", "turn_on")
     await _cycle(hass, entry)
-    hass.states.async_set(UPTIME, dt_util.utcnow().isoformat())  # it rebooted
-    await _cycle(hass, entry, export=1000)
-    window = hass.states.get(_entity(hass, f"{ENTRY_ID}_maintenance", "binary_sensor"))
-    assert window.state == "on" and window.attributes["blocking"] is False
-    assert [c.data["entity_id"] for c in switch_on] == [POOL]
+    hass.states.async_set(POOL, STATE_UNAVAILABLE)
+    await _cycle(hass, entry, export=1200)  # surplus for the other load
+    decision = hass.states.get(_entity(hass, f"{ENTRY_ID}_last_decision"))
+    assert (decision.state, decision.attributes["reason"]) == ("none", "maintenance")
+    assert decision.attributes["maintenance"] == "unavailable" and switch_on == []
+    freezer.tick(timedelta(seconds=MAX_OUTAGE + 5))
+    await _cycle(hass, entry, export=1200)  # an outage, not maintenance: the loop goes on without the pump
+    assert [c.data["entity_id"] for c in switch_on] == [FOUNTAIN]

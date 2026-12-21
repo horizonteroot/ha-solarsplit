@@ -804,6 +804,136 @@ def test_requests_do_not_touch_a_load_that_is_not_ours() -> None:
         assert decision.action is Action.NONE and decision.reasons["pump"] is reason
 
 
+def test_a_run_request_at_night_keeps_the_load_on_whatever_the_budget() -> None:
+    """A real night: the pump asked to run with the house importing 1.2 kW, for well over 30 minutes."""
+    cfg = EngineConfig()
+    pump = LoadState(
+        "pump", 1, 460, False, run=True, solar=False, min_on=900, min_off=300, on_delay=300, off_delay=120,
+    )
+    decision = decide(0.0, Measurements(0, 1230), [pump], cfg)
+    assert (decision.action, decision.reason, decision.budget) == (Action.TURN_ON, Reason.RUN_REQUEST, -1330)
+    last_action, requested = 0.0, False
+    for now in range(5, 2405, 5):  # 40 minutes of cycles
+        running = replace(
+            pump, is_on=True, owned=True, actual_w=460, last_change=0.0, requested=requested,
+        )
+        decision = decide(float(now), Measurements(0, 1690), [running], cfg, last_action=last_action)
+        assert decision.action is Action.NONE, now
+        assert decision.reasons["pump"] is Reason.RUN_REQUEST and decision.off_since == {}
+        requested = "pump" in decision.requested
+    assert requested
+
+
+def test_the_end_of_a_request_at_night_switches_off_for_that_reason() -> None:
+    """Never for lack of budget, and without the off delay: the stop was announced while the request ran."""
+    cfg = EngineConfig()
+    over = LoadState(
+        "pump", 1, 460, True, owned=True, actual_w=460, solar=False, requested=True,
+        min_on=900, off_delay=120, last_change=0.0,
+    )
+    decision = decide(1500.0, Measurements(0, 1690), [over], cfg, last_action=0.0)
+    assert (decision.action, decision.load_id, decision.reason) == (Action.TURN_OFF, "pump", Reason.REQUEST_END)
+    assert decision.requested == ("pump",)  # until it is seen off
+    # The minimum on time still protects the motor.
+    short = replace(over, last_change=1000.0)
+    decision = decide(1500.0, Measurements(0, 1690), [short], cfg, last_action=1000.0)
+    assert decision.action is Action.NONE and decision.reasons["pump"] is Reason.MIN_ON_TIME
+    assert decision.requested == ("pump",)
+    # Once off, the mark ends and the night rule leaves it alone.
+    off = replace(over, is_on=False, requested=False)
+    decision = decide(1600.0, Measurements(0, 1230), [off], cfg, last_action=1500.0)
+    assert decision.action is Action.NONE and decision.reasons["pump"] is Reason.NO_SOLAR
+    assert decision.requested == ()
+
+
+def test_a_hold_that_ends_at_night_is_a_request_that_ends() -> None:
+    held = LoadState("pump", 1, 460, True, owned=True, actual_w=460, solar=False, hold=True, last_change=0.0)
+    decision = decide(1000.0, Measurements(0, 1690), [held], EngineConfig())
+    assert decision.reasons["pump"] is Reason.HOLD and decision.requested == ("pump",)
+    decision = decide(1005.0, Measurements(0, 1690), [replace(held, hold=False, requested=True)], EngineConfig())
+    assert (decision.action, decision.reason) == (Action.TURN_OFF, Reason.REQUEST_END)
+
+
+def test_a_request_that_ends_leaves_alone_what_is_not_ours_or_has_another_reason_to_run() -> None:
+    cfg = EngineConfig()
+    base = LoadState(
+        "pump", 1, 460, True, owned=True, actual_w=460, solar=False, requested=True, last_change=0.0,
+    )
+    # Somebody else switched it on before the request: it is not ours to switch off.
+    decision = decide(1000.0, Measurements(0, 1690), [replace(base, owned=False)], cfg)
+    assert decision.action is Action.NONE and decision.reasons["pump"] is Reason.NO_SOLAR
+    # Not managed any more, or changed by hand: left as it is.
+    for extra, reason in (({"managed": False}, Reason.UNMANAGED), ({"manual": True}, Reason.MANUAL)):
+        decision = decide(1000.0, Measurements(0, 1690), [replace(base, **extra)], cfg)
+        assert decision.action is Action.NONE and decision.reasons["pump"] is reason
+    # The plan buys this hour from the grid: it goes on with its plan, and the mark ends.
+    decision = decide(1000.0, Measurements(0, 1690), [replace(base, grid_fill=Reason.GRID_FILL)], cfg)
+    assert decision.action is Action.NONE and decision.reasons["pump"] is Reason.GRID_FILL
+    assert decision.requested == ()
+    # Another request is still active: it rules.
+    decision = decide(1000.0, Measurements(0, 1690), [replace(base, run=True)], cfg)
+    assert decision.action is Action.NONE and decision.reasons["pump"] is Reason.RUN_REQUEST
+    # Maintenance holds this switch-off like any other.
+    decision = decide(1000.0, Measurements(0, 1690), [base], cfg, hold=Reason.MAINTENANCE)
+    assert (decision.action, decision.reason) == (Action.NONE, Reason.MAINTENANCE)
+    assert decision.reasons["pump"] is Reason.MAINTENANCE and decision.requested == ("pump",)
+    # The master switch is off: nothing is switched, and the mark is kept for later.
+    decision = decide(1000.0, Measurements(0, 1690), [base], cfg, active=False, direct=False)
+    assert decision.action is Action.NONE and decision.requested == ("pump",)
+    # The grid is unknown: the end of a request needs no reading, like the request itself.
+    decision = decide(1000.0, None, [base], cfg)
+    assert (decision.action, decision.reason) == (Action.TURN_OFF, Reason.REQUEST_END)
+
+
+def test_with_sun_the_end_of_a_request_goes_back_to_the_surplus_as_before() -> None:
+    """Nothing changes in the day: the load follows the budget, with its delays, and the mark ends."""
+    cfg = EngineConfig()
+    over = LoadState(
+        "pump", 1, 460, True, owned=True, actual_w=460, requested=True, off_delay=120, last_change=0.0,
+    )
+    plenty = decide(1000.0, Measurements(900, 0), [over], cfg)
+    assert plenty.action is Action.NONE and plenty.reasons["pump"] is Reason.FITS and plenty.requested == ()
+    short = decide(1000.0, Measurements(0, 400), [over], cfg)
+    assert short.action is Action.NONE and short.reasons["pump"] is Reason.OFF_DELAY
+    assert short.off_since == {"pump": 1000.0} and short.requested == ()
+    late = decide(1120.0, Measurements(0, 400), [replace(over, requested=False, off_since=1000.0)], cfg)
+    assert (late.action, late.reason) == (Action.TURN_OFF, Reason.NO_BUDGET)
+    # And exactly what a load without the mark does.
+    plain = replace(over, requested=False)
+    for meas in (Measurements(900, 0), Measurements(0, 400)):
+        with_mark, without = decide(1000.0, meas, [over], cfg), decide(1000.0, meas, [plain], cfg)
+        assert replace(with_mark, requested=()) == replace(without, requested=())
+
+
+def test_maintenance_holds_every_switch_in_every_mode() -> None:
+    """Normal, without production, urgent, with the export limited: no switch on, no switch off."""
+    cfg = EngineConfig(grid_limit=3000)
+    cases = [
+        # normal: plenty of surplus for a load that is off, none for one that is on
+        (Measurements(2000, 0), [pool()], {}),
+        (Measurements(0, 900), [pool(is_on=True, owned=True, last_change=0.0)], {}),
+        # urgent
+        (Measurements(2000, 0), [pool(urgent=True, urgency_priority=1)], {}),
+        # no production: a run request, its end, grid fill and its end
+        (Measurements(0, 1200), [pool(run=True, solar=False)], {}),
+        (Measurements(0, 1200), [pool(is_on=True, owned=True, solar=False, requested=True, last_change=0.0)], {}),
+        (Measurements(0, 1200), [pool(solar=False, grid_fill=Reason.GRID_FILL)], {}),
+        (Measurements(0, 1200), [pool(is_on=True, owned=True, solar=False, last_change=0.0)], {}),
+        # the export is limited and the loop is not sharing: requests still come
+        (Measurements(0, 0), [pool(run=True)], {"active": False}),
+        (Measurements(0, 3500), [pool(is_on=True, owned=True, hold=True, last_change=0.0)], {"active": False}),
+        # a global shutdown
+        (Measurements(2000, 0), [pool(is_on=True, owned=True, global_ok=False, last_change=0.0)], {}),
+    ]
+    for meas, loads, kwargs in cases:
+        free = decide(NOW, meas, loads, cfg, **kwargs)
+        assert free.action is not Action.NONE, loads  # it would switch without the window
+        held = decide(NOW, meas, loads, cfg, hold=Reason.MAINTENANCE, **kwargs)
+        assert held.action is Action.NONE and held.load_id is None, loads
+        assert held.on_since == {} and held.off_since == {}
+        assert held.reason is Reason.MAINTENANCE and held.reasons["pool"] is Reason.MAINTENANCE
+
+
 def test_hot_water_at_risk_is_walked_first_and_the_rank_breaks_ties() -> None:
     heater = LoadState("heater", 5, 1600, True, urgent=True, urgency_priority=3, hot_water=True)
     pump = LoadState("pump", 1, 530, False, urgent=True, urgency_priority=1)

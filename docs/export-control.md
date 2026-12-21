@@ -131,6 +131,39 @@ The choice is kept across restarts.
 
 ## Sharing while limited
 
+### Manage: the curtailed power as budget
+
+Loads first, curtailment after. With *Use curtailed power as budget* (on by default),
+while the export is limited SolarSplit offers the engine, as surplus, the power it
+estimates the inverter is holding back. With the export limited the grid reads about
+0 W, so without this the budget would not see that sun and a load that is waiting
+would stay off while its power is curtailed.
+
+- **What is offered.** The possible production less the real one (the solar forecast,
+  corrected with what the panels really give, less the PV power): it follows the sun
+  as it grows under the limit, and it falls by itself when a load takes part of it,
+  because the inverter then produces more. Without a PV power sensor or a forecast,
+  what was exported when the limit was last set, less what the managed loads have
+  taken since.
+- **The engine decides as always.** The offer is added to the budget and nothing else
+  changes: the priorities, the margins, the switch-on delay and the minimum times are
+  the same as with real surplus. A load of 460 W needs 660 W on offer with the default
+  margins, for the whole of its switch-on delay.
+- **No loop.** The offer grows with a ramp (50 W per second), is never added to an
+  export the grid still shows, and after a switch nothing is judged until the settle
+  time has passed. If the grid then imports more than the *import tolerance*, the
+  estimate was wrong: the offer is withdrawn at once, the engine sheds what the grid
+  cannot feed with its own rules, and nothing is offered again for a wait that
+  doubles every time (5 minutes, up to 1 hour), exactly as in `follow` mode.
+- **With nothing waiting, nothing changes.** The offer only raises the budget: with no
+  load to switch on, the limit, its releases to measure and what is curtailed are the
+  same as without it.
+- Nothing is offered during a release to measure: the grid shows the real surplus then.
+
+The **Estimated curtailment** sensor shows the offer in its `offered` attribute, and
+`retry_at` while it waits after an import. With the option off, the loads only get the
+real surplus of the releases to measure, as before 0.13.1.
+
 ### Manage: release to measure
 
 With an actuator, the simplest way to know the real surplus is to let it show for a
@@ -249,7 +282,8 @@ The entity IDs are the ones of an installation in English with the default names
 
 **How the curtailment is estimated.** In `manage` mode with a switch, scripts or a
 number in W: what was being exported when the limit was last set, measured again at
-every release to measure. With a number in %, and in `follow` and `off`: the possible
+every release to measure, less what the managed loads have taken since (a load that
+is switched on with the curtailed power is no longer curtailment). With a number in %, and in `follow` and `off`: the possible
 production less the real one, which needs the PV power sensor and a solar forecast;
 without them it is unknown, never 0.
 
@@ -292,6 +326,7 @@ reason, and has a `curtailed` figure.
 | Condition entity | none | manage | While off or unknown, the export is not limited. |
 | Release to measure every | 10 min | manage | The longest time between two releases to measure. |
 | Length of a release to measure | 45 s | manage | How long a release lasts. |
+| Use curtailed power as budget | on | manage | While limited, the estimated curtailment is offered to the loads as surplus. Off: only the releases to measure share it. |
 
 ## Recipes
 

@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.13.1 (2026-12-21)
+
+Three faults seen on a real installation between 17 and 21 December (a 6 kW array, a pool pump coordinated with PoolWise in cooperative mode, a water heater with TankWise, and the export limited by price with a switch).
+
+### Added
+
+- **Use curtailed power as budget** (export control, manage mode, on by default). While SolarSplit limits the export, the grid reads about 0 W because the inverter holds its production back, so the budget did not see that sun: on 20 December the export was limited from 10:15 to 10:35 with the pump off and its daily objective pending, and the pump only started at 11:00, from the grid. Now the power the inverter is estimated to hold back is offered to the engine as surplus while the export is limited: loads first, curtailment after.
+  - What is offered is the possible production less the real one (the forecast, corrected with what the panels really give, less the PV power), which follows the sun as it grows under the limit and falls by itself once a load takes part of it. Without a PV power sensor or a forecast, what was exported when the limit was last set, less what the managed loads have taken since.
+  - The engine decides with it as with any surplus: same priorities, margins, switch-on delay and minimum times.
+  - No loop: the offer grows with a ramp, is never added to an export the grid still shows, nothing is judged until the settle time has passed after a switch, and if the grid then imports more than the import tolerance the offer is withdrawn and not made again for a wait that doubles every time (5 minutes, up to 1 hour), as in follow mode.
+  - With no load waiting nothing changes: the limit, its releases to measure and what is curtailed are the same. Nothing is offered while the export is not limited, nor during a release to measure.
+  - The **Estimated curtailment** sensor shows the offer in `offered`, and `retry_at` while it waits after an import, in manage mode too. See [docs/export-control.md](docs/export-control.md).
+- New reason `request_end` (*Its request has ended*), in English and Spanish, in the load's **Reason** sensor, in **Last decision** and in the card.
+
+### Changed
+
+- **Every maintenance window holds every switch.** Until now only the maintenance entity (and its margin) stopped decisions; a window opened by a device of a load that was unavailable, or had restarted, only stopped the learning. On 21 December at 02:40 a pump was switched off with `maintenance: restart` in the attributes of **Last decision**, and the next cycle read `maintenance: unavailable`. Now no load is switched on or off during any window, in any mode (normal, without solar production, with an urgency, with the export limited) and for any cause, the run requests of a participant and their end included: the cycle is `none` with the reason `maintenance`. A participant's safety stop is still carried out at once: it protects the device itself.
+  - A device unavailable for longer than 15 minutes is an outage, not maintenance: the window ends and the loop goes on without that load, as before.
+  - The attribute `blocking` of **Maintenance in progress** is now true during every window.
+- **Estimated curtailment** in manage mode with a switch, scripts or a number in W: what the managed loads have taken since the limit last measured its export is no longer counted as curtailed.
+
+### Fixed
+
+- **At night a load asked to run by a participant was switched off for `no_budget`.** Without solar production SolarSplit decides nothing with the surplus, but a relay load it had switched on for a `run_request` was treated, once the request was over, as a load switched on by surplus that had lost it: with the house importing, the budget is negative all night, so it went off for `no_budget` after its switch-off delay, with a `stop_notice` of `no_surplus`. On 21 December PoolWise asked at 02:13 for a reading run of 25 minutes, and the pump went off at 02:40, 27 minutes after it started: the 25 of the request plus the 2 minutes of the pump's switch-off delay. The night before showed the same 27 minutes. Now, without solar production:
+  - a load a request rules stays on until the request ends, expires or is cancelled, whatever the budget, for as long as the request lasts;
+  - when the last request ends the load is switched off right then, for the reason `request_end`, without the switch-off delay (the stop was announced with the `stop_notice` of the request) and never for `no_budget`. The minimum on time still applies. If the plan buys that hour from the grid, the load goes on with its plan;
+  - a load that is not managed any more (**Manage** off, changed by hand, switched off by something else) is left as it is, and so is a load somebody else had switched on before the request;
+  - that switch-off needs no grid reading, like the request itself.
+  With solar production nothing changes: when a request ends the load goes back to the surplus, with its delays. The protocol ([docs/coordination-protocol.md](docs/coordination-protocol.md)) is unchanged: this is what it already said.
+- A test of the participants depended on the time of day it was run at.
+
+### When updating
+
+- **Nothing to configure.** *Use curtailed power as budget* is on by default; it is in *Configure → Export control*, and only matters in manage mode. Switch it off to go back to sharing the surplus only in the releases to measure.
+- **A run request lasts what the participant asks for.** PoolWise's reading run is 25 minutes: the pump now stops at 25 minutes for `request_end`, not at 27 for `no_budget`. If the pump should run longer at night, that is PoolWise's to ask (a longer run, or a hold); SolarSplit keeps it on for as long as a request is active. No update of PoolWise or TankWise is needed.
+- **Devices that drop off the network now stop the loop for a while.** While a device of any load is unavailable (15 minutes at most), and for the *Margin after maintenance* (10 minutes) after it comes back or restarts, no load is switched, neither on nor off. If a device with poor coverage holds the loop too often, fix its coverage or shorten the margin; **Maintenance in progress** names the device in `devices`.
+- With the default margins (100 W of safety margin and 100 W of switch-on margin), a load needs its power plus 200 W to start, with real surplus or with curtailed power: a pump of 460 W needs 660 W. On 20 December 603 W were being exported when the limit was set, so the pump would still have waited; lower the margins if that is too careful for your loads.
+- An automation or a template that lists the reasons of a load may want to know the new value `request_end`.
+
 ## 0.13.0 (2026-12-20)
 
 ### Added

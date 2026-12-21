@@ -2,12 +2,15 @@
 
 While a maintenance entity is on (for example the script that updates every
 ESPHome device), and for a margin after it, readings are not trusted to learn
-from, and no load is switched on or off (`Window.blocking`): the loads stay as
-they are. Without an entity, a device of a load that goes unavailable and comes
-back within `MAX_OUTAGE`, or restarts (its uptime goes back), opens the same
-window for learning, but that one does not block decisions: a device that drops
-off the network now and then must not stop the control loop. Unknown data is
-still unknown. No Home Assistant imports: times are seconds on any clock.
+from, and no load is switched on or off: the loads stay as they are. Without an
+entity, a device of a load that goes unavailable and comes back within
+`MAX_OUTAGE`, or restarts (its uptime goes back), opens the same window, with
+the same margin. Every window blocks every switch, whatever opened it: a device
+that has just restarted is not switched, and neither is any other load, since
+the readings of that moment are not to be trusted. A device unavailable for
+longer than `MAX_OUTAGE` is an outage, not maintenance: the window ends and the
+loop goes on without that load. Unknown data is still unknown. No Home Assistant
+imports: times are seconds on any clock.
 """
 
 from __future__ import annotations
@@ -42,8 +45,9 @@ class Window:
     source: str
     until: float | None  # end of the margin; None while it lasts (entity on, device unavailable)
     devices: tuple[str, ...] = ()
-    # The maintenance entity is on, or within its margin: no load is switched meanwhile
-    blocking: bool = False
+    # No load is switched meanwhile. Every window blocks, whatever its source; the field is
+    # kept for the attribute of the maintenance sensor.
+    blocking: bool = True
 
 
 @dataclass
@@ -112,7 +116,6 @@ class MaintenanceTracker:
                 sources[0][0],
                 None if ongoing else max(until for _, until, _ in sources if until is not None),
                 tuple(sorted({name for _, _, names in sources for name in names})),
-                any(source == SOURCE_ENTITY for source, _, _ in sources),
             )
         self._past = [(start, end) for start, end in self._past if end >= now - KEEP]
         return self.window

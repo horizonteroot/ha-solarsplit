@@ -62,6 +62,7 @@ from .const import (
     CONF_EXPORT_STEP,
     CONF_EXPORT_SWITCH,
     CONF_EXPORT_TARGET,
+    CONF_EXPORT_USE_CURTAILED,
     CONF_EXPORT_WAIT,
     CONF_FEED_AVAILABLE_ENTITY,
     CONF_FEED_AVAILABLE_STATE,
@@ -357,6 +358,7 @@ def export_schema(values: dict[str, Any]) -> vol.Schema:
             _optional(CONF_EXPORT_CONDITION, values): BOOLEAN_ENTITY,
             required(CONF_EXPORT_MEASURE_INTERVAL): box(1, 240, 1, UnitOfTime.MINUTES),
             required(CONF_EXPORT_MEASURE_TIME): box(10, 600, 1, UnitOfTime.SECONDS),
+            required(CONF_EXPORT_USE_CURTAILED): selector.BooleanSelector(),
         }
     )
 

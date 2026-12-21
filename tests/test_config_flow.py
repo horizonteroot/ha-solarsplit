@@ -603,6 +603,23 @@ async def test_the_zero_injection_entity_of_an_older_version_is_kept(hass: HomeA
     assert get_settings(entry)["zero_injection_entity"] is None
 
 
+async def test_use_curtailed_power_is_on_by_default_and_set_in_the_export_step(hass: HomeAssistant) -> None:
+    entry = await _setup_entry(hass)
+    assert get_settings(entry)["export_use_curtailed"] is True
+    result = await _to_export_step(hass, entry)
+    assert "export_use_curtailed" in result["data_schema"].schema
+    assert _submit(result, {})["export_use_curtailed"] is True  # shown on
+    result = await _export_step(hass, result, {"export_use_curtailed": False})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert get_settings(entry)["export_use_curtailed"] is False
+    assert entry.runtime_data.settings["export_use_curtailed"] is False
+    # Kept when the options are saved again without touching it.
+    result = await _to_export_step(hass, entry)
+    result = await _export_step(hass, result)
+    assert get_settings(entry)["export_use_curtailed"] is False
+
+
 async def test_manage_mode_needs_the_sell_price_and_its_actuator(hass: HomeAssistant) -> None:
     entry = await _setup_entry(hass)
     result = await _to_export_step(hass, entry)

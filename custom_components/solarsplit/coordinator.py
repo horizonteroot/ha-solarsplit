@@ -63,6 +63,7 @@ from .const import (
     CONF_EXPORT_STEP,
     CONF_EXPORT_SWITCH,
     CONF_EXPORT_TARGET,
+    CONF_EXPORT_USE_CURTAILED,
     CONF_EXPORT_WAIT,
     CONF_FEED_AVAILABLE_ENTITY,
     CONF_FEED_AVAILABLE_STATE,
@@ -196,6 +197,7 @@ from .export_control import (
     CAUSE_NO_SOLAR,
     CAUSE_PAUSED,
     PHASE_FREE,
+    PHASE_LIMITED,
     REASON_FOLLOW,
     REASON_NONE,
     SELECT_AUTO,
@@ -678,6 +680,8 @@ class LoadMemory:
     stopped: str | None = None
     stopped_by: str | None = None
     stopped_at: float | None = None
+    # A participant's request kept it on, and neither the surplus nor the plan has taken it since
+    requested: bool = False
 
     def new_day(self, today: str, day_start: float | None = None, midnight: float | None = None) -> None:
         """Reset the day's counters when the local date, or the objective's day, changes.
@@ -855,7 +859,7 @@ class CycleResult:
     assigned_w: float  # whole W; changes below ASSIGNED_STEP are not published
     decision: Decision
     loads: dict[str, LoadView] = field(default_factory=dict)
-    # Readings are not learned from while it lasts; if it is `blocking`, nothing is switched
+    # While it lasts readings are not learned from and nothing is switched
     maintenance: Window | None = None
     grid_source: str = GRID_SOURCE_PRIMARY  # where the grid reading came from, or none
     backup_switches: int = 0  # times the reading moved to the backup sensor today
@@ -994,6 +998,9 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         self._export_takeable = 0.0  # W of the export a managed load could take, as of the last cycle
         self._export_wanting: frozenset[str] = frozenset()  # loads that would take sun, as of the last cycle
         self._export_probe_w = 0.0  # W the first of them needs
+        # Manage: what the managed loads drew when the limit last measured what it holds back,
+        # so what they have taken since is no longer counted as curtailed.
+        self._export_snapshot: tuple[float | None, float] = (None, 0.0)  # (time of the measure, W)
         self._export_written: float | None = None  # time of the last order to the actuator
         self._export_fault_until = 0.0  # the actuator failed: nothing is limited before this time
         self._export_issue_checked = False
@@ -1215,7 +1222,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             objective = self.objectives.get(load_id)
             loads.append((
                 load_id, memory.managed, memory.last_seen, memory.switched_off, memory.commanded, memory.request,
-                memory.target_done, memory.day_start, memory.rearm_at, memory.stopped,
+                memory.target_done, memory.day_start, memory.rearm_at, memory.stopped, memory.requested,
                 None if objective is None else (objective.minimum, objective.maximum, objective.deadline),
             ))
         return (self.active, self._today, tuple(loads), self.export_select, self.export_commanded)
@@ -1735,6 +1742,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             stop=stop,
             run=run,
             hold=hold,
+            requested=memory.requested,
             hot_water=hot_water,
             rank=rank,
         )
@@ -2156,8 +2164,9 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         self._plan(now, states)
         states = [self._fill(state, now) for state in states]
         self._update_reserve(now, states)
-        # No load is switched while the maintenance entity is on or within its margin, nor
-        # right after the grid reading changed of sensor; the delays start again afterwards.
+        # No load is switched during a maintenance window, whatever opened it (the entity, or
+        # a device of a load that is unavailable or has restarted), nor right after the grid
+        # reading changed of sensor; the delays start again afterwards.
         hold = None
         if self.window is not None and self.window.blocking:
             hold = Reason.MAINTENANCE
@@ -2165,7 +2174,8 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             hold = Reason.SOURCE_CHANGE
         pv_w = read_watts(self._state(self.settings[CONF_PV_SENSOR]))
         export, order, offered, sharing = self._export_decide(
-            now, mode, bool(zero_injection), grid, meas, pv_w, elapsed
+            now, mode, bool(zero_injection), grid, meas, pv_w, elapsed,
+            sum(state.consumption for state in states if state.controlled),
         )
         if order is not None:
             await self._async_export_apply(order, now)
@@ -2194,6 +2204,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             # In a maintenance window a regulable load's draw is not trusted: never saturated.
             memory.saturated_since = None if self.window else decision.saturated_since.get(load.id)
             memory.saturated_w = None if self.window else decision.saturated_w.get(load.id)
+            memory.requested = load.id in decision.requested
             if load.id in decision.target_reached:
                 memory.target_done = self.objectives[load.id].key
         for state in states:
@@ -2260,14 +2271,15 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
 
     def _export_decide(
         self, now: float, mode: str, follow_on: bool, grid: tuple[float, float] | None,
-        meas: Measurements | None, pv_w: float | None, elapsed: float,
+        meas: Measurements | None, pv_w: float | None, elapsed: float, taken_w: float = 0.0,
     ) -> tuple[ExportView, ManageOutput | None, float, bool]:
         """Export control for this cycle.
 
         Returns what the entities show, the order for the actuator (only with a limit
         SolarSplit manages, outside shadow mode and while the actuator works), the W of
         estimated curtailment the engine may hand out as surplus, and whether the engine
-        keeps sharing while the export is limited.
+        keeps sharing while the export is limited. `taken_w` is what the managed loads
+        draw of the surplus now.
         """
         self._export_issue()
         forecast_w = forecast_power(self.forecast, now)
@@ -2307,13 +2319,38 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             else:
                 held = None
                 if order.limited:
-                    # What the limit holds back: what was exported when it was set or, with
-                    # a limit in %, the production possible less the real one.
+                    # What the limit holds back: what was exported when it was set, less what
+                    # the loads have taken since or, with a limit in %, the production
+                    # possible less the real one.
                     measured = None if config.percent else self._export_state.measured_w
+                    if measured is not None:
+                        if self._export_snapshot[0] != self._export_state.window_end:
+                            self._export_snapshot = (self._export_state.window_end, taken_w)
+                        measured = max(measured - max(taken_w - self._export_snapshot[1], 0.0), 0.0)
                     held = measured if measured is not None else estimate
+                if order.limited and self.settings[CONF_EXPORT_USE_CURTAILED]:
+                    # Loads first, curtailment after: the sun the limit holds back is offered
+                    # to the engine as surplus, so a load that waits takes it. The estimate
+                    # that follows the production now is the one to trust (it sees the sun
+                    # grow under the limit, and falls by itself once a load takes it); without
+                    # it, what was measured. Never during a release to measure: the grid
+                    # shows the real surplus then. The probing ramps the offer and withdraws
+                    # it if the grid imports, as in follow mode.
+                    source = estimate if estimate is not None else held
+                    offered = probe_step(
+                        self._probe_config, self._probe, now, source if order.phase == PHASE_LIMITED else None,
+                        None if meas is None else meas.import_w, self.last_action,
+                    )
+                    if meas is not None:
+                        # On top of what the grid still shows exported (the smoothing window
+                        # right after the limit, the target of a limit in %), never twice.
+                        offered = max(offered - meas.export_w, 0.0)
+                else:
+                    probe_reset(self._probe)
                 view = replace(
                     view, limited=order.limited, reason=order.reason, phase=order.phase, percent=order.percent,
-                    curtailed_w=held if order.limited else 0.0,
+                    curtailed_w=held if order.limited else 0.0, offered_w=offered,
+                    retry_at=self._probe.backoff_until if self._probe.backoff_until > now else None,
                 )
                 sharing = True
         else:
@@ -2759,6 +2796,10 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
                         edge = slot.end
                 end = min(end, edge) if edge > now else end
             found = (end, "plan_end")
+        elif reason is Reason.REQUEST_END and load.id in decision.off_since:
+            # The stop announced while the request ran, if it was: it is not announced twice.
+            noticed = requests.noticed
+            found = (decision.off_since[load.id] if noticed is None else noticed, "request_end")
         elif load.id in decision.off_since and decision.desired.get(load.id) is False:
             found = (decision.off_since[load.id] + load.off_delay, "no_surplus")
         if (

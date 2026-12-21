@@ -28,11 +28,16 @@ usual (budget, reasons, the limits of regulable loads) but no load is switched o
 and the switch-on and switch-off marks are dropped, so every delay starts again once the
 hold ends. Two things hold a cycle:
 
-- **Maintenance** (`maintenance`): the maintenance entity is on, or went off less than its
-  margin ago. It holds from the first cycle that sees it on. It was added after a pump was
-  switched on in the middle of a firmware update: until 0.8.0 the window only stopped the
-  learning. A window opened by a device alone (unavailable, restarted) does not hold: a
-  device with poor coverage would stop the loop again and again.
+- **Maintenance** (`maintenance`): a maintenance window is in force, whatever opened it:
+  the maintenance entity is on, or went off less than its margin ago, or a device of a
+  load is unavailable (for 15 minutes at most) or came back or restarted less than the
+  margin ago. With the entity it holds from the first cycle that sees it on. It was added
+  after a pump was switched on in the middle of a firmware update: until 0.8.0 the window
+  only stopped the learning. Until 0.13.0 a window opened by a device alone did not hold,
+  so that a device with poor coverage would not stop the loop; a pump switched off inside
+  the window its own device had opened by restarting showed that a decision taken with
+  the readings of that moment is worse than no decision. It holds in every mode and for every cause, the
+  requests of a participant and their end included; only a safety stop is carried out.
 - **A change of grid sensor** (`source_change`): the grid reading moved from the main
   sensors to the backup one, or back, less than one smoothing window ago. The samples of
   the smoothing are dropped at the change, so the two meters are never averaged together.

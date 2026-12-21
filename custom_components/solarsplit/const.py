@@ -65,6 +65,7 @@ CONF_EXPORT_MIN_POWER = "export_min_power"  # W exported above which that time c
 CONF_EXPORT_CONDITION = "export_condition"  # while off, the export is not limited
 CONF_EXPORT_MEASURE_INTERVAL = "export_measure_interval"  # min between two releases to measure
 CONF_EXPORT_MEASURE_TIME = "export_measure_time"  # s a release to measure lasts
+CONF_EXPORT_USE_CURTAILED = "export_use_curtailed"  # manage: the estimated curtailment is offered to the loads
 
 GRID_SIGN_EXPORT_NEGATIVE = "export_negative"  # negative = export, positive = import
 GRID_SIGN_EXPORT_POSITIVE = "export_positive"
@@ -94,6 +95,7 @@ DEFAULT_EXPORT_WAIT = 5  # min
 DEFAULT_EXPORT_MIN_POWER = 300  # W
 DEFAULT_EXPORT_MEASURE_INTERVAL = 10  # min
 DEFAULT_EXPORT_MEASURE_TIME = 45  # s
+DEFAULT_EXPORT_USE_CURTAILED = True  # loads first, curtailment after
 
 DEFAULT_GRID_SIGN = GRID_SIGN_EXPORT_NEGATIVE
 DEFAULT_SHADOW_MODE = True  # decide and publish, but never switch a load

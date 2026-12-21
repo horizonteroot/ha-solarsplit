@@ -31,7 +31,9 @@ from custom_components.solarsplit.const import (
     CONF_EXPORT_NUMBER,
     CONF_EXPORT_RELEASE_SCRIPT,
     CONF_EXPORT_SWITCH,
+    CONF_EXPORT_USE_CURTAILED,
     CONF_FORECAST_ENTRIES,
+    CONF_ON_DELAY,
     CONF_PV_SENSOR,
     CONF_SELL_PRICE_SENSOR,
     CONF_SOLAR_ENTITY,
@@ -300,8 +302,9 @@ async def test_manage_releases_to_measure_and_limits_again(
 async def test_a_window_shares_the_surplus_before_limiting_again(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory
 ) -> None:
-    """The pump could not start while limited; the window shows the surplus and it goes on."""
-    entry = await _manage(hass, loads=[_load("Pool", POOL, 750, 1)])
+    """Without the curtailed power as budget: the pump could not start while limited; the window
+    shows the surplus and it goes on."""
+    entry = await _manage(hass, loads=[_load("Pool", POOL, 750, 1)], **{CONF_EXPORT_USE_CURTAILED: False})
     calls = _switch(hass)
     hass.states.async_set(POOL, "on")  # busy elsewhere while the limit starts
     entry.runtime_data.set_managed(_load("Pool", POOL, 750, 1)["subentry_id"], False)
@@ -321,6 +324,170 @@ async def test_a_window_shares_the_surplus_before_limiting_again(
     assert calls[-1] == ("turn_on", LIMIT)
     assert hass.states.get(POOL).state == "on"
     assert _export(hass, "curtailment").state == "1250"
+
+
+# ----------------------------------------------------------------------
+# Manage: the curtailed power is offered to the loads (loads first, curtailment after)
+# ----------------------------------------------------------------------
+
+PUMP_W = 460  # a real pump: it needs 660 W of surplus to start, with both margins
+
+
+async def _limited_with_a_pump_waiting(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, **pump: Any
+) -> tuple[MockConfigEntry, list[tuple[str, str]]]:
+    """A real morning: 600 W exported, not enough for the pump, so the export is limited by price.
+
+    The inverter makes 1300 W of the 1500 W it could; under the limit it drops to the 700 W
+    the house uses, the grid reads 0 W and 800 W are curtailed.
+    """
+    hass.states.async_set(PV, "1300", {"unit_of_measurement": "W"})
+    entry = await _manage(
+        hass, loads=[_load("Pool", POOL, PUMP_W, 1, **pump)],
+        **{CONF_PV_SENSOR: PV, CONF_FORECAST_ENTRIES: ["forecast_1"]},
+    )
+    calls = _switch(hass)
+    await _cycle(hass, entry, export=600)
+    assert _state(hass, entry, "load_reason", POOL) == "no_budget"
+    await _tick(hass, entry, freezer, 300, export=600)
+    assert calls == [("turn_on", LIMIT)] and _state(hass, entry, "mode") == "zero_injection"
+    hass.states.async_set(PV, "700", {"unit_of_measurement": "W"})
+    return entry, calls
+
+
+async def test_the_curtailed_power_switches_on_a_load_that_was_waiting(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """800 W curtailed, the grid at 0 W and the pump (460 W) waiting: it takes that sun, after its on delay."""
+    freezer.move_to(dt_util.start_of_local_day() + timedelta(hours=10, minutes=10))
+    with patch(READ, return_value=_forecast(1500)):
+        entry, calls = await _limited_with_a_pump_waiting(hass, freezer, **{CONF_ON_DELAY: 300})
+        await _tick(hass, entry, freezer, 5, export=0)
+        curtailment = _export(hass, "curtailment")
+        assert curtailment.attributes["possible"] == 1500 and curtailment.attributes["offered"] == 250
+        assert float(_state(hass, entry, "budget")) == 150  # the grid gives nothing: all of it is the offer
+        assert _state(hass, entry, "load_reason", POOL) == "no_budget"
+        await _tick(hass, entry, freezer, 5, export=0)
+        await _tick(hass, entry, freezer, 5, export=0)  # 750 W offered: the pump fits
+        assert _state(hass, entry, "load_reason", POOL) == "on_delay"
+        await _tick(hass, entry, freezer, 5, export=0)
+        assert _export(hass, "curtailment").attributes["offered"] == 800  # never more than the estimate
+        assert float(_state(hass, entry, "budget")) == 700
+        # Five minutes of sun before it is switched on, as with any surplus.
+        await _tick(hass, entry, freezer, 290, export=0)
+        assert calls == [("turn_on", LIMIT)] and _state(hass, entry, "load_reason", POOL) == "on_delay"
+        await _tick(hass, entry, freezer, 5, export=0)
+        assert calls == [("turn_on", LIMIT), ("turn_on", POOL)]
+        decision = hass.states.get(_entity(hass, f"{ENTRY_ID}_last_decision"))
+        assert (decision.state, decision.attributes["reason"]) == ("turn_on", "fits")
+
+        # The inverter gives the 460 W more: the grid stays at 0 W, the estimate falls by itself
+        # and the budget is the same as before. Nothing else happens: no loop.
+        hass.states.async_set(PV, "1160", {"unit_of_measurement": "W"})
+        for _ in range(12):
+            await _tick(hass, entry, freezer, 5, export=0)
+        assert calls == [("turn_on", LIMIT), ("turn_on", POOL)]
+        curtailment = _export(hass, "curtailment")
+        assert curtailment.attributes["offered"] == 340 and curtailment.attributes["retry_at"] is None
+        assert curtailment.state == "140"  # of the 600 W measured, the pump took 460
+        assert float(_state(hass, entry, "budget")) == 340 + PUMP_W - 100
+        assert _state(hass, entry, "load_reason", POOL) == "fits"
+        assert hass.states.get(LIMIT).state == "on"  # the rest is still curtailed
+
+
+async def test_the_offer_is_withdrawn_when_the_grid_imports(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """The estimate was wrong and the pump runs on the grid: no more offer, and the engine sheds it."""
+    freezer.move_to(dt_util.start_of_local_day() + timedelta(hours=10, minutes=10))
+    with patch(READ, return_value=_forecast(1500)):
+        entry, calls = await _limited_with_a_pump_waiting(hass, freezer)
+        for _ in range(4):
+            await _tick(hass, entry, freezer, 5, export=0)
+        assert calls == [("turn_on", LIMIT), ("turn_on", POOL)]
+        await _tick(hass, entry, freezer, 10, imp=PUMP_W)
+        assert calls[-1] == ("turn_on", POOL)  # not judged until the switch has settled
+        await _tick(hass, entry, freezer, 25, imp=PUMP_W)
+        curtailment = _export(hass, "curtailment")
+        assert curtailment.attributes["offered"] == 0 and curtailment.attributes["retry_at"] is not None
+        assert calls[-1] == ("turn_off", POOL)
+        # Nothing is offered again until the wait ends: the pump is not switched back and forth.
+        await _tick(hass, entry, freezer, BACKOFF_START - 10, export=0)
+        assert calls[-1] == ("turn_off", POOL) and _export(hass, "curtailment").attributes["offered"] == 0
+
+
+async def test_without_a_load_waiting_the_curtailment_stays_as_it_was(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Nothing to give the sun to: the limit, its windows to measure and what is curtailed do not change."""
+    seen: dict[bool, list[Any]] = {}
+    start = dt_util.start_of_local_day() + timedelta(hours=12, minutes=5)
+    freezer.move_to(start)
+    with patch(READ, return_value=_forecast(4000)):
+        for use in (True, False):
+            freezer.move_to(start)
+            hass.states.async_set(PV, "3000", {"unit_of_measurement": "W"})
+            entry = await _manage(
+                hass, **{CONF_PV_SENSOR: PV, CONF_FORECAST_ENTRIES: ["forecast_1"], CONF_EXPORT_USE_CURTAILED: use},
+            )
+            calls = _switch(hass)
+            await _limit(hass, entry, freezer)
+            hass.states.async_set(PV, "1000", {"unit_of_measurement": "W"})
+            trace: list[Any] = []
+            for step in range(130):  # past the first release to measure, ten minutes later
+                await _tick(hass, entry, freezer, 5, export=0)
+                trace.append((
+                    _export(hass, "curtailment").state, _export(hass, "export_limited", "binary_sensor").state,
+                    _state(hass, entry, "last_decision"), list(calls),
+                ))
+            seen[use] = trace
+            assert ("turn_off", LIMIT) in calls  # the release to measure still comes
+            assert await hass.config_entries.async_unload(entry.entry_id)
+            await hass.config_entries.async_remove(entry.entry_id)
+            await hass.async_block_till_done()
+    assert seen[True] == seen[False]
+
+
+async def test_nothing_is_offered_while_the_export_is_not_limited(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """A good sell price: the export is free, and the budget is the real grid, as always."""
+    _noon(freezer)
+    hass.states.async_set(PV, "1500", {"unit_of_measurement": "W"})
+    with patch(READ, return_value=_forecast(4000)):
+        entry = await _manage(
+            hass, price="0.05", loads=[_load("Pool", POOL, PUMP_W, 1)],
+            **{CONF_PV_SENSOR: PV, CONF_FORECAST_ENTRIES: ["forecast_1"]},
+        )
+        calls = _switch(hass)
+        await _cycle(hass, entry, export=600)
+        for _ in range(80):
+            await _tick(hass, entry, freezer, 5, export=600)
+            assert float(_state(hass, entry, "budget")) == 500
+            assert _export(hass, "curtailment").attributes["offered"] == 0
+        assert calls == [] and _state(hass, entry, "mode") == "normal"
+        assert _state(hass, entry, "load_reason", POOL) == "no_budget"
+
+
+async def test_without_an_estimate_what_was_measured_is_offered(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """No PV sensor nor forecast: the 2000 W exported when the limit was set are offered, and what
+    the pump takes of them is no longer counted as curtailed."""
+    entry = await _manage(hass, loads=[_load("Pool", POOL, 750, 1)])
+    calls = _switch(hass)
+    hass.states.async_set(POOL, "on")  # busy elsewhere while the limit starts
+    entry.runtime_data.set_managed(_load("Pool", POOL, 750, 1)["subentry_id"], False)
+    await _limit(hass, entry, freezer)
+    assert calls == [("turn_on", LIMIT)] and _export(hass, "curtailment").state == "2000"
+    hass.states.async_set(POOL, "off")
+    entry.runtime_data.set_managed(_load("Pool", POOL, 750, 1)["subentry_id"], True)
+    await _tick(hass, entry, freezer, 5, export=0)
+    await _tick(hass, entry, freezer, 20, export=0)
+    assert calls == [("turn_on", LIMIT), ("turn_on", POOL)]
+    await _tick(hass, entry, freezer, 40, export=0)
+    assert _export(hass, "curtailment").state == "1250"
+    assert calls == [("turn_on", LIMIT), ("turn_on", POOL)]  # the limit was never released for it
 
 
 # ----------------------------------------------------------------------

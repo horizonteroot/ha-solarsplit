@@ -66,7 +66,7 @@ class Reason(StrEnum):
     GRID_FILL = "grid_fill"  # its minimum needs the grid: on in one of the cheapest hours planned
     GRID_FILL_NO_PRICE = "grid_fill_no_price"  # same, without prices: in the last hours before the deadline
     GRID_LIMIT = "grid_limit"  # grid fill would take the import over the contracted power less the margin
-    MAINTENANCE = "maintenance"  # the maintenance entity is on, or within its margin: nothing is switched
+    MAINTENANCE = "maintenance"  # a maintenance window is in force: nothing is switched
     SOURCE_CHANGE = "source_change"  # the grid reading has just changed of sensor: nothing is switched yet
     GRID_FEED = "grid_feed"  # a grid-feed load with nothing reserved ahead of it: it is told the real grid
     GRID_FEED_RESERVED = "grid_feed_reserved"  # ...told the real grid plus what the loads ahead still take
@@ -76,6 +76,8 @@ class Reason(StrEnum):
     RUN_REQUEST = "run_request"  # asked to run now: on whatever the surplus
     HOLD = "hold"  # asked not to be switched off for now
     GRID_FILL_URGENT = "grid_fill_urgent"  # its minimum is urgent and may use the grid now
+    # The request that kept it on is over, and neither the sun nor the plan wants it on.
+    REQUEST_END = "request_end"
 
 
 @dataclass(frozen=True)
@@ -240,6 +242,10 @@ class LoadState:
     stop: bool = False
     run: bool = False
     hold: bool = False
+    # A run request or a hold ruled it while it was on, and neither the surplus nor the plan
+    # has taken it since. The engine computes it (Decision.requested); the caller stores it
+    # and passes it back in the next cycle.
+    requested: bool = False
     # Its urgency is hot water at risk: first in the walk, whatever the priorities.
     hot_water: bool = False
     # Place among loads with the same priority in a cooperative session (lower goes first).
@@ -251,6 +257,20 @@ class LoadState:
         return (
             self.regulator is None and self.feed is None and self.managed and self.available
             and (self.stop or ((self.run or (self.hold and self.is_on)) and not self.switched_off and not self.manual))
+        )
+
+    @property
+    def released(self) -> bool:
+        """Whether the request that kept it on is over with nothing else to keep it on.
+
+        Without solar production the surplus decides nothing: a load SolarSplit switched on
+        runs until its request ends, and is then switched off for that reason, never for
+        lack of budget. With production, or in an hour of grid fill, it goes back to its plan.
+        """
+        return (
+            self.requested and self.is_on and self.owned and self.kind is LoadKind.RELAY
+            and self.managed and self.available and not self.manual and not self.switched_off
+            and not self.solar and not self.filling and not self.directed
         )
 
     @property
@@ -384,6 +404,8 @@ class Decision:
     saturated: tuple[str, ...] = ()  # ...for the saturation time already
     feeds: dict[str, VirtualGrid] = field(default_factory=dict)  # grid each grid-feed load is told
     saturated_w: dict[str, float] = field(default_factory=dict)  # W a saturated grid-feed load settled at
+    # Relay loads a request rules while on, or has just released without production
+    requested: tuple[str, ...] = ()
 
 
 def _since(previous: float | None, now: float) -> float:
@@ -431,11 +453,15 @@ def _directed(
     """What the participants' requests ask of their loads, whatever the surplus.
 
     A safety stop switches the load off and keeps it off. A run request switches it on,
-    and a hold keeps it on, unless the import would go over the grid limit.
+    and a hold keeps it on, unless the import would go over the grid limit. A request that
+    ended without solar production switches the load off: that needs no grid reading either.
     """
     desired: dict[str, bool] = {}
     reasons: dict[str, Reason] = {}
     for load in loads:
+        if load.released:
+            desired[load.id], reasons[load.id] = False, Reason.REQUEST_END
+            continue
         if not load.directed:
             continue
         if load.stop:
@@ -456,7 +482,8 @@ def _direct_action(
     """The switch a request needs now, ahead of everything the surplus decides.
 
     A safety stop waits for nothing: no minimum on time, no delay, no settle time, no
-    maintenance hold. A run request waits for the minimum off time of the load only.
+    maintenance hold. A run request waits for the minimum off time of the load only, and
+    the switch-off at its end, or over the power limit, for the minimum on time only.
     """
     for load_id in sorted(desired):
         if reasons[load_id] is Reason.SAFETY_STOP and by_id[load_id].is_on:
@@ -466,17 +493,32 @@ def _direct_action(
     for load_id in sorted(desired):
         load = by_id[load_id]
         since = float("inf") if load.last_change is None else now - load.last_change
-        if reasons[load_id] is Reason.GRID_LIMIT and load.is_on:
+        if reasons[load_id] in (Reason.GRID_LIMIT, Reason.REQUEST_END) and load.is_on:
             if since < load.min_on:
                 reasons[load_id] = Reason.MIN_ON_TIME
                 continue
-            return Action.TURN_OFF, load_id, Reason.GRID_LIMIT
+            return Action.TURN_OFF, load_id, reasons[load_id]
         if reasons[load_id] is Reason.RUN_REQUEST and not load.is_on:
             if since < load.min_off:
                 reasons[load_id] = Reason.MIN_OFF_TIME
                 continue
             return Action.TURN_ON, load_id, Reason.RUN_REQUEST
     return None
+
+
+def _requested(loads: list[LoadState]) -> tuple[str, ...]:
+    """Relay loads that are on because of a request: one rules them, or ended with nothing to take them.
+
+    The mark ends when the load is off, and when the surplus (solar production) or the
+    plan (an hour of grid fill) takes the load over.
+    """
+    return tuple(sorted(
+        load.id for load in loads
+        if load.is_on and load.kind is LoadKind.RELAY and (
+            (load.directed and not load.stop)
+            or (load.requested and not load.solar and not load.filling)
+        )
+    ))
 
 
 def compute_budget(meas: Measurements | None, loads: list[LoadState], cfg: EngineConfig) -> float | None:
@@ -506,7 +548,9 @@ def decide(
     With `hold` (a maintenance window, a grid reading that has just changed of
     sensor) the cycle works out everything as usual, limits included, but no load
     is switched on or off, whatever the cause (surplus, grid fill, global
-    shutdown), and every delay mark resets: the delays start again afterwards.
+    shutdown, a run request or its end, the power limit), in any mode, and every
+    delay mark resets: the delays start again afterwards. Only a safety stop, which
+    protects the device itself, is carried out.
 
     With `direct`, the requests of the participants (a safety stop, a run, a hold) are
     carried out whatever the surplus, also when the cycle is not active (the export is
@@ -514,6 +558,7 @@ def decide(
     """
     budget = compute_budget(meas, loads, cfg)
     by_id = {load.id: load for load in loads}
+    requested = _requested(loads)
     desired, reasons = _directed(loads, meas, cfg) if direct else ({}, {})
     if not active or budget is None:
         if not active:
@@ -523,11 +568,18 @@ def decide(
             released = [load for load in loads if load.regulator and (not load.managed or not load.regulator.auto)]
             base, writes = Reason.GRID_UNKNOWN, _limit_writes(now, released, {})
         if not desired:
-            return Decision(budget, reason=base, writes=writes)
+            return Decision(budget, reason=base, writes=writes, requested=requested)
         act = _direct_action(now, by_id, desired, reasons, hold)
+        if act is None and hold is not None:
+            # The window holds a switch a request asked for: the cycle says so.
+            held = _direct_action(now, by_id, desired, dict(reasons), None)
+            if held is not None:
+                reasons[held[1]] = base = hold
         if act is None:
-            return Decision(budget, reason=base, desired=desired, reasons=reasons, writes=writes)
-        return Decision(budget, act[0], act[1], act[2], desired, reasons, writes=writes)
+            return Decision(
+                budget, reason=base, desired=desired, reasons=reasons, writes=writes, requested=requested
+            )
+        return Decision(budget, act[0], act[1], act[2], desired, reasons, writes=writes, requested=requested)
 
     limits: dict[str, float] = {}
     remaining = budget
@@ -556,8 +608,8 @@ def decide(
     saturated_w: dict[str, float] = {}
     fed = [load for load in loads if load.feed is not None and load.controlled]  # grid-feed loads drawing surplus
     for load in sorted(loads, key=order):
-        if load.id in desired and load.directed:
-            continue  # a participant's request rules it: decided above, outside the budget
+        if load.id in desired and (load.directed or load.released):
+            continue  # a participant's request rules it, or has just ended: decided above, outside the budget
         if not load.managed:
             reasons[load.id] = Reason.UNMANAGED
             continue
@@ -572,6 +624,12 @@ def decide(
             continue
         if load.manual:
             reasons[load.id] = Reason.MANUAL
+            continue
+        if load.released:
+            # Its request is over and there is no production: off because the request ended,
+            # whatever the budget says. The surplus decides nothing at night.
+            desired[load.id] = False
+            reasons[load.id] = Reason.REQUEST_END
             continue
         if load.shutdown:
             desired[load.id] = False
@@ -759,7 +817,7 @@ def decide(
         return Decision(
             budget, action, load_id, reason, desired, reasons, on_since, off_since,
             limits, _limit_writes(now, loads, limits, meas, cfg, tuple(saturated)), reached, saturated_since,
-            tuple(sorted(saturated)), feeds, saturated_w,
+            tuple(sorted(saturated)), feeds, saturated_w, requested,
         )
 
     if (act := _direct_action(now, by_id, desired, reasons, hold)) is not None:
@@ -781,7 +839,9 @@ def decide(
                 continue
             # A global shutdown or the end of the season is deliberate, not a passing
             # cloud: no off delay, but the minimum on time still protects compressors.
-            deliberate = load.shutdown or load.season_off or reasons[load.id] is Reason.GRID_LIMIT
+            deliberate = load.shutdown or load.season_off or reasons[load.id] in (
+                Reason.GRID_LIMIT, Reason.REQUEST_END
+            )
             if not deliberate and now - off_since[load.id] < load.off_delay:
                 reasons[load.id] = Reason.OFF_DELAY
                 continue

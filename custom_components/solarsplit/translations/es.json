@@ -182,7 +182,8 @@
           "export_min_power": "Potencia de exportación sobrante",
           "export_condition": "Entidad de condición",
           "export_measure_interval": "Liberar para medir cada",
-          "export_measure_time": "Duración de la liberación para medir"
+          "export_measure_time": "Duración de la liberación para medir",
+          "export_use_curtailed": "Usar la potencia recortada como presupuesto"
         },
         "data_description": {
           "export_mode": "Apagado: como hasta ahora, la entidad de exportación limitada (si la hay) solo pausa el bucle. Seguir: otro limita la exportación; SolarSplit no toca el inversor y sigue repartiendo sondeando cargas. Gestionar: SolarSplit decide cuándo limitar y lo hace con el actuador de abajo.",
@@ -204,7 +205,8 @@
           "export_min_power": "Modo gestionar. Exportación a partir de la cual cuenta ese tiempo.",
           "export_condition": "Modo gestionar, opcional. Mientras esta entidad esté apagada, o no se pueda leer, no se limita la exportación.",
           "export_measure_interval": "Modo gestionar. Mientras se limita, la exportación se libera una ventana corta al menos con esta frecuencia, para medir el excedente real y repartirlo; también en cuanto una carga empieza a querer sol.",
-          "export_measure_time": "Modo gestionar. Lo que dura esa ventana; se alarga mientras alguna carga pueda coger lo que se exporta."
+          "export_measure_time": "Modo gestionar. Lo que dura esa ventana; se alarga mientras alguna carga pueda coger lo que se exporta.",
+          "export_use_curtailed": "Modo gestionar. Mientras la exportación está limitada, la potencia que se estima que el inversor está recortando se ofrece a las cargas como excedente, para que una carga que espera se lleve ese sol antes de que se recorte: primero las cargas, después el recorte. La oferta crece con una rampa y se retira si la red importa. Desactivado: las cargas solo reciben el excedente real medido en las liberaciones para medir."
         }
       },
       "export_entity_unused": {
@@ -716,6 +718,7 @@
               "starting": "Arrancando: esperando a que sus entidades de entrada tengan estado",
               "safety_stop": "Parada por seguridad",
               "run_request": "Marcha pedida",
+              "request_end": "Su petición ha terminado",
               "hold": "Retenida encendida por petición",
               "grid_fill_urgent": "Mínimo urgente con red"
             }
@@ -787,6 +790,7 @@
               "starting": "Arrancando: esperando a que sus entidades de entrada tengan estado",
               "safety_stop": "Parada por seguridad",
               "run_request": "Marcha pedida",
+              "request_end": "Su petición ha terminado",
               "hold": "Retenida encendida por petición",
               "grid_fill_urgent": "Mínimo urgente con red"
             }
@@ -941,6 +945,7 @@
           "starting": "Arrancando: esperando a que sus entidades de entrada tengan estado",
           "safety_stop": "Parada por seguridad",
           "run_request": "Marcha pedida",
+          "request_end": "Su petición ha terminado",
           "hold": "Retenida encendida por petición",
           "grid_fill_urgent": "Mínimo urgente con red"
         }

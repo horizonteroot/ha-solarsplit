@@ -182,7 +182,8 @@
           "export_min_power": "Leftover export power",
           "export_condition": "Condition entity",
           "export_measure_interval": "Release to measure every",
-          "export_measure_time": "Length of a release to measure"
+          "export_measure_time": "Length of a release to measure",
+          "export_use_curtailed": "Use curtailed power as budget"
         },
         "data_description": {
           "export_mode": "Off: as before, the export-limited entity (if any) only pauses the loop. Follow: something else limits the export; SolarSplit does not touch the inverter and keeps sharing by probing loads. Manage: SolarSplit decides when to limit and does it with the actuator below.",
@@ -204,7 +205,8 @@
           "export_min_power": "Manage mode. Export above which that time counts.",
           "export_condition": "Manage mode, optional. While this entity is off, or cannot be read, the export is not limited.",
           "export_measure_interval": "Manage mode. While limited, the export is released for a short window at least this often, to measure the real surplus and share it; also as soon as a load starts to want the sun.",
-          "export_measure_time": "Manage mode. How long that window lasts; it is held longer while a load can still take what is exported."
+          "export_measure_time": "Manage mode. How long that window lasts; it is held longer while a load can still take what is exported.",
+          "export_use_curtailed": "Manage mode. While the export is limited, the power the inverter is estimated to hold back is offered to the loads as surplus, so a load that is waiting takes that sun before it is curtailed: loads first, curtailment after. The offer grows with a ramp and is withdrawn if the grid imports. Off: the loads only get the real surplus measured in the releases to measure."
         }
       },
       "export_entity_unused": {
@@ -716,6 +718,7 @@
               "starting": "Starting: waiting for its input entities to have a state",
               "safety_stop": "Stopped for safety",
               "run_request": "Asked to run now",
+              "request_end": "Its request has ended",
               "hold": "Held on by request",
               "grid_fill_urgent": "Urgent minimum from the grid"
             }
@@ -787,6 +790,7 @@
               "starting": "Starting: waiting for its input entities to have a state",
               "safety_stop": "Stopped for safety",
               "run_request": "Asked to run now",
+              "request_end": "Its request has ended",
               "hold": "Held on by request",
               "grid_fill_urgent": "Urgent minimum from the grid"
             }
@@ -941,6 +945,7 @@
           "starting": "Starting: waiting for its input entities to have a state",
           "safety_stop": "Stopped for safety",
           "run_request": "Asked to run now",
+          "request_end": "Its request has ended",
           "hold": "Held on by request",
           "grid_fill_urgent": "Urgent minimum from the grid"
         }

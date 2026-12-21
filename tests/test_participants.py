@@ -28,6 +28,7 @@ from custom_components.solarsplit.const import (
     CONF_MIN_ENTITY,
     CONF_MIN_ON,
     CONF_OFF_DELAY,
+    CONF_SOLAR_ENTITY,
     CONF_TARGET_ENTITY,
     CONF_URGENCY_PRIORITY,
     DOMAIN,
@@ -47,12 +48,14 @@ from .test_coordinator import (
     _sid,
     _state,
 )
+from .test_maintenance import UPTIME, _device_with_uptime
 
 SPA = "spakeeper"  # a domain SolarSplit has never heard of
 SPA_ID = "01KPEERSPAKEEPER0000000000"
 PUMP = _sid(POOL)
 MINIMUM = "sensor.pump_minimum_hours"
 MAXIMUM = "sensor.pump_maximum_hours"
+SUN = "binary_sensor.solar_production"
 
 
 class FakeParticipant:
@@ -386,6 +389,137 @@ async def test_run_request_of_30_minutes_without_sun(hass: HomeAssistant, freeze
     assert calls[-1] == ("turn_on", POOL)
 
 
+async def _night(
+    hass: HomeAssistant, **pump: Any
+) -> tuple[MockConfigEntry, FakeParticipant, list[tuple[str, str]]]:
+    """No solar production, and the pump with the times of a real one: 15 min on at least, 2 min of off delay."""
+    hass.states.async_set(SUN, "off")
+    entry, spa, calls = await _linked(
+        hass, pump={CONF_MIN_ON: 15, CONF_OFF_DELAY: 120, **pump}, **{CONF_SOLAR_ENTITY: SUN},
+    )
+    assert _state(hass, entry, "mode") == "no_solar"
+    return entry, spa, calls
+
+
+def _last(hass: HomeAssistant, entry: MockConfigEntry) -> tuple[str, str, str]:
+    attributes = hass.states.get(_entity(hass, f"{entry.entry_id}_last_decision")).attributes
+    return attributes["last_action"], attributes["last_load"], attributes["last_reason"]
+
+
+async def test_a_run_request_at_night_runs_until_it_ends_whatever_the_budget(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """A real night: the house importing 1.2 kW, the pump asked to run. It was switched off for
+    `no_budget` two minutes after the request ended; now nothing but the end of the request stops it."""
+    entry, spa, calls = await _night(hass)
+    spa.send("run_request", id="boost", action="start", duration_s=2400, reason="boost")
+    await hass.async_block_till_done()
+    assert calls == [("turn_on", POOL)] and _last(hass, entry) == ("turn_on", "Pool", "run_request")
+
+    for minute in range(1, 40):  # every minute for 39 minutes, well past the 27 of that night
+        await _advance(hass, freezer, entry, 60, imp=1690, spa=spa)
+        assert calls == [("turn_on", POOL)], minute
+        assert _state(hass, entry, "mode") == "no_solar"
+        assert float(_state(hass, entry, "budget")) < -1000
+        assert _state(hass, entry, "load_reason", POOL) == "run_request"
+    assert _memory(entry).requested is True
+
+    await _advance(hass, freezer, entry, 65, imp=1690, spa=spa)  # the 40 minutes are over
+    assert calls == [("turn_on", POOL), ("turn_off", POOL)]
+    assert _last(hass, entry) == ("turn_off", "Pool", "request_end")
+    assert spa.results("run_request") == [("accepted", None), ("ended", "completed")]
+    # One notice, for the end of the request: never one for a surplus that was never there.
+    assert [notice["reason"] for notice in spa.sent("stop_notice")] == ["request_end"]
+    await _advance(hass, freezer, entry, 60, imp=1230, spa=spa)
+    memory = _memory(entry)
+    assert memory.requested is False and memory.switched_off is False and memory.managed is True
+    assert _state(hass, entry, "load_reason", POOL) == "no_solar"
+    assert spa.sent("load_state")[-1]["on"] is False and spa.sent("load_state")[-1]["managed"] is True
+
+
+async def test_a_reading_run_at_night_ends_when_it_ends_not_two_minutes_later(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """25 minutes asked: off at 25, for `request_end`, without the off delay of a load that lost its surplus."""
+    entry, spa, calls = await _night(hass)
+    spa.send("run_request", id="reading", action="start", duration_s=1500, reason="reading")
+    await hass.async_block_till_done()
+    await _advance(hass, freezer, entry, 1495, imp=1690, spa=spa)
+    assert calls == [("turn_on", POOL)] and _state(hass, entry, "load_reason", POOL) == "run_request"
+    await _advance(hass, freezer, entry, 10, imp=1690, spa=spa)
+    assert calls == [("turn_on", POOL), ("turn_off", POOL)]
+    assert _last(hass, entry) == ("turn_off", "Pool", "request_end")
+
+
+async def test_withdrawing_a_run_request_at_night_switches_the_pump_off(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Cancelled: off for that reason once the minimum on time allows it. Not managed: left as it is."""
+    entry, spa, calls = await _night(hass)
+    spa.send("run_request", id="boost", action="start", duration_s=7200, reason="boost")
+    await hass.async_block_till_done()
+    await _advance(hass, freezer, entry, 600, imp=1690, spa=spa)
+    spa.send("run_request", id="boost", action="cancel")
+    await hass.async_block_till_done()
+    await _cycle(hass, entry, imp=1690)
+    assert calls == [("turn_on", POOL)] and _state(hass, entry, "load_reason", POOL) == "min_on_time"
+    await _advance(hass, freezer, entry, 305, imp=1690, spa=spa)
+    assert calls == [("turn_on", POOL), ("turn_off", POOL)]
+    assert _last(hass, entry) == ("turn_off", "Pool", "request_end")
+    assert spa.results() == [("accepted", None), ("ended", "cancelled")]
+
+    # Again, and this time the user takes the pump out of SolarSplit's hands meanwhile.
+    await _advance(hass, freezer, entry, 600, imp=1230, spa=spa)
+    spa.send("run_request", id="boost", action="start", duration_s=1200, reason="boost")
+    await hass.async_block_till_done()
+    assert calls[-1] == ("turn_on", POOL)
+    await _advance(hass, freezer, entry, 600, imp=1690, spa=spa)
+    entry.runtime_data.set_managed(PUMP, False)
+    await _advance(hass, freezer, entry, 1200, imp=1690, spa=spa)
+    assert calls[-1] == ("turn_on", POOL) and hass.states.get(POOL).state == "on"
+    assert _state(hass, entry, "load_reason", POOL) == "unmanaged"
+
+
+async def test_maintenance_holds_the_requests_of_a_participant_too(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """The pump's device restarts at night (a real case): nothing is switched until its margin ends,
+    neither the end of a run request nor the start of a new one."""
+    _device_with_uptime(hass, "2026-12-20T20:12:36+00:00")
+    entry, spa, calls = await _night(hass)
+    spa.send("run_request", id="reading", action="start", duration_s=1500, reason="reading")
+    await hass.async_block_till_done()
+    await _advance(hass, freezer, entry, 1440, imp=1690, spa=spa)
+    assert calls == [("turn_on", POOL)]
+
+    hass.states.async_set(UPTIME, dt_util.utcnow().isoformat())  # it restarts a minute before the end
+    await _advance(hass, freezer, entry, 120, imp=1690, spa=spa)
+    decision = hass.states.get(_entity(hass, f"{entry.entry_id}_last_decision"))
+    assert (decision.state, decision.attributes["reason"]) == ("none", "maintenance")
+    assert decision.attributes["maintenance"] == "restart"
+    assert calls == [("turn_on", POOL)] and _state(hass, entry, "load_reason", POOL) == "maintenance"
+    for _ in range(8):
+        await _advance(hass, freezer, entry, 60, imp=1690, spa=spa)
+        assert calls == [("turn_on", POOL)]
+        assert hass.states.get(_entity(hass, f"{entry.entry_id}_last_decision")).state == "none"
+    await _advance(hass, freezer, entry, 65, imp=1690, spa=spa)  # ten minutes after the restart
+    assert calls == [("turn_on", POOL), ("turn_off", POOL)]
+    assert _last(hass, entry) == ("turn_off", "Pool", "request_end")
+
+    # A new request inside another window: accepted, and switched on only once the window ends.
+    await _advance(hass, freezer, entry, 900, imp=1230, spa=spa)
+    hass.states.async_set(UPTIME, dt_util.utcnow().isoformat())
+    await _cycle(hass, entry, imp=1230)
+    spa.send("run_request", id="boost", action="start", duration_s=3600, reason="boost")
+    await hass.async_block_till_done()
+    assert spa.results("run_request")[-1] == ("accepted", None)
+    await _advance(hass, freezer, entry, 540, imp=1230, spa=spa)
+    assert calls[-1] == ("turn_off", POOL)
+    assert _state(hass, entry, "load_reason", POOL) == "maintenance"
+    await _advance(hass, freezer, entry, 65, imp=1230, spa=spa)
+    assert calls[-1] == ("turn_on", POOL) and _last(hass, entry) == ("turn_on", "Pool", "run_request")
+
+
 async def test_cancelling_a_run_request_switches_the_pump_off(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
     entry, spa, calls = await _linked(hass)
     spa.send("run_request", id="boost", action="start", duration_s=3600, reason="boost")
@@ -709,6 +843,8 @@ async def test_cooperative_order_decides_a_tie(hass: HomeAssistant) -> None:
 
 async def test_outside_cooperative_everything_is_as_before(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
     """Proposed: the entities rule, the requests are not even answered, the pump follows the surplus."""
+    # In the morning: late in the day the plan would fill the five hours missing from the grid at once.
+    freezer.move_to(dt_util.start_of_local_day() + timedelta(hours=10))
     hass.states.async_set(MINIMUM, "5")
     entry, spa, calls = await _linked(hass, cooperative=False, pump={CONF_MIN_ENTITY: MINIMUM})
     assert _session(entry).state == "proposed"
