@@ -72,7 +72,7 @@
           "solar_off_delay": "Seconds the reading must show no production (PV below the threshold, entity off or unknown), without a break, before SolarSplit enters the mode without solar production. A reading that blinks for one cycle changes nothing. 0: at once.",
           "maintenance_entity": "Script, input boolean, binary sensor or switch that is on while devices are being updated (for example the script that updates every ESPHome device). From the moment it is on, and for the margin after it goes off, SolarSplit switches no load on or off (not for surplus, grid fill, a daily objective or the global condition): the loads stay as they are, and the switch-on and switch-off delays start again afterwards. It does not learn from the readings either (base load and surplus per hour, power from the circuit, saturation of regulable loads). Without it, a device of a load that goes unavailable and comes back within 15 minutes, or restarts, opens the same window for learning only: decisions go on.",
           "maintenance_margin": "Minutes the maintenance window lasts after the entity goes off, a device comes back or restarts: devices restart after their update. With the maintenance entity, no load is switched during the margin either.",
-          "cooperative_mode": "Off by default. SolarSplit coordinates with the integrations that manage one of its loads (TankWise on the water heater, PoolWise on the filtration pump, any other one that speaks docs/coordination-protocol.md) by exchanging messages on the Home Assistant bus. It only takes effect with an integration that also has its own cooperative mode on; one option here covers all of them. With TankWise, its urgency and what the tank can take replace what SolarSplit works out by itself. With PoolWise, its daily need replaces the objective entities of the pump, and SolarSplit is the only one that switches it: it runs the pump when PoolWise asks for it (a boost, a dose, a reading, frost) and stops it at once on a safety stop.",
+          "cooperative_mode": "Off by default. SolarSplit coordinates with the integrations that manage one of its loads (TankWise on the water heater, PoolWise on the filtration pump, any other one that speaks docs/coordination-protocol.md) by exchanging messages on the Home Assistant bus. It only takes effect with an integration that also has its own cooperative mode on; one option here covers all of them. With TankWise, its urgency and what the tank can take replace what SolarSplit works out by itself; while TankWise heats with a grid allowance (a planned grid heating that takes the sun there is and only the rest from the grid), that import is not a lack of surplus, so SolarSplit switches nothing off for it and raises the heater's limit to make room for it; and while TankWise wants no sun (the home is away), the heater's limit goes to its minimum and the surplus goes to the next loads. With PoolWise, its daily need replaces the objective entities of the pump, and SolarSplit is the only one that switches it: it runs the pump when PoolWise asks for it (a boost, a dose, a reading, frost) and stops it at once on a safety stop.",
           "cooperative_order": "Only in cooperative mode, when a load a participant switches through SolarSplit (the filtration pump of PoolWise) and a regulable load of another participant (the water heater of TankWise) have the same priority: which one takes the surplus first. The priorities of the loads still rule when they differ, and hot water at risk always goes first whatever is chosen here.",
           "score_use_weight": "Weight of the Solar use percentage in the Day score sensor (see docs/metrics.md). Only the proportion between the two weights matters: 60 and 40 is the same as 3 and 2. It changes nothing in how the surplus is shared.",
           "score_objectives_weight": "Weight of the Objectives met percentage in the Day score sensor. When one of the two percentages is unknown, the other one is the whole score. With both weights at 0 the score is their plain mean."
@@ -153,7 +153,7 @@
           "solar_off_delay": "Seconds the reading must show no production (PV below the threshold, entity off or unknown), without a break, before SolarSplit enters the mode without solar production. A reading that blinks for one cycle changes nothing. 0: at once.",
           "maintenance_entity": "Script, input boolean, binary sensor or switch that is on while devices are being updated (for example the script that updates every ESPHome device). From the moment it is on, and for the margin after it goes off, SolarSplit switches no load on or off (not for surplus, grid fill, a daily objective or the global condition): the loads stay as they are, and the switch-on and switch-off delays start again afterwards. It does not learn from the readings either (base load and surplus per hour, power from the circuit, saturation of regulable loads). Without it, a device of a load that goes unavailable and comes back within 15 minutes, or restarts, opens the same window for learning only: decisions go on.",
           "maintenance_margin": "Minutes the maintenance window lasts after the entity goes off, a device comes back or restarts: devices restart after their update. With the maintenance entity, no load is switched during the margin either.",
-          "cooperative_mode": "Off by default. SolarSplit coordinates with the integrations that manage one of its loads (TankWise on the water heater, PoolWise on the filtration pump, any other one that speaks docs/coordination-protocol.md) by exchanging messages on the Home Assistant bus. It only takes effect with an integration that also has its own cooperative mode on; one option here covers all of them. With TankWise, its urgency and what the tank can take replace what SolarSplit works out by itself. With PoolWise, its daily need replaces the objective entities of the pump, and SolarSplit is the only one that switches it: it runs the pump when PoolWise asks for it (a boost, a dose, a reading, frost) and stops it at once on a safety stop.",
+          "cooperative_mode": "Off by default. SolarSplit coordinates with the integrations that manage one of its loads (TankWise on the water heater, PoolWise on the filtration pump, any other one that speaks docs/coordination-protocol.md) by exchanging messages on the Home Assistant bus. It only takes effect with an integration that also has its own cooperative mode on; one option here covers all of them. With TankWise, its urgency and what the tank can take replace what SolarSplit works out by itself; while TankWise heats with a grid allowance (a planned grid heating that takes the sun there is and only the rest from the grid), that import is not a lack of surplus, so SolarSplit switches nothing off for it and raises the heater's limit to make room for it; and while TankWise wants no sun (the home is away), the heater's limit goes to its minimum and the surplus goes to the next loads. With PoolWise, its daily need replaces the objective entities of the pump, and SolarSplit is the only one that switches it: it runs the pump when PoolWise asks for it (a boost, a dose, a reading, frost) and stops it at once on a safety stop.",
           "cooperative_order": "Only in cooperative mode, when a load a participant switches through SolarSplit (the filtration pump of PoolWise) and a regulable load of another participant (the water heater of TankWise) have the same priority: which one takes the surplus first. The priorities of the loads still rule when they differ, and hot water at risk always goes first whatever is chosen here.",
           "score_use_weight": "Weight of the Solar use percentage in the Day score sensor (see docs/metrics.md). Only the proportion between the two weights matters: 60 and 40 is the same as 3 and 2. It changes nothing in how the surplus is shared.",
           "score_objectives_weight": "Weight of the Objectives met percentage in the Day score sensor. When one of the two percentages is unknown, the other one is the whole score. With both weights at 0 the score is their plain mean."
@@ -719,6 +719,7 @@
               "safety_stop": "Stopped for safety",
               "run_request": "Asked to run now",
               "request_end": "Its request has ended",
+              "opt_out": "The water heater's manager wants no sun for now",
               "hold": "Held on by request",
               "grid_fill_urgent": "Urgent minimum from the grid"
             }
@@ -791,6 +792,7 @@
               "safety_stop": "Stopped for safety",
               "run_request": "Asked to run now",
               "request_end": "Its request has ended",
+              "opt_out": "The water heater's manager wants no sun for now",
               "hold": "Held on by request",
               "grid_fill_urgent": "Urgent minimum from the grid"
             }
@@ -835,6 +837,12 @@
           },
           "participants": {
             "name": "Participants"
+          },
+          "grid_allowance": {
+            "name": "Grid allowance"
+          },
+          "solar_opt_out": {
+            "name": "Sun refused"
           }
         }
       },
@@ -946,6 +954,7 @@
           "safety_stop": "Stopped for safety",
           "run_request": "Asked to run now",
           "request_end": "Its request has ended",
+          "opt_out": "The water heater's manager wants no sun for now",
           "hold": "Held on by request",
           "grid_fill_urgent": "Urgent minimum from the grid"
         }

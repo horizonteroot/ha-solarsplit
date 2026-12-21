@@ -286,6 +286,32 @@ grid-feed loads); without `accepts_heat`, `max_w` 0 marks the load saturated at 
 every cycle it sends `solar_state`, `power_margin`, `solar_allocation` and `surplus_forecast`, as
 before. The ownership of the regulator is still only defined.
 
+The participant on the water heater can ask two things (`_on_heater_request`, answered at once with
+`request_result`, then a cycle is run). They live in the coordinator (`allowance`, `opt_out`), are
+never saved, and end with their session, on a hello, at their `until` and when SolarSplit cannot
+carry them out (shadow, paused, the load not managed or unavailable: `_heater_reject`,
+`_update_heater_requests`).
+
+- **Grid allowance** (`LoadState.allowance_w`, only for the first of the heater's loads). The
+  import the participant's plan allows is not a lack of surplus. The budget is not touched: it is
+  the true sun, whatever part of the heater's power comes from the grid. The engine works out the
+  authorized import (`LoadState.allowed`: the smallest of the allowance, the import and what the
+  heater draws) and adds it as slack only to the stay-on check of the relay loads behind the heater
+  in the walk (all of them when the heater is outside the walk), never to switch one on. The
+  heater's limit is what the walk gives it plus the allowance, capped at its maximum; it is not
+  saturated while the allowance lasts; and a grid-feed load is told the grid less that import
+  (`VirtualGrid.allowed`). The house's power limit is checked at every grant, not every cycle
+  (`_allowance_room`: the limit less what the rest of the house imports): the allowance is trimmed
+  to the room, or rejected under `ALLOWANCE_MIN` (50 W). `solar_allocation` and the heater's solar
+  energy of the day leave the authorized import out.
+- **Solar opt-out** (`LoadState.opt_out`, for every load of the heater, and only without an
+  allowance in force). `LoadState.refusing` is true for a managed, available load whose regulator
+  is in its automatic mode: the engine then gives it its minimum limit, the reason `OPT_OUT`,
+  marks it saturated and claims nothing for it. The check goes right after the manual mode and
+  before the global condition, the season and the eligibility, so the participant's wish rules over
+  conditions that would leave the load unlimited; in a cycle that walks nothing (paused by the
+  mode, grid unknown) the limit is still closed.
+
 **Switched profile (PoolWise, or any participant of a relay load).** `switched` maps each relay
 load to its cooperative session.
 

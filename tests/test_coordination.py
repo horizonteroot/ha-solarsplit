@@ -352,7 +352,8 @@ def _view(entry: MockConfigEntry, entity: str):
 
 async def test_hello_announces_the_data_messages(hass: HomeAssistant) -> None:
     """SolarSplit implements every data message of version 1: the nine of the water heater, as
-    always, and since 0.13.0 those of the switched profile and the common ones."""
+    always, since 0.13.0 those of the switched profile and the common ones, and since 0.14.0
+    the heater's grid allowance and its refusal of the sun."""
     peer = FakeTankWise(hass)
     await _setup_heater(hass, **{CONF_COOPERATIVE_MODE: True})
     (hello,) = peer.sent("hello")
@@ -360,7 +361,7 @@ async def test_hello_announces_the_data_messages(hass: HomeAssistant) -> None:
     assert set(ALL_DATA) <= set(capabilities)
     assert set(capabilities) - set(ALL_DATA) == {
         "load_need", "run_request", "hold", "safety_stop", "request_result", "load_state", "load_plan",
-        "stop_notice",
+        "stop_notice", "grid_allowance", "solar_opt_out",
     }
 
 

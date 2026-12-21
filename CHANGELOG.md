@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.14.0 (2026-12-21)
+
+Two things the water heater can now ask of SolarSplit in cooperative mode, for a heater behind a diverter managed with TankWise. Both are new messages of the [coordination protocol](docs/coordination-protocol.md), each one its own capability, so nothing changes with an older TankWise.
+
+### Added
+
+- **Grid allowance** (`grid_allowance`, from TankWise 0.30.0). A grid heating TankWise plans in hours with sun runs with the diverter in automatic, so it takes the surplus there is and only the rest from the grid. SolarSplit took that import for a lack of surplus: it would have switched off the loads behind the heater, and its limit of the diverter held the import back, which is why TankWise did not use its allowance in cooperative mode. Now TankWise says how many watts it allows and until when, and while that is in force:
+  - the authorized import (the smallest of the watts accepted, the import measured and what the heater draws) does not switch off the relay loads behind the heater. It never switches a load on;
+  - the power the heater leaves free is not handed out to other loads, and a grid-feed load is told the grid without that import;
+  - the heater's limit is raised to what SolarSplit assigns it plus the allowance, never over its maximum, and goes back to normal at the end;
+  - the house's power limit (contracted power less the grid margin) is respected: the allowance is accepted for the room there is (`trimmed`, with the watts accepted) or rejected (`grid_limit`) with room for less than 50 W;
+  - it ends when TankWise releases it, at its `until`, on a new hello, and when the session is lost or leaves cooperative. It is rejected, or ended, in shadow mode, with the master switch off, and with the heater's **Manage** off or its entities unavailable.
+- **Solar opt-out** (`solar_opt_out`, from TankWise 0.30.0). TankWise can say that the water heater wants no sun for now (the home is empty and its option *Heat with the sun with the home empty* is off). While it is active the heater is saturated at once, nothing is reserved for it, its limit goes to its minimum, and the surplus goes to the next loads or to the grid. It never holds a heating from the grid back: it is not applied while the diverter is in manual mode nor during a grid allowance, and TankWise withdraws it before any grid heating. It ends when TankWise withdraws it, at its `until` if it has one, on a new hello, and when the session is lost or leaves cooperative.
+- New reason `opt_out` (*The water heater's manager wants no sun for now*), in English and Spanish, in the load's **Reason** sensor, in **Last decision** and in the card.
+- The **Coordination** sensor shows the requests in force in the attributes `grid_allowance` (`id`, `asked_w`, `watts`, `until`) and `solar_opt_out` (`reason`, `until`).
+- `request_result` also answers these two requests, with the new optional field `watts` (the import accepted).
+
+### Changed
+
+- **The opt-out rules over the heater's own conditions.** The global condition is a condition of each load: with it off, a heater that respects it is no longer limited (its maximum is given back, its power is not counted as assigned surplus, nothing is reserved for it), so the diverter takes the surplus it finds on its own. That has not changed and is now written in the protocol. With a solar opt-out active the limit is closed instead, whatever the global condition, the season or the usage condition say.
+- The sun allocated to the heater (`solar_allocation`) and its solar energy of the day leave out the import of a grid allowance.
+- The help of **Cooperative mode** says what the water heater can ask for.
+
+### When updating
+
+- **Update both: SolarSplit 0.14.0 and TankWise 0.30.0.** Each one works with an older version of the other, but then neither request is used: a planned grid heating runs in manual mode at full power in cooperative mode, and *Heat with the sun with the home empty* does nothing there, as before.
+- **Nothing to configure in SolarSplit**: no new option. In TankWise, the grid allowance needs its *Regulator grid target* and *Use grid allowance during solar hours* (on by default), and the opt-out its option *Heat with the sun with the home empty* switched off.
+- For the opt-out to close the diverter, SolarSplit must be acting on the heater: shadow mode off, the master switch on and the heater's **Manage** on. Otherwise it answers that it cannot and TankWise switches the regulator output off itself, if it has that switch.
+- The house's power limit only trims an allowance when the contracted power is configured.
+- An automation or a template that lists the reasons of a load may want to know the new value `opt_out`.
+
 ## 0.13.1 (2026-12-21)
 
 Three faults seen on a real installation between 17 and 21 December (a 6 kW array, a pool pump coordinated with PoolWise in cooperative mode, a water heater with TankWise, and the export limited by price with a switch).

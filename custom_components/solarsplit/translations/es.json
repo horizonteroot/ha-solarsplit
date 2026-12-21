@@ -72,7 +72,7 @@
           "solar_off_delay": "Segundos seguidos que la lectura debe indicar que no hay producción (FV por debajo del umbral, entidad apagada o desconocida) antes de que SolarSplit entre en el modo sin sol. Una lectura que parpadea durante un ciclo no cambia nada. 0: al instante.",
           "maintenance_entity": "Script, input boolean, sensor binario o interruptor encendido mientras se actualizan dispositivos (por ejemplo el script que actualiza todos los dispositivos ESPHome). Desde que se enciende, y durante el margen posterior a que se apague, SolarSplit no enciende ni apaga ninguna carga (ni por excedente, ni por llenado con red, ni por objetivo diario, ni por la condición global): las cargas se quedan como estén, y los retardos de encendido y apagado empiezan de nuevo al acabar. Tampoco aprende de las lecturas (consumo base y excedente por hora, potencia por circuito, saturación de las regulables). Sin ella, un dispositivo de una carga que pasa a no disponible y vuelve en menos de 15 minutos, o se reinicia, abre la misma ventana solo para el aprendizaje: las decisiones siguen.",
           "maintenance_margin": "Minutos que dura la ventana de mantenimiento después de que la entidad se apague, un dispositivo vuelva o se reinicie: los dispositivos se reinician tras actualizarse. Con la entidad de mantenimiento, durante el margen tampoco se enciende ni se apaga ninguna carga.",
-          "cooperative_mode": "Desactivado por defecto. SolarSplit se coordina con las integraciones que gestionan una de sus cargas (TankWise en el termo, PoolWise en la depuradora, cualquier otra que hable docs/coordination-protocol.md) intercambiando mensajes por el bus de Home Assistant. Solo tiene efecto con una integración que también tenga activado su propio modo cooperativo; esta opción vale para todas. Con TankWise, su urgencia y lo que admite el depósito sustituyen a lo que SolarSplit calcula por su cuenta. Con PoolWise, su necesidad diaria sustituye a las entidades del objetivo de la bomba, y SolarSplit es la única que la enciende y la apaga: la pone en marcha cuando PoolWise lo pide (un Boost, una dosis, una lectura, heladas) y la para al instante con una parada de seguridad.",
+          "cooperative_mode": "Desactivado por defecto. SolarSplit se coordina con las integraciones que gestionan una de sus cargas (TankWise en el termo, PoolWise en la depuradora, cualquier otra que hable docs/coordination-protocol.md) intercambiando mensajes por el bus de Home Assistant. Solo tiene efecto con una integración que también tenga activado su propio modo cooperativo; esta opción vale para todas. Con TankWise, su urgencia y lo que admite el depósito sustituyen a lo que SolarSplit calcula por su cuenta; mientras TankWise calienta con una importación autorizada (un tramo de red planificado que aprovecha el sol que haya y toma de la red solo el resto), esa importación no cuenta como falta de excedente, así que SolarSplit no apaga nada por ella y sube el límite del termo para dejarle sitio; y mientras TankWise no quiere sol (la casa está vacía), el límite del termo baja a su mínimo y el excedente pasa a las cargas siguientes. Con PoolWise, su necesidad diaria sustituye a las entidades del objetivo de la bomba, y SolarSplit es la única que la enciende y la apaga: la pone en marcha cuando PoolWise lo pide (un Boost, una dosis, una lectura, heladas) y la para al instante con una parada de seguridad.",
           "cooperative_order": "Solo en modo cooperativo, cuando una carga que un participante conmuta a través de SolarSplit (la depuradora de PoolWise) y una carga regulable de otro participante (el termo de TankWise) tienen la misma prioridad: cuál se lleva antes el excedente. Si las prioridades de las cargas son distintas, mandan ellas, y el agua caliente en riesgo va siempre primero se elija lo que se elija aquí.",
           "score_use_weight": "Peso del porcentaje Aprovechamiento solar en el sensor Puntuación del día (ver docs/metrics.md). Solo importa la proporción entre los dos pesos: 60 y 40 es lo mismo que 3 y 2. No cambia nada en cómo se reparte el excedente.",
           "score_objectives_weight": "Peso del porcentaje Objetivos cumplidos en el sensor Puntuación del día. Cuando uno de los dos porcentajes es desconocido, el otro es toda la puntuación. Con los dos pesos a 0 la puntuación es su media simple."
@@ -153,7 +153,7 @@
           "solar_off_delay": "Segundos seguidos que la lectura debe indicar que no hay producción (FV por debajo del umbral, entidad apagada o desconocida) antes de que SolarSplit entre en el modo sin sol. Una lectura que parpadea durante un ciclo no cambia nada. 0: al instante.",
           "maintenance_entity": "Script, input boolean, sensor binario o interruptor encendido mientras se actualizan dispositivos (por ejemplo el script que actualiza todos los dispositivos ESPHome). Desde que se enciende, y durante el margen posterior a que se apague, SolarSplit no enciende ni apaga ninguna carga (ni por excedente, ni por llenado con red, ni por objetivo diario, ni por la condición global): las cargas se quedan como estén, y los retardos de encendido y apagado empiezan de nuevo al acabar. Tampoco aprende de las lecturas (consumo base y excedente por hora, potencia por circuito, saturación de las regulables). Sin ella, un dispositivo de una carga que pasa a no disponible y vuelve en menos de 15 minutos, o se reinicia, abre la misma ventana solo para el aprendizaje: las decisiones siguen.",
           "maintenance_margin": "Minutos que dura la ventana de mantenimiento después de que la entidad se apague, un dispositivo vuelva o se reinicie: los dispositivos se reinician tras actualizarse. Con la entidad de mantenimiento, durante el margen tampoco se enciende ni se apaga ninguna carga.",
-          "cooperative_mode": "Desactivado por defecto. SolarSplit se coordina con las integraciones que gestionan una de sus cargas (TankWise en el termo, PoolWise en la depuradora, cualquier otra que hable docs/coordination-protocol.md) intercambiando mensajes por el bus de Home Assistant. Solo tiene efecto con una integración que también tenga activado su propio modo cooperativo; esta opción vale para todas. Con TankWise, su urgencia y lo que admite el depósito sustituyen a lo que SolarSplit calcula por su cuenta. Con PoolWise, su necesidad diaria sustituye a las entidades del objetivo de la bomba, y SolarSplit es la única que la enciende y la apaga: la pone en marcha cuando PoolWise lo pide (un Boost, una dosis, una lectura, heladas) y la para al instante con una parada de seguridad.",
+          "cooperative_mode": "Desactivado por defecto. SolarSplit se coordina con las integraciones que gestionan una de sus cargas (TankWise en el termo, PoolWise en la depuradora, cualquier otra que hable docs/coordination-protocol.md) intercambiando mensajes por el bus de Home Assistant. Solo tiene efecto con una integración que también tenga activado su propio modo cooperativo; esta opción vale para todas. Con TankWise, su urgencia y lo que admite el depósito sustituyen a lo que SolarSplit calcula por su cuenta; mientras TankWise calienta con una importación autorizada (un tramo de red planificado que aprovecha el sol que haya y toma de la red solo el resto), esa importación no cuenta como falta de excedente, así que SolarSplit no apaga nada por ella y sube el límite del termo para dejarle sitio; y mientras TankWise no quiere sol (la casa está vacía), el límite del termo baja a su mínimo y el excedente pasa a las cargas siguientes. Con PoolWise, su necesidad diaria sustituye a las entidades del objetivo de la bomba, y SolarSplit es la única que la enciende y la apaga: la pone en marcha cuando PoolWise lo pide (un Boost, una dosis, una lectura, heladas) y la para al instante con una parada de seguridad.",
           "cooperative_order": "Solo en modo cooperativo, cuando una carga que un participante conmuta a través de SolarSplit (la depuradora de PoolWise) y una carga regulable de otro participante (el termo de TankWise) tienen la misma prioridad: cuál se lleva antes el excedente. Si las prioridades de las cargas son distintas, mandan ellas, y el agua caliente en riesgo va siempre primero se elija lo que se elija aquí.",
           "score_use_weight": "Peso del porcentaje Aprovechamiento solar en el sensor Puntuación del día (ver docs/metrics.md). Solo importa la proporción entre los dos pesos: 60 y 40 es lo mismo que 3 y 2. No cambia nada en cómo se reparte el excedente.",
           "score_objectives_weight": "Peso del porcentaje Objetivos cumplidos en el sensor Puntuación del día. Cuando uno de los dos porcentajes es desconocido, el otro es toda la puntuación. Con los dos pesos a 0 la puntuación es su media simple."
@@ -719,6 +719,7 @@
               "safety_stop": "Parada por seguridad",
               "run_request": "Marcha pedida",
               "request_end": "Su petición ha terminado",
+              "opt_out": "Quien gestiona el termo no quiere sol por ahora",
               "hold": "Retenida encendida por petición",
               "grid_fill_urgent": "Mínimo urgente con red"
             }
@@ -791,6 +792,7 @@
               "safety_stop": "Parada por seguridad",
               "run_request": "Marcha pedida",
               "request_end": "Su petición ha terminado",
+              "opt_out": "Quien gestiona el termo no quiere sol por ahora",
               "hold": "Retenida encendida por petición",
               "grid_fill_urgent": "Mínimo urgente con red"
             }
@@ -835,6 +837,12 @@
           },
           "participants": {
             "name": "Participantes"
+          },
+          "grid_allowance": {
+            "name": "Importación autorizada"
+          },
+          "solar_opt_out": {
+            "name": "Sol rechazado"
           }
         }
       },
@@ -946,6 +954,7 @@
           "safety_stop": "Parada por seguridad",
           "run_request": "Marcha pedida",
           "request_end": "Su petición ha terminado",
+          "opt_out": "Quien gestiona el termo no quiere sol por ahora",
           "hold": "Retenida encendida por petición",
           "grid_fill_urgent": "Mínimo urgente con red"
         }

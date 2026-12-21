@@ -78,6 +78,8 @@ class Reason(StrEnum):
     GRID_FILL_URGENT = "grid_fill_urgent"  # its minimum is urgent and may use the grid now
     # The request that kept it on is over, and neither the sun nor the plan wants it on.
     REQUEST_END = "request_end"
+    # A regulable load whose participant wants no sun for now: limit at its minimum, nothing reserved.
+    OPT_OUT = "opt_out"
 
 
 @dataclass(frozen=True)
@@ -153,11 +155,14 @@ class VirtualGrid:
     real: float  # the latest grid reading, unsmoothed
     reserve: float = 0.0  # what the loads ahead of it can still take or need to start
     sources: tuple[tuple[str, float], ...] = ()  # (load ID, W) that reserve is made of
+    # Import a regulable load makes with a grid allowance: it is not a lack of surplus, so
+    # the load is not told about it.
+    allowed: float = 0.0
 
     @property
     def virtual(self) -> float:
         """The real grid plus the reserve: the load only sees the surplus that is its own."""
-        return self.real + self.reserve
+        return self.real + self.reserve - self.allowed
 
 
 @dataclass(frozen=True)
@@ -250,6 +255,13 @@ class LoadState:
     hot_water: bool = False
     # Place among loads with the same priority in a cooperative session (lower goes first).
     rank: int = 0
+    # Regulable, from a cooperative participant (docs/coordination-protocol.md).
+    # `allowance_w`: a grid allowance in force, the W of import its plan takes from the grid
+    # on purpose. That import is not a lack of surplus, and the limit leaves room for it.
+    # `opt_out`: it wants no sun for now. Saturated at once, nothing reserved, limit at its
+    # minimum, whatever the conditions of the load say.
+    allowance_w: float = 0.0
+    opt_out: bool = False
 
     @property
     def directed(self) -> bool:
@@ -258,6 +270,24 @@ class LoadState:
             self.regulator is None and self.feed is None and self.managed and self.available
             and (self.stop or ((self.run or (self.hold and self.is_on)) and not self.switched_off and not self.manual))
         )
+
+    @property
+    def refusing(self) -> bool:
+        """Whether a regulable load is held at its minimum because its participant wants no sun.
+
+        Only a load SolarSplit limits (managed, readable, in its automatic mode), and only
+        with solar production: without it SolarSplit does not act on a regulable load.
+        """
+        return (
+            self.opt_out and self.regulator is not None and self.regulator.auto
+            and self.managed and self.available and self.solar
+        )
+
+    def allowed(self, import_w: float, drawn_w: float) -> float:
+        """W of the import that its grid allowance covers: never more than it imports or draws."""
+        if self.allowance_w <= 0 or self.regulator is None or not self.regulator.auto or not self.available:
+            return 0.0
+        return max(min(self.allowance_w, import_w, drawn_w), 0.0)
 
     @property
     def released(self) -> bool:
@@ -475,6 +505,11 @@ def _directed(
     return desired, reasons
 
 
+def _opted(loads: list[LoadState]) -> dict[str, float]:
+    """The limit of every regulable load whose participant wants no sun: its minimum."""
+    return {load.id: load.regulator.minimum for load in loads if load.refusing and load.regulator is not None}
+
+
 def _direct_action(
     now: float, by_id: dict[str, LoadState], desired: dict[str, bool], reasons: dict[str, Reason],
     hold: Reason | None,
@@ -555,20 +590,31 @@ def decide(
     With `direct`, the requests of the participants (a safety stop, a run, a hold) are
     carried out whatever the surplus, also when the cycle is not active (the export is
     limited) or the grid is unknown. Without it (the master switch is off) they are not.
+    The same goes for a regulable load whose participant wants no sun: its limit goes to
+    its minimum in every cycle that carries out requests.
     """
     budget = compute_budget(meas, loads, cfg)
     by_id = {load.id: load for load in loads}
     requested = _requested(loads)
     desired, reasons = _directed(loads, meas, cfg) if direct else ({}, {})
     if not active or budget is None:
+        opted = _opted(loads) if direct else {}
+        reasons.update(dict.fromkeys(opted, Reason.OPT_OUT))
         if not active:
-            base, writes = pause_reason, _limit_writes(now, loads, {})
+            base, writes = pause_reason, _limit_writes(now, loads, opted)
         else:
-            # Giving back the limit of a load SolarSplit no longer limits needs no grid reading.
-            released = [load for load in loads if load.regulator and (not load.managed or not load.regulator.auto)]
-            base, writes = Reason.GRID_UNKNOWN, _limit_writes(now, released, {})
+            # Giving back the limit of a load SolarSplit no longer limits needs no grid reading,
+            # and neither does closing the one of a load that wants no sun.
+            released = [
+                load for load in loads
+                if load.regulator and (not load.managed or not load.regulator.auto or load.id in opted)
+            ]
+            base, writes = Reason.GRID_UNKNOWN, _limit_writes(now, released, opted)
         if not desired:
-            return Decision(budget, reason=base, writes=writes, requested=requested)
+            return Decision(
+                budget, reason=base, reasons=reasons, limits=opted, writes=writes, requested=requested,
+                saturated=tuple(sorted(opted)),
+            )
         act = _direct_action(now, by_id, desired, reasons, hold)
         if act is None and hold is not None:
             # The window holds a switch a request asked for: the cycle says so.
@@ -577,9 +623,13 @@ def decide(
                 reasons[held[1]] = base = hold
         if act is None:
             return Decision(
-                budget, reason=base, desired=desired, reasons=reasons, writes=writes, requested=requested
+                budget, reason=base, desired=desired, reasons=reasons, limits=opted, writes=writes,
+                requested=requested, saturated=tuple(sorted(opted)),
             )
-        return Decision(budget, act[0], act[1], act[2], desired, reasons, writes=writes, requested=requested)
+        return Decision(
+            budget, act[0], act[1], act[2], desired, reasons, limits=opted, writes=writes, requested=requested,
+            saturated=tuple(sorted(opted)),
+        )
 
     limits: dict[str, float] = {}
     remaining = budget
@@ -592,6 +642,14 @@ def decide(
     # surplus a grid-feed load behind them must not take, so its grid is the real one plus this.
     ahead: list[tuple[str, float]] = []
     feeds: dict[str, VirtualGrid] = {}
+    # Import that a grid allowance covers (the smoothed one, and the latest for a grid-feed
+    # load): it is not a lack of surplus. A load that is on is not switched off for it, and a
+    # grid-feed load is not told about it; nothing is switched on with it. The power of a
+    # regulable load the engine owns is in the budget, import included, so only the loads
+    # behind it need this. One it does not own takes that import from everybody's budget.
+    import_now = max(-meas.net_now, 0.0)
+    slack = sum(load.allowed(meas.import_w, load.assigned_w) for load in loads if not load.controlled)
+    slack_now = sum(load.allowed(import_now, load.consumption) for load in loads if not load.controlled)
 
     def claim(load: LoadState, power: float) -> None:
         """Take `power` from what is left; what the load does not draw yet is reserved for it."""
@@ -624,6 +682,16 @@ def decide(
             continue
         if load.manual:
             reasons[load.id] = Reason.MANUAL
+            continue
+        if load.refusing:
+            # Its participant wants no sun: saturated at once and nothing reserved, ahead of
+            # the global condition, the season and the usage condition of the load, which
+            # would otherwise leave its limit alone and let the sun in.
+            limits[load.id], reasons[load.id] = load.regulator.minimum, Reason.OPT_OUT
+            saturated.append(load.id)
+            if load.controlled:
+                claim(load, load.assigned_w)  # what it still draws until the limit takes effect
+                claimed = claimed or load.consumption > 0
             continue
         if load.released:
             # Its request is over and there is no production: off because the request ended,
@@ -680,6 +748,15 @@ def decide(
                 reasons[load.id] = Reason.LIMITED if limits[load.id] < reg.maximum else Reason.FULL_POWER
             else:
                 limits[load.id], reasons[load.id] = reg.maximum, Reason.FULL_POWER
+            if load.allowance_w > 0:
+                # A grid allowance: the limit is the sun it is given plus the import its plan
+                # takes from the grid, so the limit does not hold that import back.
+                limits[load.id] = min(limits[load.id] + load.allowance_w, reg.maximum)
+                if reasons[load.id] is Reason.LIMITED and limits[load.id] >= reg.maximum:
+                    reasons[load.id] = Reason.FULL_POWER
+                if load.controlled:
+                    slack += load.allowed(meas.import_w, load.assigned_w)
+                    slack_now += load.allowed(import_now, load.consumption)
             # Until it is saturated it claims what it could take up to its limit: a load
             # behind it does not start with that. Saturated, only what it draws.
             unused = meas.export_w - meas.import_w > cfg.saturation_export
@@ -725,7 +802,7 @@ def decide(
                 reasons[load.id] = Reason.NOT_ELIGIBLE
                 continue
             reserve = sum(watts for _, watts in ahead)
-            feeds[load.id] = VirtualGrid(-meas.net_now, reserve, tuple(ahead))
+            feeds[load.id] = VirtualGrid(-meas.net_now, reserve, tuple(ahead), min(slack_now, import_now))
             drawing = load.consumption > cfg.feed_idle
             if not drawing and remaining < feed.minimum:
                 # It cannot start with what is left: nothing is kept for it.
@@ -784,7 +861,7 @@ def decide(
             continue
         if load.is_on:
             power = load.assigned_w
-            fits = remaining + cfg.import_tolerance >= power
+            fits = remaining + slack + cfg.import_tolerance >= power
         else:
             power = load.nominal_w
             fits = remaining >= power + cfg.on_margin

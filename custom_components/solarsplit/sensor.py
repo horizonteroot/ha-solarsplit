@@ -256,8 +256,8 @@ class CoordinationSensor(SolarSplitEntity, SensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Agreed version, last heartbeat and last message received."""
-        return self.coordinator.coordination.attributes()
+        """Agreed version, last heartbeat and last message received, and the heater's requests in force."""
+        return {**self.coordinator.coordination.attributes(), **self.coordinator.heater_requests()}
 
 
 class TodaySensor(SolarSplitEntity, SensorEntity):

@@ -160,6 +160,7 @@ from .coordination import (
     DATA_CAPABILITIES,
     KIND_HOT_WATER,
     MESSAGE_CAPACITY_NOW,
+    MESSAGE_GRID_ALLOWANCE,
     MESSAGE_HOLD,
     MESSAGE_LOAD_NEED,
     MESSAGE_LOAD_PLAN,
@@ -169,6 +170,7 @@ from .coordination import (
     MESSAGE_RUN_REQUEST,
     MESSAGE_SAFETY_STOP,
     MESSAGE_SOLAR_ALLOCATION,
+    MESSAGE_SOLAR_OPT_OUT,
     MESSAGE_SOLAR_STATE,
     MESSAGE_STOP_NOTICE,
     MESSAGE_SURPLUS_FORECAST,
@@ -296,6 +298,7 @@ EXPORT_VERIFY = 60  # s a switch or a number may take to show what was written t
 # Requests of a cooperative participant (docs/coordination-protocol.md).
 RUN_FROST = "frost"  # an installation safety run: it does not give way to hot water
 POLICY_GRID_ALLOWED = "grid_allowed"  # an urgent minimum may use the grid now, not only its cheapest hours
+ALLOWANCE_MIN = 50.0  # W: a grid allowance the house's power limit leaves less than this for is not worth it
 PLAN_CHANGE = 60  # s the expected stop must move for the plan to be sent again
 # Why SolarSplit does not switch a load now (`load_state`), and so rejects its requests.
 NOT_SHADOW = "shadow"
@@ -451,6 +454,26 @@ class Hold:
     until: float
     session: str
     reason: str | None = None
+
+
+@dataclass
+class GridAllowance:
+    """A regulable participant's plan takes this import from the grid on purpose, for now."""
+
+    id: str
+    asked: float  # W it asked for
+    watts: float  # W accepted: less when the house's power limit trims it
+    until: float
+    session: str
+
+
+@dataclass
+class OptOut:
+    """A regulable participant wants no sun for now."""
+
+    reason: str | None
+    until: float | None  # None: until it says otherwise
+    session: str
 
 
 @dataclass
@@ -953,6 +976,10 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         self.heater_ids: set[str] = set()  # regulable loads on TankWise's heater, in this cycle
         self.switched: dict[str, Session] = {}  # relay loads a cooperative participant looks after
         self.requests: dict[str, LoadRequests] = {load.id: LoadRequests() for load in self.loads}
+        # Requests of the participant on the water heater. Not saved: it sends them again.
+        self.allowance: GridAllowance | None = None  # import its plan takes from the grid on purpose
+        self.opt_out: OptOut | None = None  # it wants no sun for now
+        self.heater_first: str | None = None  # the regulable load a grid allowance applies to
         self.unmanaged: dict[str, str | None] = {}  # why each load is not switched by SolarSplit now
         self._hot_water = False  # hot water is at risk in this cycle: it goes first
         self._policies: dict[str, str] = {}  # energy policy of each switched participant's load
@@ -1064,9 +1091,14 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
 
     def _update_sessions(self) -> None:
         """Which loads the cooperative participants look after, in this cycle."""
-        self.heater_ids, self.switched = set(), {}
+        self.heater_ids, self.switched, self.heater_first = set(), {}, None
         if (heater := self._heater_session) is not None:
             self.heater_ids = self._peer_heater_ids(heater)
+            self.heater_first = min(
+                (load for load in self.loads if load.id in self.heater_ids),
+                key=lambda load: (load.priority, load.id), default=None,
+            )
+            self.heater_first = None if self.heater_first is None else self.heater_first.id
         for session in self.coordination.cooperative_sessions():
             if (load := self._switched_load(session)) is not None:
                 self.switched.setdefault(load.id, session)
@@ -1678,6 +1710,10 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             if accepts is None and self._peer_full():
                 saturated_since = min(saturated_since or now, now - self.engine_config.saturation_time)
         hot_water = load.id in self.heater_ids and self._urgency_of(self._heater_session)[1]
+        # A grid allowance in force, and the participant wanting no sun. The allowance wins:
+        # what the participant asks from the grid is never blocked.
+        allowance_w = self.allowance.watts if self.allowance is not None and load.id == self.heater_first else 0.0
+        opt_out = load.id in self.heater_ids and self.opt_out is not None and self.allowance is None
         rank = 0
         stop = run = hold = False
         if load.switched:
@@ -1745,6 +1781,8 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             requested=memory.requested,
             hot_water=hot_water,
             rank=rank,
+            allowance_w=allowance_w,
+            opt_out=opt_out,
         )
 
     def _feed_state(self, load: LoadConfig, global_on: bool | None, now: float, season: str | None) -> LoadState:
@@ -1824,7 +1862,9 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             reserved = grid is not None and self.window is None and reserving
             real = None if meas is None else -meas.net_now
             reserve = grid.reserve if reserved else 0.0
-            virtual = None if real is None else real + reserve
+            # The import a grid allowance covers is not told: the load would give way to it.
+            allowed = grid.allowed if reserved else 0.0
+            virtual = None if real is None else real + reserve - allowed
             publishing = virtual is not None and mqtt and not self.shadow and bool(load.feed_topic)
             views[load.id] = FeedView(
                 real, reserve, {names[i]: round(watts) for i, watts in grid.sources} if reserved else {},
@@ -2146,6 +2186,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         self.window = self._update_maintenance(now)
         self._update_sessions()
         self._update_requests(now)
+        self._update_heater_requests(now)
         self._read_circuits(now)
         season = self._season()
         states = [self._load_state(load, global_on, now, season) for load in self.loads]
@@ -2209,7 +2250,10 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
                 memory.target_done = self.objectives[load.id].key
         for state in states:
             if state.regulator is not None and state.controlled and self.solar:
-                self.memory[state.id].solar_today += state.consumption * elapsed / 3_600_000
+                # The import a grid allowance covers is grid energy, not sun.
+                # With the grid unknown, all of the allowance is taken as grid.
+                grid_w = state.allowed(meas.import_w if meas is not None else math.inf, state.consumption)
+                self.memory[state.id].solar_today += (state.consumption - grid_w) * elapsed / 3_600_000
         if meas is not None and self.window is None:
             # What managed loads could use, even the power of grid fill: the hour's surplus.
             used = sum(state.consumption for state in states if state.controlled or state.filling)
@@ -2555,7 +2599,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
 
     def _result(
         self, session_id: str, request: str, request_id: str | None, status: str, reason: str | None = None,
-        until: float | None = None, trimmed: bool | None = None,
+        until: float | None = None, trimmed: bool | None = None, watts: float | None = None,
     ) -> None:
         """Answer a request (`request_result`)."""
         if (session := self.coordination.sessions.get(session_id)) is None:
@@ -2565,6 +2609,8 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         }
         if trimmed is not None:
             payload["trimmed"] = trimmed
+        if watts is not None:
+            payload["watts"] = round(watts)
         session.send(MESSAGE_REQUEST_RESULT, payload)
 
     def _end_requests(self, load_id: str, reason: str, *, runs: bool = True, holds: bool = True,
@@ -2588,6 +2634,139 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         for requests in self.requests.values():
             requests.runs = {k: run for k, run in requests.runs.items() if run.session != session.entry_id}
             requests.holds = {k: hold for k, hold in requests.holds.items() if hold.session != session.entry_id}
+        if self.allowance is not None and self.allowance.session == session.entry_id:
+            self.allowance = None
+        if self.opt_out is not None and self.opt_out.session == session.entry_id:
+            self.opt_out = None
+
+    # ------------------------------------------------------------------
+    # Requests of the participant on a regulable load (the water heater)
+    # ------------------------------------------------------------------
+
+    def _heater_reject(self) -> str | None:
+        """Why SolarSplit cannot carry out a request about the water heater now; None: it can."""
+        load = None if self.heater_first is None else self.load(self.heater_first)
+        if load is None:
+            return "not_supported"
+        if self.shadow:
+            return NOT_SHADOW
+        if not self.active:
+            return NOT_PAUSED
+        if not self.memory[load.id].managed:
+            return NOT_UNMANAGED
+        if self.unmanaged.get(load.id) == NOT_UNAVAILABLE:
+            return NOT_UNAVAILABLE
+        return None
+
+    def _allowance_room(self, current: GridAllowance | None) -> float | None:
+        """W of import a grid allowance may take within the house's power limit; None: no limit known.
+
+        The import the allowance in force already makes is the heater's own, so it does
+        not count against it: only what the rest of the house imports does.
+        """
+        cap, meas = self.grid_cap, self._last_meas
+        if cap is None or meas is None:
+            return None
+        own = 0.0
+        if current is not None:
+            load = None if self.heater_first is None else self.load(self.heater_first)
+            drawn = None if load is None else read_watts(self._state(load.power_sensor))
+            own = min(current.watts, meas.import_w, meas.import_w if drawn is None else max(drawn, 0.0))
+        return cap - (meas.import_w - own)
+
+    def _end_allowance(self, reason: str) -> None:
+        """End the grid allowance in force and tell the participant."""
+        if (allowance := self.allowance) is None:
+            return
+        self.allowance = None
+        self._result(allowance.session, MESSAGE_GRID_ALLOWANCE, allowance.id, "ended", reason)
+
+    def _end_opt_out(self, reason: str) -> None:
+        """End the participant's refusal of the sun and tell it."""
+        if (opt_out := self.opt_out) is None:
+            return
+        self.opt_out = None
+        self._result(opt_out.session, MESSAGE_SOLAR_OPT_OUT, None, "ended", reason)
+
+    def _update_heater_requests(self, now: float) -> None:
+        """At the start of a cycle: end the heater's requests that are over or lost their session."""
+        session = self._heater_session
+        live = None if session is None else session.entry_id
+        if (allowance := self.allowance) is not None:
+            if allowance.session != live:
+                self.allowance = None  # the session is gone: nobody to tell
+            elif allowance.until <= now:
+                self._end_allowance(END_EXPIRED)
+            elif (reason := self._heater_reject()) is not None:
+                self._end_allowance(reason)
+        if (opt_out := self.opt_out) is not None:
+            if opt_out.session != live:
+                self.opt_out = None
+            elif opt_out.until is not None and opt_out.until <= now:
+                self._end_opt_out(END_EXPIRED)
+            elif (reason := self._heater_reject()) is not None:
+                self._end_opt_out(reason)
+
+    def _on_heater_request(self, session: Session, kind: str, payload: dict[str, Any]) -> None:
+        """A grid allowance or a refusal of the sun from the participant on the water heater."""
+        now = dt_util.utcnow().timestamp()
+        request_id = payload.get("id") if isinstance(payload.get("id"), str) else None
+        heater = self._heater_session
+        if heater is None or heater.entry_id != session.entry_id:
+            self._result(session.entry_id, kind, request_id, "rejected", "not_supported")
+            return
+        self._update_sessions()  # which load it is, also before the first cycle of the session
+        reject = self._heater_reject()
+
+        def answer(status: str, reason: str | None = None, **more: Any) -> None:
+            self._result(session.entry_id, kind, request_id, status, reason, **more)
+
+        if kind == MESSAGE_SOLAR_OPT_OUT:
+            request_id = None
+            active, until = payload.get("active"), _timestamp(payload.get("until"))
+            if not isinstance(active, bool):
+                answer("rejected", "invalid")
+            elif not active:
+                self._end_opt_out(END_RELEASED)
+            elif until is not None and until <= now:
+                if self.opt_out is not None:
+                    self._end_opt_out(END_EXPIRED)
+                else:
+                    answer("rejected", END_EXPIRED)
+            elif reject is not None:
+                self.opt_out = None
+                answer("rejected", reject)
+            else:
+                reason = payload.get("reason")
+                self.opt_out = OptOut(reason if isinstance(reason, str) else None, until, session.entry_id)
+                answer("accepted", until=until)
+            return
+        action = payload.get("action")
+        current = self.allowance if self.allowance is not None and self.allowance.id == request_id else None
+        watts, until = _number_of(payload.get("watts")), _timestamp(payload.get("until"))
+        if request_id is None:
+            answer("rejected", "invalid")
+        elif action == "release":
+            if current is not None:
+                self._end_allowance(END_RELEASED)
+        elif action != "grant" or watts is None or watts <= 0 or until is None:
+            answer("rejected", "invalid")
+        elif until <= now:
+            self.allowance = None if current is not None else self.allowance
+            answer("ended" if current is not None else "rejected", END_EXPIRED)
+        elif reject is not None:
+            self.allowance = None if current is not None else self.allowance
+            answer("ended" if current is not None else "rejected", reject)
+        else:
+            room = self._allowance_room(current)
+            accepted = watts if room is None else min(watts, room)
+            if accepted < ALLOWANCE_MIN:
+                # The house's power limit leaves no room for it.
+                self.allowance = None if current is not None else self.allowance
+                answer("ended" if current is not None else "rejected", END_GRID_LIMIT)
+            else:
+                self.allowance = GridAllowance(request_id, watts, float(round(accepted)), until, session.entry_id)
+                answer("accepted", until=until, trimmed=accepted < watts, watts=accepted)
 
     def _update_requests(self, now: float) -> None:
         """At the start of a cycle: end the requests that are over, lost their session or lose the arbitration."""
@@ -2628,6 +2807,10 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
     def _on_request(self, session: Session, kind: str, payload: dict[str, Any]) -> None:
         """A participant's request arrived: accept it or say why not, and run a cycle."""
         if not session.cooperative:
+            return
+        if kind in (MESSAGE_GRID_ALLOWANCE, MESSAGE_SOLAR_OPT_OUT):
+            self._on_heater_request(session, kind, payload)
+            self.hass.async_create_task(self.async_refresh(), eager_start=False)
             return
         request_id = payload.get("id") if isinstance(payload.get("id"), str) else None
         action = payload.get("action")
@@ -2888,7 +3071,11 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             coordination.publish(
                 MESSAGE_SOLAR_ALLOCATION,
                 {
-                    "now_w": round(sum(state.consumption for state in heater if state.controlled)),
+                    # The sun it takes: the import a grid allowance covers is not allocated sun.
+                    "now_w": round(sum(
+                        state.consumption - state.allowed(math.inf if meas is None else meas.import_w, state.consumption)
+                        for state in heater if state.controlled
+                    )),
                     "today_kwh": round(sum(self.memory[state.id].solar_today for state in heater), 3),
                     "priority": walk.index(first) + 1,
                 },
@@ -3094,6 +3281,17 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             stopped, run_until, hold_until,
         )
 
+    def heater_requests(self) -> dict[str, Any]:
+        """The requests in force of the participant on the water heater, as the entities show them."""
+        allowance, opt_out = self.allowance, self.opt_out
+        return {
+            "grid_allowance": None if allowance is None else {
+                "id": allowance.id, "watts": allowance.watts, "asked_w": allowance.asked,
+                "until": _iso(allowance.until),
+            },
+            "solar_opt_out": None if opt_out is None else {"reason": opt_out.reason, "until": _iso(opt_out.until)},
+        }
+
     def diagnostics(self) -> dict[str, Any]:
         """Data for the downloadable diagnostics."""
         return {
@@ -3110,6 +3308,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             "forecast": self.forecast,
             "grid_source": self.grid_source,
             "backup_switches_today": self.backup_switches,
+            "heater_requests": self.heater_requests(),
             "metrics": {"today": self.metrics.summary(), "history": self.metrics.history},
             "export": {
                 "mode": self.export_mode, "select": self.export_select, "commanded": self.export_commanded,

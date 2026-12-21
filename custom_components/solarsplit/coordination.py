@@ -56,6 +56,10 @@ MESSAGE_REQUEST_RESULT = "request_result"
 MESSAGE_LOAD_STATE = "load_state"
 MESSAGE_LOAD_PLAN = "load_plan"
 MESSAGE_STOP_NOTICE = "stop_notice"
+# Requests of the regulable profile: import its plan takes from the grid on purpose, and
+# no sun for now.
+MESSAGE_GRID_ALLOWANCE = "grid_allowance"
+MESSAGE_SOLAR_OPT_OUT = "solar_opt_out"
 
 # What a participant sends, and what SolarSplit sends.
 PARTICIPANT_MESSAGES: tuple[str, ...] = (
@@ -68,6 +72,8 @@ PARTICIPANT_MESSAGES: tuple[str, ...] = (
     MESSAGE_RUN_REQUEST,
     MESSAGE_HOLD,
     MESSAGE_SAFETY_STOP,
+    MESSAGE_GRID_ALLOWANCE,
+    MESSAGE_SOLAR_OPT_OUT,
 )
 COORDINATOR_MESSAGES: tuple[str, ...] = (
     MESSAGE_SOLAR_ALLOCATION,
@@ -80,7 +86,9 @@ COORDINATOR_MESSAGES: tuple[str, ...] = (
     MESSAGE_STOP_NOTICE,
 )
 # Requests: acted on when they arrive, not kept as "the last value".
-REQUEST_MESSAGES: tuple[str, ...] = (MESSAGE_RUN_REQUEST, MESSAGE_HOLD, MESSAGE_SAFETY_STOP)
+REQUEST_MESSAGES: tuple[str, ...] = (
+    MESSAGE_RUN_REQUEST, MESSAGE_HOLD, MESSAGE_SAFETY_STOP, MESSAGE_GRID_ALLOWANCE, MESSAGE_SOLAR_OPT_OUT,
+)
 # The nine data messages of the regulable profile come first, in the order TankWise
 # and SolarSplit have always announced them.
 DATA_CAPABILITIES: tuple[str, ...] = (
@@ -101,6 +109,8 @@ DATA_CAPABILITIES: tuple[str, ...] = (
     MESSAGE_LOAD_STATE,
     MESSAGE_LOAD_PLAN,
     MESSAGE_STOP_NOTICE,
+    MESSAGE_GRID_ALLOWANCE,
+    MESSAGE_SOLAR_OPT_OUT,
 )
 # A changed value is sent at most once a minute. Update cycles are not exact, so
 # an interval counts as elapsed a few seconds early.
