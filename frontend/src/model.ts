@@ -81,7 +81,7 @@ export interface Model {
   savings: Energy;
   /** Solar energy the inverter held back while its export was limited (estimated). */
   curtailed: Energy;
-  /** The inverter's export is limited now, why (`price`, `manual`, `follow`), and W it holds back. */
+  /** The inverter's export is limited now, why (`price`, `manual`, `follow`, `releasing`), and W it holds back. */
   exportLimited: boolean;
   exportReason: string | null;
   curtailment: number | null;

@@ -14,29 +14,48 @@ from custom_components.solarsplit.export_control import (
     CAUSE_NO_SOLAR,
     CAUSE_PAUSED,
     CAUSE_PRICE,
+    CAUSE_STOP,
+    CONFIRM_FREE,
+    CONFIRM_LIMITED,
+    CONFIRM_UNKNOWN,
     EDGE_GAP,
     PHASE_FREE,
     PHASE_LIMITED,
     PHASE_MEASURING,
+    PHASES,
     RAMP,
     REASON_MANUAL,
     REASON_NONE,
     REASON_PRICE,
+    RELEASE_CONFIRMED,
+    RELEASE_RETRY,
+    RELEASE_RETRY_MAX,
+    RELEASE_UNKNOWN,
+    RELEASE_WAIT,
     SELECT_FREE,
     SELECT_LIMITED,
+    SUSPECT_GRACE,
+    SUSPECT_TIME,
     ForecastFactor,
     ManageConfig,
     ManageInput,
     ManageOutput,
     ManageState,
+    PendingRelease,
     ProbeConfig,
     ProbeState,
+    SuspectState,
+    confirmation,
     curtailment,
     forecast_power,
     manage_step,
     probe_reset,
     probe_step,
     regulate,
+    release_step,
+    release_wait,
+    suspect_match,
+    suspect_step,
 )
 
 CONFIG = ManageConfig()  # below 0.00, 5 min above 300 W, a 45 s window every 10 min, 20 s of unknown data
@@ -431,3 +450,93 @@ def test_curtailment_is_what_could_be_produced_less_what_is() -> None:
     assert curtailment(3000, 1200) == 1800
     assert curtailment(1000, 1200) == 0
     assert curtailment(None, 1200) is None and curtailment(3000, None) is None
+
+
+# ----------------------------------------------------------------------
+# Confirming a release
+# ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("free", "limited"), [("off", "on"), ("on", "off"), ("Disabled", "Enabled")])
+def test_the_confirmation_entity_says_free_limited_or_unknown(free: str, limited: str) -> None:
+    assert confirmation(free, free) == CONFIRM_FREE
+    assert confirmation(f" {free.upper()} ", free) == CONFIRM_FREE  # the case and the spaces do not matter
+    assert confirmation(limited, free) == CONFIRM_LIMITED
+    assert confirmation("anything else", free) == CONFIRM_LIMITED
+    for state in (None, "unavailable", "unknown", ""):
+        assert confirmation(state, free) == CONFIRM_UNKNOWN
+    assert confirmation(free, None) == CONFIRM_UNKNOWN  # nothing is assumed about what means free
+
+
+def test_a_pending_release_is_confirmed_repeated_or_reported() -> None:
+    pending = PendingRelease(since=1000.0)
+    assert (pending.tried, pending.attempts) == (1000.0, 1)
+    assert release_step(pending, 1001, CONFIRM_FREE, 600) == RELEASE_CONFIRMED
+    assert release_step(pending, 1599, CONFIRM_LIMITED, 600) == RELEASE_WAIT
+    assert release_step(pending, 1600, CONFIRM_LIMITED, 600) == RELEASE_RETRY
+    assert release_step(pending, 1599, CONFIRM_UNKNOWN, 600) == RELEASE_WAIT
+    assert release_step(pending, 1600, CONFIRM_UNKNOWN, 600) == RELEASE_UNKNOWN  # never repeated blind
+    # After the second order it waits twice as long, counted from that order.
+    pending.attempts, pending.tried = 2, 1600.0
+    assert release_step(pending, 2799, CONFIRM_LIMITED, 600) == RELEASE_WAIT
+    assert release_step(pending, 2800, CONFIRM_LIMITED, 600) == RELEASE_RETRY
+    assert release_step(pending, 2800, CONFIRM_FREE, 600) == RELEASE_CONFIRMED
+
+
+def test_the_wait_between_repeats_doubles_up_to_an_hour() -> None:
+    assert [release_wait(600, attempts) for attempts in range(1, 7)] == [600, 1200, 2400, 3600, 3600, 3600]
+    assert release_wait(60, 20) == RELEASE_RETRY_MAX
+    assert release_wait(7200, 1) == release_wait(7200, 5) == 7200  # a longer confirmation time is kept
+
+
+def test_a_pending_release_is_restored_from_the_memory() -> None:
+    saved = {"since": 1000.0, "cause": CAUSE_STOP, "attempts": 3, "tried": 1900.0, "reported": True}
+    assert PendingRelease.restore(saved) == PendingRelease(1000.0, CAUSE_STOP, 3, 1900.0, True)
+    assert PendingRelease.restore({"since": 1000}) == PendingRelease(1000.0)
+    for nothing in (None, "x", {}, {"cause": CAUSE_STOP}, {"since": None}, {"since": 1, "attempts": "many"}):
+        assert PendingRelease.restore(nothing) is None
+
+
+def test_releasing_is_a_phase() -> None:
+    assert "releasing" in PHASES
+
+
+# ----------------------------------------------------------------------
+# Suspecting a limit
+# ----------------------------------------------------------------------
+
+
+def test_the_pattern_of_a_limit_nobody_released() -> None:
+    assert suspect_match(30, 1000, 4000, False) is True
+    assert suspect_match(-100, 1999, 4000, False) is True
+    assert suspect_match(-101, 1000, 4000, False) is False  # the grid moves: importing on a cloudy day
+    assert suspect_match(250, 1000, 4000, False) is False  # exporting: nothing limits
+    assert suspect_match(0, 2000, 4000, False) is False  # half of what is possible is a normal day
+    assert suspect_match(0, 300, 999, False) is False  # too little possible to tell
+    assert suspect_match(0, 1000, 4000, True) is False  # a regulable load holds the grid at 0 W
+    for unknown in ((None, 1000, 4000, False), (0, None, 4000, False), (0, 1000, None, False), (0, 1000, 4000, None)):
+        assert suspect_match(*unknown) is None
+
+
+def test_a_limit_is_suspected_after_half_an_hour_of_the_pattern() -> None:
+    st = SuspectState()
+    assert suspect_step(st, 0, True) is False and st.watching
+    assert suspect_step(st, SUSPECT_TIME - 1, True) is False
+    assert suspect_step(st, SUSPECT_TIME, True) is True
+    # A short break keeps it; a long one, or a cycle that cannot be judged, ends it.
+    assert suspect_step(st, SUSPECT_TIME + 10, False) is True
+    assert suspect_step(st, SUSPECT_TIME + 10 + SUSPECT_GRACE - 1, False) is True
+    assert suspect_step(st, SUSPECT_TIME + 20 + SUSPECT_GRACE, True) is True
+    assert suspect_step(st, SUSPECT_TIME + 500, False) is True
+    assert suspect_step(st, SUSPECT_TIME + 500 + SUSPECT_GRACE, False) is False and not st.watching
+    assert suspect_step(st, 9000, True) is False
+    assert suspect_step(st, 9000 + SUSPECT_TIME, None) is False and not st.watching
+
+
+def test_a_dip_shorter_than_half_an_hour_is_not_suspected() -> None:
+    st = SuspectState()
+    for now in range(0, int(SUSPECT_TIME) - 60, 60):
+        assert suspect_step(st, now, True) is False
+    for now in range(int(SUSPECT_TIME) - 60, int(SUSPECT_TIME) + 600, 60):
+        assert suspect_step(st, now, False) is False
+    assert not st.watching

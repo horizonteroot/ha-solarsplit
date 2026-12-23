@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.15.0 (2026-12-23)
+
+A release of the export limit was only an order: SolarSplit told the actuator and took the inverter for free. With an actuator that does not talk to the inverter itself (an input boolean with automations, or scripts) the order can be carried out in Home Assistant and never reach the inverter, which then stays at zero export while every entity says it is free. This version releases before Home Assistant stops, follows a release until the inverter shows it, and stops learning from a production that may be held back. All of it is in [docs/export-control.md](docs/export-control.md#safety).
+
+### Added
+
+- **Confirmation entity** (export control, manage mode, optional). An entity that reads the real state of the inverter's limiter (a switch, binary sensor, input boolean, sensor or select), with the **state that means free**. That state has no default and is required with the entity: with some integrations `on` is free. The entity is read as free, limited or unknown (no state, `unavailable`, `unknown`).
+- **A release stays pending until the inverter shows it.** With a confirmation entity, releasing a limit SolarSplit set opens a pending release, saved apart from the order given, with its start, its orders and its cause. It closes when the entity says free, and a new order to limit cancels it. While it is pending and the entity says limited:
+  - the export is not shown as free: **Export limited** stays on with the new reason and phase `releasing`, and the power the inverter holds back is not offered to the loads;
+  - after the **confirmation time** (new setting, 10 minutes by default) the release is ordered again and a repair issue says so; the next repeats wait twice as long every time, up to an hour. The issue goes away once it is confirmed;
+  - an entity with no state for the whole confirmation time is reported with its own repair issue, and nothing is repeated blind.
+- **A repeat that really changes something.** A script and a `number` entity are told again. A switch or an input boolean that is already off, and an `input_number` that already holds the free value, would trigger nothing: they get a pulse (limited, 5 seconds, free). A pulse cut half way by an error, a reload or a stop never leaves the limit set.
+- **A limit of somebody else is shown, never touched.** If the confirmation entity says limited and SolarSplit neither limited the export nor has a release pending, **Export limited** is on with the reason `follow`, nothing is written to the actuator and, after the confirmation time, a repair issue says so.
+- **A limit suspected without a confirmation entity.** In manage mode, with the export free for SolarSplit, a repair issue is raised when the grid stays within ±100 W of zero while the production is below half of the possible one (at least 1000 W possible) for 30 minutes; a break shorter than 2 minutes does not start the count again. It needs the PV power sensor and a solar forecast, is not raised while a regulable or grid-feed load is taking surplus (or its power cannot be read), only reports, and goes away by itself.
+- The **Export limited** binary sensor has the attributes `confirmation`, `release_pending_since`, `release_attempts` and `limit_suspected`. The diagnostics include the pending release, what the confirmation entity says and the suspicion.
+- The card shows the reason *Being released* in the **Export limited** chip.
+
+### Changed
+
+- **The limit is released before Home Assistant stops**, in a shutdown job, and no longer at the stop event. After the order SolarSplit waits up to 5 seconds for what it started (an automation, a script) to finish, or less once the confirmation entity says free. From then on no cycle writes to the actuator. The release at the stop event stays only as a fallback.
+- **A release made at a stop is checked after the start**, once Home Assistant has started completely and the actuator is available. With a confirmation entity: free closes it, limited repeats it at once, no state waits for the confirmation time. Without one it is ordered once more and closed.
+- **Nothing is written to the export actuator before Home Assistant has finished starting**: the automations and scripts behind it are not loaded yet.
+- **The forecast factor only learns with the export really free**: with the phase `free` (never in a release to measure nor while a release is pending), with the confirmation entity, if there is one, saying free, and with no limit suspected. Days already learned are kept and leave by themselves after 7 days.
+
+### Fixed
+
+- **An inverter left at zero export after a restart of Home Assistant.** The limit was released at the stop event. Home Assistant's integrations close their connections at that same event (a Modbus hub closes its client there, and later writes are dropped without an error or a log line), so with an input boolean and automations as the actuator the helper could be switched off and the automation run without anything reaching the inverter. After the start SolarSplit showed the export as free and did nothing else.
+- A release was taken for done as soon as it was ordered, and only an order to limit was checked, against the actuator and not against the inverter.
+- The forecast factor was learned during the releases to measure and with the inverter still limited after a release that had not arrived, which lowered the estimate of the possible production for the following days.
+
+### When updating
+
+- **Nothing changes by itself, apart from when the limit is released at a stop**: no new option is needed, and an installation without export control, or in `off` or `follow` mode, behaves as before.
+- **With an actuator that is an input boolean with automations, or scripts, set a confirmation entity** in **Configure → Export control**: an entity that reads the inverter's limiter back, and the state it shows while the export is free. Check that state by hand: release, wait for the export to come back, and note what the entity shows. The Fronius recipe in the documentation has an example with a Modbus sensor.
+- Set the **confirmation time** above what that entity takes to show a change. While a release is pending and the entity still says limited, **Export limited** is on with the phase `releasing`: with a slow entity that is a few minutes after every release, and it is expected.
+- If the forecast factor was learned with the inverter limited, the estimated curtailment may read low for up to 7 days, until those days leave the window.
+- An automation or a template that lists the values of **Export limit reason** or of the `phase` attribute may want to know the new value `releasing`.
+- If a repair issue says the export is limited by something else right after setting the confirmation entity, the state that means free is probably the wrong one.
+
 ## 0.14.0 (2026-12-21)
 
 Two things the water heater can now ask of SolarSplit in cooperative mode, for a heater behind a diverter managed with TankWise. Both are new messages of the [coordination protocol](docs/coordination-protocol.md), each one its own capability, so nothing changes with an older TankWise.

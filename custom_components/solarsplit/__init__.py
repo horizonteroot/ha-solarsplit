@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
-from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.core import Event, HassJob, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import label_registry as lr
 
@@ -51,10 +51,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: SolarSplitConfigEntry) -
         coordinator.save_metrics()
 
     async def _release_on_stop(_: Event) -> None:
-        # Nobody watches the inverter once Home Assistant is down: a limit SolarSplit set is released.
-        await coordinator.async_release_export(CAUSE_STOP)
+        # Only a fallback, for a stop whose shutdown jobs did not run: at this event it is
+        # already late for an actuator that is an automation or a script.
+        if not coordinator.stopping:
+            coordinator.stopping = True
+            await coordinator.async_release_export(CAUSE_STOP)
         coordinator.save_memory()
 
+    # Nobody watches the inverter once Home Assistant is down: a limit SolarSplit set is
+    # released before the stop event, while integrations, automations and scripts still work.
+    entry.async_on_unload(hass.async_add_shutdown_job(HassJob(coordinator.async_release_before_stop)))
     entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _save_on_stop))
     entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _release_on_stop))
     await coordinator.coordination.async_start()

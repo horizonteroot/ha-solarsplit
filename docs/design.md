@@ -15,7 +15,7 @@ switch on.
 | `maintenance.py` | The maintenance window: the maintenance entity and its margin (which hold every switch), and devices of loads unavailable or restarted (learning only). No Home Assistant imports. |
 | `coordinator.py` | Reads Home Assistant, builds the engine's inputs, keeps the memory that survives restarts, runs the plan and executes the decision. It never decides. |
 | `coordination.py` | The coordination with the participants ([the protocol](coordination-protocol.md)): one session per participant entry (detection, hello, heartbeat, bye, the mode states) and the data messages. It only talks through events on the bus. |
-| `export_control.py` | [Export control](export-control.md): when the inverter's export is limited (`manage_step`, with the closed loop of a limit in %), the probing of loads while something else limits it (`probe_step`) and the estimate of the curtailment. No Home Assistant imports; it knows no inverter, only "limit" and "release". |
+| `export_control.py` | [Export control](export-control.md): when the inverter's export is limited (`manage_step`, with the closed loop of a limit in %), the probing of loads while something else limits it (`probe_step`), the estimate of the curtailment, the confirmation of a release (`release_step`) and the suspicion of a limit nobody released (`suspect_step`). No Home Assistant imports; it knows no inverter, only "limit" and "release". |
 | `metrics.py` | How well the surplus is used ([metrics](metrics.md)): energy per cycle, avoidable spill, objectives met, the day's 5-minute line. It only observes: nothing goes back into a decision, and a failure is logged and never stops a cycle. No Home Assistant imports. |
 | `websocket.py` | The websocket commands of the card (`docs/card.md`): `solarsplit/day`, the day's line and the entities it reads, and `solarsplit/entries`. |
 | `frontend.py` | Serves the bundle of the card and adds it to the dashboard resources. Its sources are in `frontend/`. |
@@ -253,6 +253,17 @@ The full description is in [export-control.md](export-control.md). The decisions
 - **Fail free.** Every doubt (unknown grid or price, no solar production, an actuator
   that does not answer, unload, stop) releases the export. The order given is saved at
   once, so a restart without a clean stop knows the inverter may be limited.
+- **An order is not a fact.** The actuator shows what SolarSplit ordered, not what the
+  inverter did: a helper and its automation can run and reach nothing. A release is
+  therefore given before Home Assistant stops (a shutdown job, while connections are
+  open), and with a confirmation entity it stays pending, saved apart from the order,
+  until the inverter shows it; it is repeated meanwhile, with a pulse where repeating
+  the same value would change nothing. Without that entity the pattern of a limit
+  nobody released is only reported. SolarSplit never writes to an actuator for a limit
+  it did not set.
+- **Nothing is learned from a production that may be held back.** The forecast factor
+  only learns with the phase free, the confirmation entity (if any) saying free, and no
+  limit suspected.
 - **The mode sensor keeps `zero_injection`** for "the export is limited", whoever limits
   it, so dashboards and the coordination protocol see no new state.
 

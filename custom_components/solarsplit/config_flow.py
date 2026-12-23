@@ -45,6 +45,9 @@ from .const import (
     CONF_DEADLINE_ENTITY,
     CONF_EXPORT_ACTUATOR,
     CONF_EXPORT_CONDITION,
+    CONF_EXPORT_CONFIRM_ENTITY,
+    CONF_EXPORT_CONFIRM_FREE,
+    CONF_EXPORT_CONFIRM_TIMEOUT,
     CONF_EXPORT_DEADBAND,
     CONF_EXPORT_FREE_VALUE,
     CONF_EXPORT_LIMIT_SCRIPT,
@@ -313,9 +316,13 @@ def settings_schema(values: dict[str, Any], forecasts: list[tuple[str, str]] | N
 EXPORT_OPTIONAL = (
     CONF_ZERO_INJECTION_ENTITY, CONF_EXPORT_SWITCH, CONF_EXPORT_LIMIT_SCRIPT, CONF_EXPORT_RELEASE_SCRIPT,
     CONF_EXPORT_NUMBER, CONF_EXPORT_FREE_VALUE, CONF_EXPORT_CONDITION,
+    CONF_EXPORT_CONFIRM_ENTITY, CONF_EXPORT_CONFIRM_FREE,
 )
 EXPORT_SWITCH = selector.EntitySelector(selector.EntitySelectorConfig(domain=["switch", "input_boolean"]))
 EXPORT_SCRIPT = selector.EntitySelector(selector.EntitySelectorConfig(domain="script"))
+EXPORT_CONFIRM = selector.EntitySelector(
+    selector.EntitySelectorConfig(domain=["switch", "binary_sensor", "input_boolean", "sensor", "select"])
+)
 
 
 def export_schema(values: dict[str, Any]) -> vol.Schema:
@@ -359,6 +366,9 @@ def export_schema(values: dict[str, Any]) -> vol.Schema:
             required(CONF_EXPORT_MEASURE_INTERVAL): box(1, 240, 1, UnitOfTime.MINUTES),
             required(CONF_EXPORT_MEASURE_TIME): box(10, 600, 1, UnitOfTime.SECONDS),
             required(CONF_EXPORT_USE_CURTAILED): selector.BooleanSelector(),
+            _optional(CONF_EXPORT_CONFIRM_ENTITY, values): EXPORT_CONFIRM,
+            _optional(CONF_EXPORT_CONFIRM_FREE, values): selector.TextSelector(),
+            required(CONF_EXPORT_CONFIRM_TIMEOUT): box(1, 240, 1, UnitOfTime.MINUTES),
         }
     )
 
@@ -384,6 +394,9 @@ def validate_export(values: dict[str, Any]) -> dict[str, str]:
             return {key: "export_entity_required"}
     if actuator == EXPORT_ACTUATOR_NUMBER_PERCENT and values[CONF_EXPORT_PERCENT_MIN] >= values[CONF_EXPORT_PERCENT_MAX]:
         return {"base": "export_percent_range"}
+    # Nothing is assumed about the confirmation entity: with some integrations "on" means free.
+    if values.get(CONF_EXPORT_CONFIRM_ENTITY) and not str(values.get(CONF_EXPORT_CONFIRM_FREE) or "").strip():
+        return {CONF_EXPORT_CONFIRM_FREE: "export_confirm_state_required"}
     return {}
 
 

@@ -45,12 +45,18 @@ class ExportLimitedSensor(SolarSplitEntity, BinarySensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Why, the phase of a limit SolarSplit manages (free, limited or measuring), what shadow mode
-        would do, and the limit in % when the actuator is one."""
+        """Why, the phase of a limit SolarSplit manages (free, limited, measuring or releasing), what
+        shadow mode would do, the limit in % when the actuator is one, what the confirmation entity
+        says, the release still to be confirmed, and whether a limit is suspected."""
         export = self.coordinator.data.export
+        since = export.pending_since
         return {
             "reason": export.reason, "phase": export.phase, "would_limit": export.would_limit,
             "limit_percent": None if export.percent is None else round(export.percent, 1),
+            "confirmation": export.confirmation,
+            "release_pending_since": None if since is None else dt_util.utc_from_timestamp(since).isoformat(),
+            "release_attempts": export.attempts,
+            "limit_suspected": export.suspected,
         }
 
 

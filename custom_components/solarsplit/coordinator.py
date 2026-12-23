@@ -6,6 +6,7 @@ the data that must survive between cycles, and executes the engine's action.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
@@ -17,7 +18,7 @@ from typing import Any
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.const import CONF_NAME, STATE_UNAVAILABLE, STATE_UNKNOWN
-from homeassistant.core import HomeAssistant, State, callback
+from homeassistant.core import CoreState, HomeAssistant, State, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -46,6 +47,9 @@ from .const import (
     CONF_DEADLINE_ENTITY,
     CONF_EXPORT_ACTUATOR,
     CONF_EXPORT_CONDITION,
+    CONF_EXPORT_CONFIRM_ENTITY,
+    CONF_EXPORT_CONFIRM_FREE,
+    CONF_EXPORT_CONFIRM_TIMEOUT,
     CONF_EXPORT_DEADBAND,
     CONF_EXPORT_FREE_VALUE,
     CONF_EXPORT_LIMIT_SCRIPT,
@@ -196,12 +200,23 @@ from .engine import (
 )
 from .export_control import (
     CAUSE_ACTUATOR,
+    CAUSE_DECISION,
     CAUSE_NO_SOLAR,
     CAUSE_PAUSED,
+    CAUSE_STOP,
+    CONFIRM_FREE,
+    CONFIRM_LIMITED,
+    CONFIRM_UNKNOWN,
     PHASE_FREE,
     PHASE_LIMITED,
+    PHASE_MEASURING,
+    PHASE_RELEASING,
     REASON_FOLLOW,
     REASON_NONE,
+    REASON_RELEASING,
+    RELEASE_CONFIRMED,
+    RELEASE_RETRY,
+    RELEASE_UNKNOWN,
     SELECT_AUTO,
     SELECTS,
     ForecastFactor,
@@ -209,13 +224,19 @@ from .export_control import (
     ManageInput,
     ManageOutput,
     ManageState,
+    PendingRelease,
     ProbeConfig,
     ProbeState,
+    SuspectState,
+    confirmation,
     curtailment,
     forecast_power,
     manage_step,
     probe_reset,
     probe_step,
+    release_step,
+    suspect_match,
+    suspect_step,
 )
 from .forecast import async_read_forecast
 from .learning import AFTER_END, BEFORE, KEEP, Change, CircuitLearner, learned_power
@@ -292,7 +313,19 @@ ISSUE_SWITCHED_OFF_KEPT = "load_switched_off_kept"  # the same, when the block d
 ISSUE_SAFETY_STOP = "load_safety_stop"  # a load is stopped for safety by the integration that looks after it
 ISSUE_EXPORT_ESTIMATE = "export_no_estimate"  # follow mode cannot estimate the curtailment: it only pauses
 ISSUE_EXPORT_ACTUATOR = "export_actuator_failed"  # the export actuator did not do what it was told
+ISSUE_EXPORT_RELEASE = "export_release_unconfirmed"  # released, and the inverter still shows the limit
+ISSUE_EXPORT_CONFIRM = "export_confirmation_unknown"  # released, and the confirmation entity says nothing
+ISSUE_EXPORT_FOREIGN = "export_limited_by_other"  # limited, and SolarSplit did not limit it
+ISSUE_EXPORT_SUSPECTED = "export_limit_suspected"  # no confirmation entity, and it looks limited
+EXPORT_ISSUES = (
+    ISSUE_EXPORT_ESTIMATE, ISSUE_EXPORT_ACTUATOR, ISSUE_EXPORT_RELEASE, ISSUE_EXPORT_CONFIRM,
+    ISSUE_EXPORT_FOREIGN, ISSUE_EXPORT_SUSPECTED,
+)
 EXPORT_RETRY = 300  # s without limiting after the export actuator failed
+EXPORT_STOP_WAIT = 5.0  # s the shutdown waits for what the release started (an automation, a script)
+EXPORT_STOP_POLL = 0.25  # s between two looks at the confirmation entity during that wait
+EXPORT_PULSE_GAP = 5.0  # s between the two halves of a pulse, so what the first one started ends
+EXPORT_ABSORBING = 50.0  # W above which a regulable or grid-feed load is taking surplus
 EXPORT_VERIFY = 60  # s a switch or a number may take to show what was written to it
 
 # Requests of a cooperative participant (docs/coordination-protocol.md).
@@ -861,13 +894,17 @@ class ExportView:
     limited: bool = False  # the inverter's export is limited now, by SolarSplit or by something else
     reason: str = REASON_NONE
     curtailed_w: float | None = 0.0  # W it is estimated to hold back; None: limited and not known
-    phase: str = PHASE_FREE  # manage: free, limited or measuring
+    phase: str = PHASE_FREE  # manage: free, limited, measuring or releasing
     would_limit: bool = False  # manage in shadow mode: it would be limited
     percent: float | None = None  # manage with a limit in %: the limit held
     offered_w: float = 0.0  # follow: W of the estimate offered to the loads as surplus
     retry_at: float | None = None  # follow: nothing is offered before this time, after a probe that imported
     possible_w: float | None = None  # W the inverter could produce now, estimated
     factor: float = 1.0  # real production over the forecast, as learned
+    confirmation: str | None = None  # manage: what the confirmation entity says; None without one
+    pending_since: float | None = None  # manage: a release ordered then is not confirmed yet
+    attempts: int = 0  # manage: times that release has been ordered
+    suspected: bool = False  # manage without a confirmation entity: it looks limited
 
 
 @dataclass(frozen=True)
@@ -1031,6 +1068,18 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         self._export_written: float | None = None  # time of the last order to the actuator
         self._export_fault_until = 0.0  # the actuator failed: nothing is limited before this time
         self._export_issue_checked = False
+        # A release is only an order until the inverter is seen free (docs/export-control.md).
+        self.export_pending: PendingRelease | None = None  # saved across restarts
+        self.stopping = False  # Home Assistant is stopping: the actuator is not touched again
+        self._export_confirm_timeout = float(self.settings[CONF_EXPORT_CONFIRM_TIMEOUT]) * 60
+        self._export_boot = False  # a release made because Home Assistant stopped is checked once it has started
+        self._export_boot_at: float | None = None  # that check could first be made then
+        # The last release confirmed and when: an entity that lags may still show the limit afterwards.
+        self._export_confirmed: tuple[PendingRelease, float] | None = None
+        self._export_window_release: float | None = None  # time of a release to measure still in course
+        self._export_foreign_since: float | None = None  # limited by something else since then
+        self._suspect = SuspectState()
+        self._export_suspected = False
 
     @staticmethod
     def _load_entities(load: LoadConfig) -> list[str]:
@@ -1202,6 +1251,9 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         if export.get("select") in SELECTS:
             self.export_select = export["select"]
         self.export_commanded = export.get("commanded")
+        # Missing in a memory saved by 0.14.0 and earlier: nothing pending.
+        self.export_pending = PendingRelease.restore(export.get("pending"))
+        self._export_boot = self.export_pending is not None and self.export_pending.cause == CAUSE_STOP
         self.forecast_factor = ForecastFactor({
             day: [float(sums[0]), float(sums[1])] for day, sums in (export.get("factor") or {}).items()
         })
@@ -1228,6 +1280,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             "participants": sorted(self.coordination.known_domains - SEED_DOMAINS),
             "export": {
                 "select": self.export_select, "commanded": self.export_commanded,
+                "pending": None if self.export_pending is None else asdict(self.export_pending),
                 "factor": {day: [round(v, 1) for v in sums] for day, sums in self.forecast_factor.days.items()},
             },
             "surplus": self.profile.days,
@@ -1257,7 +1310,11 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
                 memory.target_done, memory.day_start, memory.rearm_at, memory.stopped, memory.requested,
                 None if objective is None else (objective.minimum, objective.maximum, objective.deadline),
             ))
-        return (self.active, self._today, tuple(loads), self.export_select, self.export_commanded)
+        pending = self.export_pending
+        return (
+            self.active, self._today, tuple(loads), self.export_select, self.export_commanded,
+            None if pending is None else (pending.since, pending.attempts, pending.cause),
+        )
 
     def save_memory(self) -> None:
         """Write the memory now. It is called when something changed, never every cycle."""
@@ -1957,7 +2014,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             ir.async_delete_issue(self.hass, DOMAIN, f"{ISSUE_SAFETY_STOP}_{load.id}")
             if load.grid_feed:
                 ir.async_delete_issue(self.hass, DOMAIN, f"{ISSUE_MQTT}_{load.id}")
-        for issue_id in (ISSUE_EXPORT_ESTIMATE, ISSUE_EXPORT_ACTUATOR):
+        for issue_id in EXPORT_ISSUES:
             ir.async_delete_issue(self.hass, DOMAIN, issue_id)
 
     async def _async_update_forecast(self, now: float) -> None:
@@ -2214,11 +2271,17 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         elif self._source_hold(now):
             hold = Reason.SOURCE_CHANGE
         pv_w = read_watts(self._state(self.settings[CONF_PV_SENSOR]))
+        confirm = self._export_confirmation()
+        if self.export_mode == EXPORT_MODE_MANAGE and not self.shadow and self._export_may_act():
+            await self._async_export_confirm(now, confirm)
         export, order, offered, sharing = self._export_decide(
             now, mode, bool(zero_injection), grid, meas, pv_w, elapsed,
             sum(state.consumption for state in states if state.controlled),
+            confirm, self._absorbing(states),
         )
-        if order is not None:
+        # The actuator is often an automation or a script: nothing is written before Home
+        # Assistant has started (they would not run yet), nor once it is stopping.
+        if order is not None and self._export_may_act():
             await self._async_export_apply(order, now)
         if export.limited and mode == MODE_NORMAL:
             mode = MODE_ZERO_INJECTION
@@ -2316,6 +2379,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
     def _export_decide(
         self, now: float, mode: str, follow_on: bool, grid: tuple[float, float] | None,
         meas: Measurements | None, pv_w: float | None, elapsed: float, taken_w: float = 0.0,
+        confirm: str | None = None, absorbing: bool | None = None,
     ) -> tuple[ExportView, ManageOutput | None, float, bool]:
         """Export control for this cycle.
 
@@ -2323,7 +2387,8 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         SolarSplit manages, outside shadow mode and while the actuator works), the W of
         estimated curtailment the engine may hand out as surplus, and whether the engine
         keeps sharing while the export is limited. `taken_w` is what the managed loads
-        draw of the surplus now.
+        draw of the surplus now, `confirm` what the confirmation entity says (None without
+        one) and `absorbing` whether a regulable or grid-feed load is taking surplus.
         """
         self._export_issue()
         forecast_w = forecast_power(self.forecast, now)
@@ -2333,6 +2398,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         view = ExportView(possible_w=possible, factor=factor)
         order: ManageOutput | None = None
         offered, sharing = 0.0, False
+        learn = True
         if self.export_mode == EXPORT_MODE_MANAGE:
             config = self._export_config
             if now < self._export_fault_until:
@@ -2397,6 +2463,28 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
                     retry_at=self._probe.backoff_until if self._probe.backoff_until > now else None,
                 )
                 sharing = True
+                pending = self.export_pending
+                if order.phase == PHASE_FREE and confirm == CONFIRM_LIMITED:
+                    # The inverter is still limited: released by SolarSplit and not done yet,
+                    # or limited by something else. Never shown as free, and what it holds
+                    # back is never offered to the loads: the grid shows the real surplus.
+                    releasing = pending is not None or self.export_commanded is True
+                    view = replace(
+                        view, limited=True, curtailed_w=estimate, offered_w=0.0,
+                        reason=REASON_RELEASING if releasing else REASON_FOLLOW,
+                        phase=PHASE_RELEASING if releasing else PHASE_LIMITED,
+                    )
+                suspected = self._export_suspect(now, view, confirm, grid, pv_w, possible, absorbing)
+                view = replace(
+                    view, confirmation=confirm, suspected=suspected,
+                    pending_since=None if pending is None else pending.since,
+                    attempts=0 if pending is None else pending.attempts,
+                )
+                # The production teaches nothing while it may be held back: only with the
+                # export free (never in a release to measure, shorter than the inverter's
+                # answer), with the confirmation entity, if any, saying so, and with no
+                # limit suspected.
+                learn = view.phase == PHASE_FREE and confirm in (None, CONFIRM_FREE) and not self._suspect.watching
         else:
             limited = follow_on
             held: float | None = 0.0
@@ -2417,7 +2505,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
                 retry_at=self._probe.backoff_until if self._probe.backoff_until > now else None,
             )
         if (
-            self.solar and not view.limited and self.window is None and pv_w is not None
+            learn and self.solar and not view.limited and self.window is None and pv_w is not None
             and forecast_w is not None and mode in (MODE_NORMAL, MODE_PAUSED)
         ):
             # Hours without a limit teach how the real production compares with the forecast.
@@ -2470,8 +2558,20 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
                 if order.limit or self.export_commanded is True:
                     await self._async_export_command(order.limit, now)
                     _LOGGER.info("Export %s (%s)", "limited" if order.limit else "released", order.reason)
+                    if order.limit:
+                        self._export_window_release = None
+                        self._export_close()  # a new limit: the release that was pending no longer matters
+                    elif order.phase == PHASE_MEASURING:
+                        # Shorter than the inverter's answer: nothing to confirm unless it stays released.
+                        self._export_window_release = now
+                    else:
+                        self._export_note_release(now, order.cause or CAUSE_DECISION)
             elif order.limit:
                 self._export_verify(now)
+            if order.phase == PHASE_FREE and self._export_window_release is not None:
+                # The limit ended during a release to measure: that release is now the real one.
+                self._export_note_release(now, order.cause or CAUSE_DECISION, self._export_window_release)
+                self._export_window_release = None
         except (HomeAssistantError, vol.Invalid) as err:
             _LOGGER.warning(
                 "The export actuator failed (%s): the export is released and not limited for %d s (%s)",
@@ -2558,17 +2658,30 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         lowered = written < top
         if lowered != (self.export_commanded is True):
             _LOGGER.info("Export %s (%s)", "limited" if lowered else "released", order.reason)
+            if not lowered:
+                self._export_note_release(now, order.cause or CAUSE_DECISION)
+        if lowered:
+            self._export_close()
         self.export_commanded = lowered
         self._export_written = now
 
-    async def async_release_export(self, cause: str) -> None:
+    async def async_release_export(self, cause: str) -> bool:
         """Release a limit SolarSplit set: on unload, when Home Assistant stops, and when the actuator fails.
 
-        The inverter is never left limited with nobody watching it.
+        The inverter is never left limited with nobody watching it. Returns whether a
+        release was ordered (now, or moments ago for a release to measure still in course).
         """
-        if self.export_mode != EXPORT_MODE_MANAGE or self.export_commanded is not True or self.shadow:
-            return
+        if self.export_mode != EXPORT_MODE_MANAGE or self.shadow:
+            return False
         now = dt_util.utcnow().timestamp()
+        if self.export_commanded is not True:
+            if self._export_window_release is None:
+                return False
+            # Released to measure moments ago, and it will not be limited again by this run.
+            self._export_note_release(now, cause, self._export_window_release)
+            self._export_window_release = None
+            self._export_state = ManageState()
+            return True
         try:
             if self.settings[CONF_EXPORT_ACTUATOR] == EXPORT_ACTUATOR_NUMBER_PERCENT:
                 entity_id, _ = self._export_entity(CONF_EXPORT_NUMBER)
@@ -2578,9 +2691,265 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
                 await self._async_export_command(False, now)
         except (HomeAssistantError, vol.Invalid) as err:
             _LOGGER.error("Could not release the export (%s): %s", cause, err)
-            return
+            return False
         self._export_state = ManageState()
+        self._export_note_release(now, cause)
         _LOGGER.warning("The export limit is released: %s", cause)
+        return True
+
+    async def async_release_before_stop(self) -> None:
+        """Home Assistant is about to stop: release the limit while everything still works.
+
+        It runs as a shutdown job, before the stop event. At that event integrations
+        close their connections (a Modbus client, for instance) and scripts are stopped,
+        so an actuator that is an automation or a script would do nothing, in silence.
+        Home Assistant does not wait for what the order started either: the wait here
+        gives it time to end, and is cut short once the confirmation entity says free.
+        From here on no cycle touches the actuator.
+        """
+        self.stopping = True
+        if not await self.async_release_export(CAUSE_STOP):
+            return
+        for _ in range(max(round(EXPORT_STOP_WAIT / EXPORT_STOP_POLL), 0)):
+            if self._export_confirmation() == CONFIRM_FREE:
+                break
+            await asyncio.sleep(EXPORT_STOP_POLL)
+
+    def _export_may_act(self) -> bool:
+        """Whether the actuator may be written now: Home Assistant has started and is not stopping."""
+        return self.hass.state is CoreState.running and not self.stopping
+
+    def _export_confirmation(self) -> str | None:
+        """What the confirmation entity says of the inverter's limiter; None in other modes or without one."""
+        entity_id = self.settings[CONF_EXPORT_CONFIRM_ENTITY]
+        if self.export_mode != EXPORT_MODE_MANAGE or entity_id is None:
+            return None
+        state = self._state(entity_id)
+        return confirmation(None if state is None else state.state, self.settings[CONF_EXPORT_CONFIRM_FREE])
+
+    def _export_note_release(self, now: float, cause: str, since: float | None = None) -> None:
+        """A limit SolarSplit set has just been released: it stays pending until the inverter shows it.
+
+        Without a confirmation entity nothing can show it: only a release made because
+        Home Assistant stops is kept, to be repeated once after the start.
+        """
+        if self.export_pending is not None:
+            return
+        if self.settings[CONF_EXPORT_CONFIRM_ENTITY] is None and cause != CAUSE_STOP:
+            return
+        self.export_pending = PendingRelease(since=now if since is None else since, cause=cause)
+
+    def _export_close(self) -> None:
+        """Nothing is pending any more: confirmed, or replaced by a new limit."""
+        self.export_pending = None
+        self._export_boot = False
+        self._export_confirmed = None
+        ir.async_delete_issue(self.hass, DOMAIN, ISSUE_EXPORT_RELEASE)
+        ir.async_delete_issue(self.hass, DOMAIN, ISSUE_EXPORT_CONFIRM)
+
+    def _export_notice(self, issue_id: str, **placeholders: str) -> None:
+        entity_id = self.settings[CONF_EXPORT_CONFIRM_ENTITY]
+        ir.async_create_issue(
+            self.hass, DOMAIN, issue_id, is_fixable=False, severity=ir.IssueSeverity.WARNING,
+            translation_key=issue_id, translation_placeholders={"entity": entity_id or "", **placeholders},
+        )
+
+    def _export_actuator_ready(self) -> bool:
+        """Whether the entity a release is written to exists and is available."""
+        key = {
+            EXPORT_ACTUATOR_SCRIPTS: CONF_EXPORT_RELEASE_SCRIPT, EXPORT_ACTUATOR_NUMBER_W: CONF_EXPORT_NUMBER,
+            EXPORT_ACTUATOR_NUMBER_PERCENT: CONF_EXPORT_NUMBER,
+        }.get(self.settings[CONF_EXPORT_ACTUATOR], CONF_EXPORT_SWITCH)
+        try:
+            self._export_entity(key)
+        except ExportActuatorError:
+            return False
+        return True
+
+    async def _async_export_confirm(self, now: float, reading: str | None) -> None:
+        """Follow a pending release until the inverter shows it, repeating it while it does not.
+
+        With a confirmation entity: free closes it; still limited after the wait, the
+        release is ordered again (waiting twice as long every time, up to an hour) and a
+        repair issue says so; no state for the whole wait is only reported, never
+        repeated blind. A release made because Home Assistant stopped is looked at as
+        soon as it has started and the actuator is available: still limited, it is
+        repeated at once; without an entity it is repeated once and closed.
+        """
+        pending = self.export_pending
+        if pending is None:
+            self._export_foreign(now, reading)
+            return
+        self._export_foreign(now, None)
+        if reading != CONFIRM_UNKNOWN:
+            ir.async_delete_issue(self.hass, DOMAIN, ISSUE_EXPORT_CONFIRM)
+        if reading is None:
+            if self._export_boot:
+                if not self._export_actuator_ready():
+                    return
+                await self._async_export_repeat(now)
+            self._export_close()
+            return
+        report = True
+        if self._export_boot:
+            if not self._export_actuator_ready():
+                return
+            if self._export_boot_at is None:
+                self._export_boot_at = pending.tried = now  # the wait for an entity with no state starts now
+            if reading == CONFIRM_UNKNOWN and now - self._export_boot_at < self._export_confirm_timeout:
+                return
+            self._export_boot = False
+            action = {CONFIRM_FREE: RELEASE_CONFIRMED, CONFIRM_LIMITED: RELEASE_RETRY}.get(reading, RELEASE_UNKNOWN)
+            report = False
+        else:
+            action = release_step(pending, now, reading, self._export_confirm_timeout)
+        if action == RELEASE_CONFIRMED:
+            _LOGGER.info("The release of the export is confirmed after %d order(s)", pending.attempts)
+            self._export_close()
+            self._export_confirmed = (pending, now)
+        elif action == RELEASE_RETRY:
+            _LOGGER.warning(
+                "The export is still limited %d s after it was released (%s): released again (order %d)",
+                now - pending.since, pending.cause, pending.attempts + 1,
+            )
+            pending.tried = now
+            pending.attempts += 1
+            if report:
+                pending.reported = True
+                self._export_notice(ISSUE_EXPORT_RELEASE)
+            await self._async_export_repeat(now)
+        elif action == RELEASE_UNKNOWN:
+            self._export_notice(ISSUE_EXPORT_CONFIRM)
+        elif pending.reported and reading == CONFIRM_LIMITED:
+            self._export_notice(ISSUE_EXPORT_RELEASE)  # kept across a reload
+
+    def _export_foreign(self, now: float, reading: str | None) -> None:
+        """A repair issue while the inverter is limited and SolarSplit neither limited it nor is releasing it.
+
+        It is somebody else's limit: the actuator is never written for it.
+        """
+        ours = self.export_commanded is True or self._export_window_release is not None
+        if ours:
+            self._export_confirmed = None
+        if reading != CONFIRM_LIMITED or ours:
+            self._export_foreign_since = None
+            ir.async_delete_issue(self.hass, DOMAIN, ISSUE_EXPORT_FOREIGN)
+            return
+        if self._export_confirmed is not None:
+            # An entity that lags said free because it had not shown SolarSplit's limit yet,
+            # and shows it now: that release was never confirmed, and is pending again.
+            released, confirmed_at = self._export_confirmed
+            self._export_confirmed = None
+            if now - confirmed_at <= self._export_confirm_timeout:
+                self.export_pending = released
+                return
+        if self._export_foreign_since is None:
+            self._export_foreign_since = now
+        if now - self._export_foreign_since >= self._export_confirm_timeout:
+            self._export_notice(ISSUE_EXPORT_FOREIGN)
+
+    async def _async_export_repeat(self, now: float) -> bool:
+        """Order the release again, in a way that really changes something.
+
+        A script or a `number` entity is simply told again. A switch or an input_boolean
+        that is already off, or an input_number that already holds the free value, would
+        change nothing and trigger nothing: they get a pulse instead (limited, a pause for
+        what that starts to end, and free again).
+        """
+        actuator = self.settings[CONF_EXPORT_ACTUATOR]
+        try:
+            if actuator == EXPORT_ACTUATOR_SCRIPTS:
+                entity_id, _ = self._export_entity(CONF_EXPORT_RELEASE_SCRIPT)
+                await self.hass.services.async_call("script", "turn_on", {"entity_id": entity_id}, blocking=True)
+            elif actuator in (EXPORT_ACTUATOR_NUMBER_W, EXPORT_ACTUATOR_NUMBER_PERCENT):
+                entity_id, state = self._export_entity(CONF_EXPORT_NUMBER)
+                step = float(state.attributes.get("step") or 1)
+                if actuator == EXPORT_ACTUATOR_NUMBER_PERCENT:
+                    free = self._export_config.percent_max
+                    other = free - step
+                else:
+                    free = self._export_value(False, state)
+                    other = self._export_value(True, state)
+                    if abs(other - free) < step:
+                        other = free - step
+                current = read_number(state)
+                if entity_id.startswith("input_number.") and current is not None and abs(current - free) < step:
+                    await self._async_export_pulse(
+                        lambda: async_set_limit(self.hass, entity_id, other),
+                        lambda: async_set_limit(self.hass, entity_id, free),
+                    )
+                else:
+                    await async_set_limit(self.hass, entity_id, free)
+            else:
+                entity_id, state = self._export_entity(CONF_EXPORT_SWITCH)
+                if entity_is_on(state) is False:
+                    await self._async_export_pulse(
+                        lambda: async_switch_load(self.hass, entity_id, True, ""),
+                        lambda: async_switch_load(self.hass, entity_id, False, ""),
+                    )
+                else:
+                    await async_switch_load(self.hass, entity_id, False, "")
+        except (HomeAssistantError, vol.Invalid) as err:
+            _LOGGER.warning("Could not release the export again: %s", err)
+            return False
+        self.export_commanded = False
+        self._export_written = now
+        return True
+
+    async def _async_export_pulse(self, limit: Any, release: Any) -> None:
+        """Limit and release again, so the release is a real change.
+
+        A pulse cut half way must never leave the limit set. From before its first half
+        the limit counts as SolarSplit's, and that is saved: whatever interrupts it (an
+        error, a reload, a stop, a crash), the release is still owed and is given by
+        this very call, by the unload, by the stop or by the next start.
+        """
+        self.export_commanded = True
+        await self._store.async_save(self._memory_data())
+        try:
+            await limit()
+            await asyncio.sleep(EXPORT_PULSE_GAP)
+        finally:
+            await release()
+        self.export_commanded = False
+
+    def _absorbing(self, states: list[LoadState]) -> bool | None:
+        """Whether a regulable or grid-feed load is taking surplus now; None when one of them cannot be read.
+
+        Such a load leaves the grid at 0 W by itself, like a limited inverter does.
+        """
+        absorbing: bool | None = False
+        for state in states:
+            if state.regulator is None and state.feed is None:
+                continue
+            if state.actual_w is None:
+                absorbing = None
+            elif state.actual_w > EXPORT_ABSORBING:
+                return True
+        return absorbing
+
+    def _export_suspect(
+        self, now: float, view: ExportView, confirm: str | None, grid: tuple[float, float] | None,
+        pv_w: float | None, possible_w: float | None, absorbing: bool | None,
+    ) -> bool:
+        """A repair issue while the export looks limited and nothing can confirm it.
+
+        Only without a confirmation entity and with the export free for SolarSplit: the
+        grid pinned at 0 W with the production far below the possible one, for a long
+        while. It only reports: the actuator is not written.
+        """
+        match = None
+        if confirm is None and view.phase == PHASE_FREE and self.solar and self.window is None:
+            match = suspect_match(None if grid is None else grid[0] - grid[1], pv_w, possible_w, absorbing)
+        suspected = suspect_step(self._suspect, now, match)
+        if suspected != self._export_suspected:
+            self._export_suspected = suspected
+            if suspected:
+                _LOGGER.warning("The export looks limited, and SolarSplit did not limit it")
+                self._export_notice(ISSUE_EXPORT_SUSPECTED)
+            else:
+                ir.async_delete_issue(self.hass, DOMAIN, ISSUE_EXPORT_SUSPECTED)
+        return suspected
 
     # ------------------------------------------------------------------
     # Requests of the switched participants (docs/coordination-protocol.md)
@@ -3312,6 +3681,10 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             "metrics": {"today": self.metrics.summary(), "history": self.metrics.history},
             "export": {
                 "mode": self.export_mode, "select": self.export_select, "commanded": self.export_commanded,
+                "pending": None if self.export_pending is None else asdict(self.export_pending),
+                "confirmation": self._export_confirmation(),
+                "foreign_since": self._export_foreign_since,
+                "suspect": asdict(self._suspect),
                 "state": {**asdict(self._export_state), "seen": sorted(self._export_state.seen)},
                 "probe": asdict(self._probe),
                 "forecast_factor": self.forecast_factor.days,

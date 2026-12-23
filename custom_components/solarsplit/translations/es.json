@@ -183,7 +183,10 @@
           "export_condition": "Entidad de condición",
           "export_measure_interval": "Liberar para medir cada",
           "export_measure_time": "Duración de la liberación para medir",
-          "export_use_curtailed": "Usar la potencia recortada como presupuesto"
+          "export_use_curtailed": "Usar la potencia recortada como presupuesto",
+          "export_confirm_entity": "Entidad de confirmación",
+          "export_confirm_free_state": "Estado que significa libre",
+          "export_confirm_timeout": "Plazo de confirmación"
         },
         "data_description": {
           "export_mode": "Apagado: como hasta ahora, la entidad de exportación limitada (si la hay) solo pausa el bucle. Seguir: otro limita la exportación; SolarSplit no toca el inversor y sigue repartiendo sondeando cargas. Gestionar: SolarSplit decide cuándo limitar y lo hace con el actuador de abajo.",
@@ -206,7 +209,10 @@
           "export_condition": "Modo gestionar, opcional. Mientras esta entidad esté apagada, o no se pueda leer, no se limita la exportación.",
           "export_measure_interval": "Modo gestionar. Mientras se limita, la exportación se libera una ventana corta al menos con esta frecuencia, para medir el excedente real y repartirlo; también en cuanto una carga empieza a querer sol.",
           "export_measure_time": "Modo gestionar. Lo que dura esa ventana; se alarga mientras alguna carga pueda coger lo que se exporta.",
-          "export_use_curtailed": "Modo gestionar. Mientras la exportación está limitada, la potencia que se estima que el inversor está recortando se ofrece a las cargas como excedente, para que una carga que espera se lleve ese sol antes de que se recorte: primero las cargas, después el recorte. La oferta crece con una rampa y se retira si la red importa. Desactivado: las cargas solo reciben el excedente real medido en las liberaciones para medir."
+          "export_use_curtailed": "Modo gestionar. Mientras la exportación está limitada, la potencia que se estima que el inversor está recortando se ofrece a las cargas como excedente, para que una carga que espera se lleve ese sol antes de que se recorte: primero las cargas, después el recorte. La oferta crece con una rampa y se retira si la red importa. Desactivado: las cargas solo reciben el excedente real medido en las liberaciones para medir.",
+          "export_confirm_entity": "Modo gestionar, opcional. Una entidad que lee el estado real del limitador del inversor (un interruptor, sensor binario, ayudante de alternar, sensor o selector), no el propio actuador. Con ella, una liberación queda pendiente hasta que esta entidad muestra el inversor libre, y se vuelve a ordenar mientras no lo haga. Sin ella SolarSplit solo sabe lo que ordenó.",
+          "export_confirm_free_state": "Obligatorio si hay entidad de confirmación. El estado exacto de esa entidad mientras la exportación no está limitada (por ejemplo off, on o Disabled). No se supone ningún valor: en algunas integraciones on significa libre. Mira la entidad cuando sepas que la exportación está libre y escribe lo que muestra en Herramientas para desarrolladores → Estados.",
+          "export_confirm_timeout": "Modo gestionar. Lo que puede tardar la entidad de confirmación en mostrar una liberación. Pasado ese tiempo, una liberación que sigue apareciendo como limitada se vuelve a ordenar (esperando el doble cada vez, hasta una hora) y un aviso de reparación lo indica."
         }
       },
       "export_entity_unused": {
@@ -219,7 +225,8 @@
       "backup_grid_sensor": "El sensor de red de respaldo debe ser distinto de los sensores de red principales.",
       "export_entity_required": "Esta entidad hace falta para el modo y el actuador elegidos.",
       "export_price_sensor": "El modo gestionar necesita el sensor de precio de venta, que se elige en el paso anterior.",
-      "export_percent_range": "El límite mínimo debe ser menor que el límite máximo."
+      "export_percent_range": "El límite mínimo debe ser menor que el límite máximo.",
+      "export_confirm_state_required": "Escribe el estado de la entidad de confirmación que significa que la exportación está libre."
     }
   },
   "config_subentries": {
@@ -1105,6 +1112,7 @@
           "price": "Precio de venta",
           "manual": "Manual",
           "follow": "La limita otro",
+          "releasing": "Liberándose",
           "none": "Ninguno"
         }
       },
@@ -1182,6 +1190,7 @@
               "price": "Precio de venta",
               "manual": "Manual",
               "follow": "La limita otro",
+              "releasing": "Liberándose",
               "none": "Ninguno"
             }
           },
@@ -1190,7 +1199,8 @@
             "state": {
               "free": "Libre",
               "limited": "Limitada",
-              "measuring": "Liberada para medir"
+              "measuring": "Liberada para medir",
+              "releasing": "Liberada, esperando al inversor"
             }
           },
           "would_limit": {
@@ -1198,6 +1208,23 @@
           },
           "limit_percent": {
             "name": "Límite de producción"
+          },
+          "confirmation": {
+            "name": "La entidad de confirmación dice",
+            "state": {
+              "free": "Libre",
+              "limited": "Limitada",
+              "unknown": "Desconocido"
+            }
+          },
+          "release_pending_since": {
+            "name": "Liberación pendiente desde"
+          },
+          "release_attempts": {
+            "name": "Órdenes de liberación"
+          },
+          "limit_suspected": {
+            "name": "Límite sospechado"
           }
         }
       }
@@ -1250,6 +1277,22 @@
     "export_actuator_failed": {
       "title": "El actuador de exportación ha fallado",
       "description": "SolarSplit no ha podido limitar o liberar la exportación con el actuador elegido: {error}.\n\nLa exportación se ha liberado y no se limita durante unos minutos; después se vuelve a intentar. Revisa las entidades del actuador en **Ajustes → Dispositivos y servicios → SolarSplit → Configurar → Control de exportación**. Para controlar la exportación a mano usa el selector **Exportación** en vez de las entidades del actuador. Este aviso desaparece cuando el actuador funciona."
+    },
+    "export_release_unconfirmed": {
+      "title": "La exportación sigue limitada después de que SolarSplit la liberase",
+      "description": "SolarSplit liberó el límite de exportación, pero {entity} sigue mostrando el inversor limitado pasado el plazo de confirmación. Lo más probable es que la orden no llegase al inversor (una automatización o un script que no se ejecutó, una conexión que estaba cerrada).\n\nSolarSplit vuelve a ordenar la liberación, esperando más cada vez, y mientras tanto muestra la exportación como limitada. Si este aviso no se va, revisa el actuador y lo que dispara en **Ajustes → Dispositivos y servicios → SolarSplit → Configurar → Control de exportación**, y libera el límite a mano en el inversor. Este aviso desaparece cuando {entity} muestra la exportación libre."
+    },
+    "export_confirmation_unknown": {
+      "title": "No se puede confirmar la liberación de la exportación",
+      "description": "SolarSplit liberó el límite de exportación, pero {entity} no ha tenido un estado utilizable en todo el plazo de confirmación, así que nada dice si el inversor está libre. La liberación no se repite a ciegas.\n\nRevisa esa entidad y la integración de la que viene. Este aviso desaparece cuando muestra la exportación libre."
+    },
+    "export_limited_by_other": {
+      "title": "La exportación está limitada, y no por SolarSplit",
+      "description": "{entity} muestra la exportación del inversor limitada, pero SolarSplit no la limitó ni tiene ninguna liberación pendiente. Es un límite de otro (los ajustes del propio inversor, otra automatización, un límite que quedó de antes), así que SolarSplit no escribe en su actuador.\n\nLibéralo donde se puso. Si debería estar libre y nada más lo limita, comprueba que el estado que significa libre es el correcto en **Ajustes → Dispositivos y servicios → SolarSplit → Configurar → Control de exportación**. Este aviso desaparece cuando {entity} muestra la exportación libre."
+    },
+    "export_limit_suspected": {
+      "title": "La exportación del inversor parece limitada",
+      "description": "Para SolarSplit la exportación está libre, pero desde hace un buen rato la red se mantiene en torno a 0 W con la producción solar muy por debajo de lo que permite la previsión, y ninguna carga gestionada está absorbiendo el excedente. Así se ve un límite que nunca se liberó.\n\nSolarSplit solo avisa: no escribe en el actuador. Revisa el límite en el inversor. Para que SolarSplit pueda verlo y repetir una liberación que no llegó, configura una **Entidad de confirmación** en **Ajustes → Dispositivos y servicios → SolarSplit → Configurar → Control de exportación**. Este aviso desaparece solo cuando el patrón termina."
     }
   }
 }

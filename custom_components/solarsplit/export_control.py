@@ -13,6 +13,11 @@ Three pieces, all pure (no Home Assistant imports; times are seconds on any cloc
 - `ForecastFactor`, `forecast_power`, `curtailment`: the estimate of what the inverter is
   holding back: the production possible now (the solar forecast, corrected with a factor
   learned against the real production in hours without a limit) less the real production.
+- `confirmation`, `PendingRelease`, `release_step`: a release is only an order until the
+  inverter is seen free. With an entity that tells the real state of the limiter, a
+  release stays pending until it says so, and is repeated while it does not.
+- `suspect_step`: without that entity, the pattern of a limit nobody released (the grid
+  pinned at 0 W and the production far below what is possible) is only reported.
 
 Nothing here knows how an inverter is told to limit: the coordinator does that with the
 entities the user chose.
@@ -32,13 +37,15 @@ SELECTS = [SELECT_AUTO, SELECT_LIMITED, SELECT_FREE]
 REASON_PRICE = "price"  # the sell price is below the threshold
 REASON_MANUAL = "manual"  # the user chose it
 REASON_FOLLOW = "follow"  # something else limits it
+REASON_RELEASING = "releasing"  # released by SolarSplit, and the inverter does not show it yet
 REASON_NONE = "none"  # not limited
-REASONS = [REASON_PRICE, REASON_MANUAL, REASON_FOLLOW, REASON_NONE]
+REASONS = [REASON_PRICE, REASON_MANUAL, REASON_FOLLOW, REASON_RELEASING, REASON_NONE]
 
 PHASE_FREE = "free"
 PHASE_LIMITED = "limited"
 PHASE_MEASURING = "measuring"  # released for a short window, to measure the real surplus
-PHASES = [PHASE_FREE, PHASE_LIMITED, PHASE_MEASURING]
+PHASE_RELEASING = "releasing"  # released, but the confirmation entity still says limited
+PHASES = [PHASE_FREE, PHASE_LIMITED, PHASE_MEASURING, PHASE_RELEASING]
 
 # Why a limit SolarSplit had set was released without the price asking for it.
 CAUSE_PAUSED = "paused"  # the master switch is off
@@ -48,6 +55,19 @@ CAUSE_PRICE = "price_unknown"
 CAUSE_ACTUATOR = "actuator_failed"
 CAUSE_UNLOAD = "unload"
 CAUSE_STOP = "stop"
+CAUSE_DECISION = "decision"  # nothing asks for the limit any more (the price, the select, the condition)
+
+# What the confirmation entity says about the inverter's limiter.
+CONFIRM_FREE = "free"
+CONFIRM_LIMITED = "limited"
+CONFIRM_UNKNOWN = "unknown"  # no state, unavailable or unknown
+
+RELEASE_RETRY_MAX = 3600.0  # s, the longest wait between two repeats of a release
+SUSPECT_GRID_W = 100.0  # W around 0 the grid stays within while a limit is suspected
+SUSPECT_RATIO = 0.5  # the production is below this part of the possible one
+SUSPECT_MIN_W = 1000.0  # W possible below which nothing is suspected
+SUSPECT_TIME = 1800.0  # s the pattern must last
+SUSPECT_GRACE = 120.0  # s the pattern may break without starting again (a kettle, a cloud)
 
 EDGE_GAP = 120.0  # s between two windows opened because a load started to want the sun
 BACKOFF_START = 300.0  # s without offering after the first probe that ends in import
@@ -381,3 +401,129 @@ def curtailment(possible_w: float | None, pv_w: float | None) -> float | None:
     if possible_w is None or pv_w is None:
         return None
     return max(possible_w - max(pv_w, 0.0), 0.0)
+
+
+# ----------------------------------------------------------------------
+# Confirming a release
+# ----------------------------------------------------------------------
+
+
+def confirmation(state: str | None, free_state: str | None) -> str:
+    """What the confirmation entity says: free, limited or unknown.
+
+    `state` is the entity's state (None: it does not exist) and `free_state` the state
+    the user said means "free". Nothing is assumed: with some integrations "on" is free.
+    """
+    if state is None or free_state is None or state.strip().lower() in ("unavailable", "unknown", ""):
+        return CONFIRM_UNKNOWN
+    return CONFIRM_FREE if state.strip().lower() == free_state.strip().lower() else CONFIRM_LIMITED
+
+
+@dataclass
+class PendingRelease:
+    """A release SolarSplit ordered and has not seen done yet. Saved across restarts."""
+
+    since: float  # the release was first ordered then
+    cause: str = CAUSE_DECISION
+    attempts: int = 1  # orders given, the first one included
+    tried: float | None = None  # time of the last order (or of the start that found it pending)
+    reported: bool = False  # a repair issue says it is still limited
+
+    def __post_init__(self) -> None:
+        if self.tried is None:
+            self.tried = self.since
+
+    @classmethod
+    def restore(cls, saved: object) -> PendingRelease | None:
+        """From the saved memory; None when there is none or it cannot be read."""
+        if not isinstance(saved, Mapping):
+            return None
+        try:
+            tried = saved.get("tried")
+            return cls(
+                since=float(saved["since"]), cause=str(saved.get("cause") or CAUSE_DECISION),
+                attempts=max(int(saved.get("attempts", 1)), 1), tried=None if tried is None else float(tried),
+                reported=bool(saved.get("reported", False)),
+            )
+        except (KeyError, TypeError, ValueError):
+            return None
+
+
+RELEASE_WAIT = "wait"  # nothing to do yet
+RELEASE_CONFIRMED = "confirmed"  # the inverter is free: the release is closed
+RELEASE_RETRY = "retry"  # still limited after the wait: order it again, and report it
+RELEASE_UNKNOWN = "unknown"  # the entity has said nothing for the whole wait: report it, never repeat blind
+
+
+def release_wait(timeout_s: float, attempts: int) -> float:
+    """s to wait after the order number `attempts` before repeating it: doubled every time, up to an hour."""
+    return min(timeout_s * 2 ** max(attempts - 1, 0), max(RELEASE_RETRY_MAX, timeout_s))
+
+
+def release_step(pending: PendingRelease, now: float, reading: str, timeout_s: float) -> str:
+    """What to do with a pending release, given what the confirmation entity says now."""
+    if reading == CONFIRM_FREE:
+        return RELEASE_CONFIRMED
+    waited = now - (pending.tried if pending.tried is not None else pending.since)
+    if reading == CONFIRM_LIMITED:
+        return RELEASE_RETRY if waited >= release_wait(timeout_s, pending.attempts) else RELEASE_WAIT
+    return RELEASE_UNKNOWN if waited >= timeout_s else RELEASE_WAIT
+
+
+# ----------------------------------------------------------------------
+# Suspecting a limit nobody confirms
+# ----------------------------------------------------------------------
+
+
+@dataclass
+class SuspectState:
+    """What `suspect_step` keeps between cycles."""
+
+    since: float | None = None  # the pattern started then
+    broken: float | None = None  # it is not seen since then (within the grace)
+    suspected: bool = False  # it has lasted long enough
+
+    @property
+    def watching(self) -> bool:
+        """Whether the pattern is being seen: nothing is learned from the production meanwhile."""
+        return self.since is not None
+
+
+def suspect_match(
+    net_w: float | None, pv_w: float | None, possible_w: float | None, absorbing: bool | None
+) -> bool | None:
+    """Whether this cycle looks like a limited inverter; None when it cannot be known.
+
+    The grid is pinned near 0 W and the production is far below the possible one. A
+    regulable or grid-feed load that takes the surplus leaves the grid at 0 W too, with
+    all the sun there is: with one absorbing (`absorbing`), or when that cannot be known
+    (None), nothing is suspected.
+    """
+    if net_w is None or pv_w is None or possible_w is None or absorbing is None:
+        return None
+    if absorbing or possible_w < SUSPECT_MIN_W:
+        return False
+    return abs(net_w) <= SUSPECT_GRID_W and max(pv_w, 0.0) < possible_w * SUSPECT_RATIO
+
+
+def suspect_step(st: SuspectState, now: float, match: bool | None) -> bool:
+    """Whether a limit is suspected now: the pattern has lasted `SUSPECT_TIME`. `st` is updated in place.
+
+    A break shorter than `SUSPECT_GRACE` does not start the count again; a longer one, or
+    a cycle that cannot be judged, does.
+    """
+    if match is None:
+        st.since = st.broken = None
+    elif match:
+        st.broken = None
+        if st.since is None:
+            st.since = now
+        st.suspected = now - st.since >= SUSPECT_TIME  # only a cycle that shows the pattern starts it
+    elif st.since is not None:
+        if st.broken is None:
+            st.broken = now
+        if now - st.broken >= SUSPECT_GRACE:
+            st.since = st.broken = None
+    if st.since is None:
+        st.suspected = False
+    return st.suspected

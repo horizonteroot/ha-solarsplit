@@ -206,7 +206,7 @@ When the sell price falls to nothing at midday, the usual answer is zero injecti
 - **Follow**: something else limits the export (an entity is on meanwhile). SolarSplit never touches the inverter; it estimates what is being held back (the solar forecast, corrected with what the panels really give, less the PV power) and offers it to the loads, checking after each switch-on that the grid does not import, and waiting longer every time it does.
 - **Manage**: SolarSplit limits the export itself, with a switch, two scripts, an export limit in W or a production limit in % (regulated in a closed loop). It limits only while the sell price is below a threshold **and** what is exported is real leftover that no managed load can take: loads are filled first. While limited it offers the loads the power it estimates the inverter is holding back (*Use curtailed power as budget*, on by default), so a load that is waiting takes that sun before it is curtailed, and it releases the export for a short window now and then, measures the real surplus and shares it.
 
-With the mode **off** (the default) nothing changes: an export-limited entity, if set, only pauses the loop, as before. A limit SolarSplit set is always released when the integration is unloaded, Home Assistant stops, the grid or the price is unknown, there is no solar production or the actuator fails. No inverter brand is in the code: [docs/export-control.md](docs/export-control.md) explains the modes, the actuators, the safety rules and the metrics, with recipes for Fronius (tested), SolarEdge, GoodWe, Sigenergy, Solax, Huawei and OpenDTU/Hoymiles.
+With the mode **off** (the default) nothing changes: an export-limited entity, if set, only pauses the loop, as before. A limit SolarSplit set is always released when the integration is unloaded, Home Assistant stops (before the stop, while automations and scripts still run), the grid or the price is unknown, there is no solar production or the actuator fails. With an optional **confirmation entity** that reads the real state of the inverter's limiter, a release is followed until the inverter shows it and ordered again while it does not; without one, a repair issue reports an inverter that looks limited. No inverter brand is in the code: [docs/export-control.md](docs/export-control.md) explains the modes, the actuators, the safety rules and the metrics, with recipes for Fronius (tested), SolarEdge, GoodWe, Sigenergy, Solax, Huawei and OpenDTU/Hoymiles.
 
 Planned: hourly net balance mode and `force_on` / `force_off` / `recalculate` services.
 
@@ -222,8 +222,8 @@ The **SolarSplit** device:
 | Reserved surplus (sensor, W) | Surplus the loads ahead of the water heater count on in the current hour, from their plans. Attributes `hours`, `loads`, `reference_load`, `reference_urgent` and `hours_if_not_urgent`. See [Reserved surplus](#reserved-surplus). |
 | Mode (sensor) | `normal`, `zero_injection` (the inverter's export is limited), `paused`, `no_solar` (no solar production) or `starting` (see [Start-up](#start-up)). |
 | Export (select) | [Export control](#export-control) in manage mode: `auto`, `limited` or `free`. |
-| Export limited (binary sensor) | With export control: on while the inverter's export is limited. Attributes `reason`, `phase` (`free`, `limited`, `measuring`), `would_limit` (shadow mode) and `limit_percent`. |
-| Export limit reason (sensor) | With export control: `price`, `manual`, `follow` or `none`. |
+| Export limited (binary sensor) | With export control: on while the inverter's export is limited. Attributes `reason`, `phase` (`free`, `limited`, `measuring`, `releasing`), `would_limit` (shadow mode), `limit_percent`, `confirmation`, `release_pending_since`, `release_attempts` and `limit_suspected`. |
+| Export limit reason (sensor) | With export control: `price`, `manual`, `follow`, `releasing` or `none`. |
 | Estimated curtailment (sensor, W) | With export control: what the inverter is holding back now. Attributes `possible`, `forecast_factor`, `offered` and `retry_at`. |
 | Curtailed energy today (sensor, kWh) | With export control: solar energy the inverter held back today (estimated), with `average_7d`. |
 | Last decision (sensor) | `none`, `turn_on` or `turn_off`; attributes `load`, `reason`, `budget`, `shadow` (true if it was only simulated) and `maintenance`. The state goes back to `none` in the next cycle; `last_action`, `last_load`, `last_reason`, `last_time` and `last_shadow` keep the last switch-on or switch-off. |
@@ -445,7 +445,7 @@ All settings live in the UI; there is no YAML. They can be changed later from th
 | Day score: weight of the solar use | 60 | Weight of *Solar use* in the *Day score* sensor. Only the proportion between the two weights matters. See [Metrics](#metrics). |
 | Day score: weight of the objectives met | 40 | Weight of *Objectives met* in the *Day score* sensor. When one of the two percentages is unknown, the other is the whole score. |
 
-**Configure** has a second step, **Export control**: the mode (`off` by default, `follow` or `manage`), the export-limited entity, the actuator and when to limit. Its settings and defaults are in [docs/export-control.md](docs/export-control.md#settings).
+**Configure** has a second step, **Export control**: the mode (`off` by default, `follow` or `manage`), the export-limited entity, the actuator, when to limit and the optional confirmation entity. Its settings and defaults are in [docs/export-control.md](docs/export-control.md#settings).
 
 ## Loads
 

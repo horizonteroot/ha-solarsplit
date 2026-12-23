@@ -687,3 +687,53 @@ async def test_the_export_limited_entity_may_be_the_actuator_in_manage_mode(hass
     result = await _to_export_step(hass, entry)
     result = await _export_step(hass, result, {"zero_injection_entity": "input_boolean.other"})
     assert result["type"] is FlowResultType.CREATE_ENTRY
+
+
+async def test_the_confirmation_entity_needs_the_state_that_means_free(hass: HomeAssistant) -> None:
+    entry = await _setup_entry(hass)
+    assert get_settings(entry)["export_confirm_entity"] is None
+    assert get_settings(entry)["export_confirm_free_state"] is None
+    assert get_settings(entry)["export_confirm_timeout"] == 10
+    result = await _to_export_step(hass, entry, {"sell_price_sensor": "sensor.injection_price"})
+    for key in ("export_confirm_entity", "export_confirm_free_state", "export_confirm_timeout"):
+        assert key in result["data_schema"].schema
+    flow = result["flow_id"]
+    manage = {
+        "export_mode": "manage", "export_switch": "input_boolean.export_limit",
+        "export_confirm_entity": "binary_sensor.inverter_export_limit",
+    }
+    result = await hass.config_entries.options.async_configure(flow, _submit(result, manage))
+    assert result["errors"] == {"export_confirm_free_state": "export_confirm_state_required"}
+    result = await hass.config_entries.options.async_configure(
+        flow, _submit(result, {**manage, "export_confirm_free_state": "  "})
+    )
+    assert result["errors"] == {"export_confirm_free_state": "export_confirm_state_required"}  # nothing is assumed
+    result = await hass.config_entries.options.async_configure(
+        flow, _submit(result, {**manage, "export_confirm_free_state": "on", "export_confirm_timeout": 4})
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    settings = entry.runtime_data.settings
+    assert settings["export_confirm_entity"] == "binary_sensor.inverter_export_limit"
+    assert (settings["export_confirm_free_state"], settings["export_confirm_timeout"]) == ("on", 4)
+
+    # Kept when saved again, and cleared with the entity.
+    result = await _to_export_step(hass, entry)
+    result = await _export_step(hass, result)
+    assert get_settings(entry)["export_confirm_free_state"] == "on"
+    result = await _to_export_step(hass, entry)
+    submitted = _submit(result, {})
+    del submitted["export_confirm_entity"], submitted["export_confirm_free_state"]  # cleared in the form
+    result = await hass.config_entries.options.async_configure(result["flow_id"], submitted)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    settings = get_settings(entry)
+    assert settings["export_confirm_entity"] is None and settings["export_confirm_free_state"] is None
+    assert settings["export_mode"] == "manage" and settings["export_confirm_timeout"] == 4
+
+
+async def test_the_confirmation_entity_is_only_checked_in_manage_mode(hass: HomeAssistant) -> None:
+    entry = await _setup_entry(hass)
+    result = await _to_export_step(hass, entry)
+    result = await _export_step(hass, result, {"export_confirm_entity": "binary_sensor.inverter_export_limit"})
+    assert result["type"] is FlowResultType.CREATE_ENTRY

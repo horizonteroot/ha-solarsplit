@@ -66,6 +66,9 @@ CONF_EXPORT_CONDITION = "export_condition"  # while off, the export is not limit
 CONF_EXPORT_MEASURE_INTERVAL = "export_measure_interval"  # min between two releases to measure
 CONF_EXPORT_MEASURE_TIME = "export_measure_time"  # s a release to measure lasts
 CONF_EXPORT_USE_CURTAILED = "export_use_curtailed"  # manage: the estimated curtailment is offered to the loads
+CONF_EXPORT_CONFIRM_ENTITY = "export_confirm_entity"  # manage: the real state of the inverter's limiter
+CONF_EXPORT_CONFIRM_FREE = "export_confirm_free_state"  # the state of that entity that means "free"
+CONF_EXPORT_CONFIRM_TIMEOUT = "export_confirm_timeout"  # min a release may take to be confirmed
 
 GRID_SIGN_EXPORT_NEGATIVE = "export_negative"  # negative = export, positive = import
 GRID_SIGN_EXPORT_POSITIVE = "export_positive"
@@ -96,6 +99,7 @@ DEFAULT_EXPORT_MIN_POWER = 300  # W
 DEFAULT_EXPORT_MEASURE_INTERVAL = 10  # min
 DEFAULT_EXPORT_MEASURE_TIME = 45  # s
 DEFAULT_EXPORT_USE_CURTAILED = True  # loads first, curtailment after
+DEFAULT_EXPORT_CONFIRM_TIMEOUT = 10  # min
 
 DEFAULT_GRID_SIGN = GRID_SIGN_EXPORT_NEGATIVE
 DEFAULT_SHADOW_MODE = True  # decide and publish, but never switch a load

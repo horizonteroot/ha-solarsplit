@@ -11,7 +11,11 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import selector
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.solarsplit.config_flow import load_schema, settings_schema
+from custom_components.solarsplit.config_flow import (
+    export_schema,
+    load_schema,
+    settings_schema,
+)
 from custom_components.solarsplit.const import (
     CONF_CIRCUIT_SENSOR,
     CONF_EXPORT_SENSOR,
@@ -20,8 +24,9 @@ from custom_components.solarsplit.const import (
     DOMAIN,
     SUBENTRY_LOAD,
 )
-from custom_components.solarsplit.coordinator import LOAD_STATES, MODES
+from custom_components.solarsplit.coordinator import EXPORT_ISSUES, LOAD_STATES, MODES
 from custom_components.solarsplit.engine import Action, Reason
+from custom_components.solarsplit.export_control import PHASES, REASONS
 from custom_components.solarsplit.planner import SOURCES
 from custom_components.solarsplit.settings import DEFAULTS, LOAD_DEFAULTS
 
@@ -114,6 +119,20 @@ def test_every_form_field_is_translated() -> None:
         step = TEXTS["strings"]["config_subentries"][SUBENTRY_LOAD]["step"][step_id]
         # With a season entity the seasons field is shown too.
         _check_form(step, load_schema({**LOAD_DEFAULTS, "name": "x"}, ["Verano"]))
+
+
+def test_export_control_is_translated() -> None:
+    """The fields of its step, the reason and the phase of a limit, what the confirmation entity says and the issues."""
+    for name, texts in TEXTS.items():
+        _check_form(texts["options"]["step"]["export_control"], export_schema(DEFAULTS))
+        assert "export_confirm_state_required" in texts["options"]["error"], name
+        assert set(texts["entity"]["sensor"]["export_reason"]["state"]) == set(REASONS), name
+        attributes = texts["entity"]["binary_sensor"]["export_limited"]["state_attributes"]
+        assert set(attributes["reason"]["state"]) == set(REASONS), name
+        assert set(attributes["phase"]["state"]) == set(PHASES), name
+        assert set(attributes["confirmation"]["state"]) == {"free", "limited", "unknown"}, name
+        assert {"release_pending_since", "release_attempts", "limit_suspected"} <= set(attributes), name
+        assert set(EXPORT_ISSUES) <= set(texts["issues"]), name
 
 
 async def test_every_entity_has_a_translated_name(hass: HomeAssistant) -> None:

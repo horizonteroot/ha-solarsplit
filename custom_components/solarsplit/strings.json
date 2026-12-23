@@ -183,7 +183,10 @@
           "export_condition": "Condition entity",
           "export_measure_interval": "Release to measure every",
           "export_measure_time": "Length of a release to measure",
-          "export_use_curtailed": "Use curtailed power as budget"
+          "export_use_curtailed": "Use curtailed power as budget",
+          "export_confirm_entity": "Confirmation entity",
+          "export_confirm_free_state": "State that means free",
+          "export_confirm_timeout": "Confirmation time"
         },
         "data_description": {
           "export_mode": "Off: as before, the export-limited entity (if any) only pauses the loop. Follow: something else limits the export; SolarSplit does not touch the inverter and keeps sharing by probing loads. Manage: SolarSplit decides when to limit and does it with the actuator below.",
@@ -206,7 +209,10 @@
           "export_condition": "Manage mode, optional. While this entity is off, or cannot be read, the export is not limited.",
           "export_measure_interval": "Manage mode. While limited, the export is released for a short window at least this often, to measure the real surplus and share it; also as soon as a load starts to want the sun.",
           "export_measure_time": "Manage mode. How long that window lasts; it is held longer while a load can still take what is exported.",
-          "export_use_curtailed": "Manage mode. While the export is limited, the power the inverter is estimated to hold back is offered to the loads as surplus, so a load that is waiting takes that sun before it is curtailed: loads first, curtailment after. The offer grows with a ramp and is withdrawn if the grid imports. Off: the loads only get the real surplus measured in the releases to measure."
+          "export_use_curtailed": "Manage mode. While the export is limited, the power the inverter is estimated to hold back is offered to the loads as surplus, so a load that is waiting takes that sun before it is curtailed: loads first, curtailment after. The offer grows with a ramp and is withdrawn if the grid imports. Off: the loads only get the real surplus measured in the releases to measure.",
+          "export_confirm_entity": "Manage mode, optional. An entity that reads the real state of the inverter's limiter (a switch, binary sensor, input boolean, sensor or select), not the actuator itself. With it, a release stays pending until this entity shows the inverter free, and it is ordered again while it does not. Without it SolarSplit only knows what it ordered.",
+          "export_confirm_free_state": "Needed with a confirmation entity. The exact state of that entity while the export is not limited (for example off, on or Disabled). Nothing is assumed: with some integrations on means free. Look at the entity while you know the export is free and write what it shows in Developer tools → States.",
+          "export_confirm_timeout": "Manage mode. How long the confirmation entity may take to show a release. After it, a release that still shows as limited is ordered again (waiting twice as long every time, up to an hour) and a repair issue says so."
         }
       },
       "export_entity_unused": {
@@ -219,7 +225,8 @@
       "backup_grid_sensor": "The backup grid sensor must be different from the main grid sensors.",
       "export_entity_required": "This entity is needed for the mode and the actuator chosen.",
       "export_price_sensor": "Manage mode needs the sell price sensor, set in the previous step.",
-      "export_percent_range": "The minimum limit must be below the maximum limit."
+      "export_percent_range": "The minimum limit must be below the maximum limit.",
+      "export_confirm_state_required": "Write the state of the confirmation entity that means the export is free."
     }
   },
   "config_subentries": {
@@ -1105,6 +1112,7 @@
           "price": "Sell price",
           "manual": "Manual",
           "follow": "Limited by something else",
+          "releasing": "Being released",
           "none": "None"
         }
       },
@@ -1182,6 +1190,7 @@
               "price": "Sell price",
               "manual": "Manual",
               "follow": "Limited by something else",
+              "releasing": "Being released",
               "none": "None"
             }
           },
@@ -1190,7 +1199,8 @@
             "state": {
               "free": "Free",
               "limited": "Limited",
-              "measuring": "Released to measure"
+              "measuring": "Released to measure",
+              "releasing": "Released, waiting for the inverter"
             }
           },
           "would_limit": {
@@ -1198,6 +1208,23 @@
           },
           "limit_percent": {
             "name": "Production limit"
+          },
+          "confirmation": {
+            "name": "Confirmation entity says",
+            "state": {
+              "free": "Free",
+              "limited": "Limited",
+              "unknown": "Unknown"
+            }
+          },
+          "release_pending_since": {
+            "name": "Release pending since"
+          },
+          "release_attempts": {
+            "name": "Release orders"
+          },
+          "limit_suspected": {
+            "name": "Limit suspected"
           }
         }
       }
@@ -1250,6 +1277,22 @@
     "export_actuator_failed": {
       "title": "The export actuator failed",
       "description": "SolarSplit could not limit or release the export with the actuator chosen: {error}.\n\nThe export has been released and is not limited for a few minutes; then it is tried again. Check the entities of the actuator in **Settings → Devices & services → SolarSplit → Configure → Export control**. To control the export by hand, use the **Export** select instead of the actuator's own entities. This notice goes away once the actuator works."
+    },
+    "export_release_unconfirmed": {
+      "title": "The export is still limited after SolarSplit released it",
+      "description": "SolarSplit released the export limit, but {entity} still shows the inverter as limited after the confirmation time. The order probably never reached the inverter (an automation or a script that did not run, a connection that was closed).\n\nSolarSplit orders the release again, waiting longer every time, and shows the export as limited meanwhile. If this notice stays, check the actuator and what it triggers in **Settings → Devices & services → SolarSplit → Configure → Export control**, and release the limit on the inverter by hand. This notice goes away once {entity} shows the export free."
+    },
+    "export_confirmation_unknown": {
+      "title": "The release of the export cannot be confirmed",
+      "description": "SolarSplit released the export limit, but {entity} has had no usable state for the whole confirmation time, so nothing says whether the inverter is free. The release is not repeated blind.\n\nCheck that entity and the integration it comes from. This notice goes away once it shows the export free."
+    },
+    "export_limited_by_other": {
+      "title": "The export is limited, and not by SolarSplit",
+      "description": "{entity} shows the inverter's export as limited, but SolarSplit did not limit it and has no release pending. It is somebody else's limit (the inverter's own settings, another automation, a limit left from before), so SolarSplit does not write to its actuator.\n\nRelease it where it was set. If it should be free and nothing else limits it, check that the state that means free is right in **Settings → Devices & services → SolarSplit → Configure → Export control**. This notice goes away once {entity} shows the export free."
+    },
+    "export_limit_suspected": {
+      "title": "The inverter's export looks limited",
+      "description": "For SolarSplit the export is free, but for a long while the grid has stayed at about 0 W with the solar production far below what the forecast allows, and no managed load is taking the surplus. That is what a limit that was never released looks like.\n\nSolarSplit only reports it: it does not write to the actuator. Check the limit on the inverter. To let SolarSplit see it and repeat a release that did not arrive, set a **Confirmation entity** in **Settings → Devices & services → SolarSplit → Configure → Export control**. This notice goes away by itself when the pattern ends."
     }
   }
 }
