@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.15.1 (2026-12-23)
+
+### Fixed
+
+- **The wait before Home Assistant stops could end at once on an old "free".** After releasing the limit in the shutdown job, SolarSplit left the wait as soon as the confirmation entity said free. With a limit set shortly before the stop, an entity that lags had not shown it yet, so its "free" was the earlier state: the wait ended immediately, Home Assistant went on to stop, and the automation or script behind the actuator was cut before it wrote to the inverter. The entity is now read before the release is ordered, and the wait is cut short only if it said limited then and says free afterwards. If it already said free, has no state, or there is no confirmation entity, the whole wait (5 seconds) is kept. The same holds for a stop during a release to measure.
+
+### When updating
+
+- Nothing to configure. A stop or restart of Home Assistant with the export limited may take up to 5 seconds longer.
+
 ## 0.15.0 (2026-12-23)
 
 A release of the export limit was only an order: SolarSplit told the actuator and took the inverter for free. With an actuator that does not talk to the inverter itself (an input boolean with automations, or scripts) the order can be carried out in Home Assistant and never reach the inverter, which then stays at zero export while every entity says it is free. This version releases before Home Assistant stops, follows a release until the inverter shows it, and stops learning from a production that may be held back. All of it is in [docs/export-control.md](docs/export-control.md#safety).

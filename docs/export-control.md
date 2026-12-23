@@ -282,8 +282,11 @@ The difference matters with an actuator that does not talk to the inverter itsel
 So SolarSplit releases in the step before, while everything still works, and then
 waits up to 5 seconds for what the order started to finish (Home Assistant does not
 wait for an automation or a script by itself, and a script called from a service
-returns before it ends). With a confirmation entity the wait ends as soon as it shows
-the inverter free. From that moment on no cycle touches the actuator again. The
+returns before it ends). The wait is cut short in one case only: the confirmation
+entity said limited before the order and says free after it, which is the release
+arriving. If it already said free (a limit set moments ago may not show yet), has no
+state, or there is no such entity, the whole wait is kept. The same applies to a stop
+during a release to measure. From that moment on no cycle touches the actuator again. The
 release at the stop event itself is kept only as a fallback.
 
 That release is saved as pending. After the start, once Home Assistant has started

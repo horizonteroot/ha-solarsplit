@@ -2704,14 +2704,18 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         close their connections (a Modbus client, for instance) and scripts are stopped,
         so an actuator that is an automation or a script would do nothing, in silence.
         Home Assistant does not wait for what the order started either: the wait here
-        gives it time to end, and is cut short once the confirmation entity says free.
-        From here on no cycle touches the actuator.
+        gives it time to end. It is cut short only when the confirmation entity said
+        limited before the order and says free afterwards: that change is the release
+        arriving. An entity that already said free proves nothing (a limit set moments
+        ago may not show yet), so then, with no state or without an entity, the whole
+        wait is kept. From here on no cycle touches the actuator.
         """
         self.stopping = True
+        seen_limited = self._export_confirmation() == CONFIRM_LIMITED
         if not await self.async_release_export(CAUSE_STOP):
             return
         for _ in range(max(round(EXPORT_STOP_WAIT / EXPORT_STOP_POLL), 0)):
-            if self._export_confirmation() == CONFIRM_FREE:
+            if seen_limited and self._export_confirmation() == CONFIRM_FREE:
                 break
             await asyncio.sleep(EXPORT_STOP_POLL)
 

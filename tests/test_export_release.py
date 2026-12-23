@@ -189,6 +189,108 @@ async def test_scripts_finish_before_the_stop(hass: HomeAssistant, monkeypatch: 
     assert seen == ["limited", "free", "stop"]
 
 
+async def test_a_helper_finishes_before_the_stop_when_the_entity_still_shows_the_old_free(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The limit was set moments ago and the entity lags: its "free" is the earlier state, and proves nothing."""
+    monkeypatch.setattr("custom_components.solarsplit.coordinator.EXPORT_STOP_WAIT", 1.0)
+    seen = await _writes(hass)
+    assert await async_setup_component(hass, "input_boolean", {"input_boolean": {"export_limit": {}}})
+    assert await async_setup_component(hass, "automation", {"automation": [
+        {
+            "alias": f"Export limit {to}", "mode": "queued",
+            "triggers": [{"trigger": "state", "entity_id": HELPER, "to": to}], "actions": _slow(value),
+        }
+        for to, value in (("on", "limited"), ("off", "free"))
+    ]})
+    await hass.async_block_till_done()
+    entry = await _confirmed_setup(hass, **{CONF_EXPORT_SWITCH: HELPER})
+    entry.runtime_data.set_export_select("limited")
+    await _cycle(hass, entry, export=0)
+    await hass.async_block_till_done()
+    assert seen == ["limited"] and hass.states.get(CONFIRM).state == "off"
+
+    await hass.async_stop()
+    assert seen == ["limited", "free", "stop"]
+
+
+async def test_scripts_finish_before_the_stop_when_the_entity_still_shows_the_old_free(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("custom_components.solarsplit.coordinator.EXPORT_STOP_WAIT", 1.0)
+    seen = await _writes(hass)
+    assert await async_setup_component(hass, "script", {"script": {
+        "limit_export": {"sequence": _slow("limited")}, "release_export": {"sequence": _slow("free")},
+    }})
+    await hass.async_block_till_done()
+    entry = await _confirmed_setup(hass, **{
+        CONF_EXPORT_ACTUATOR: EXPORT_ACTUATOR_SCRIPTS, CONF_EXPORT_LIMIT_SCRIPT: "script.limit_export",
+        CONF_EXPORT_RELEASE_SCRIPT: "script.release_export",
+    })
+    entry.runtime_data.set_export_select("limited")
+    await _cycle(hass, entry, export=0)
+    await hass.async_block_till_done()
+    assert seen == ["limited"] and hass.states.get(CONFIRM).state == "off"
+
+    await hass.async_stop()
+    assert seen == ["limited", "free", "stop"]
+
+
+def _count_polls(hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch, free_after: int | None = None) -> list[float]:
+    """Stand in for the sleeps of the wait (time is frozen), and optionally show the inverter free after some."""
+    polls: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        polls.append(seconds)
+        if len(polls) == free_after:
+            hass.states.async_set(CONFIRM, "off")
+
+    monkeypatch.setattr("custom_components.solarsplit.coordinator.EXPORT_STOP_WAIT", 5.0)
+    monkeypatch.setattr("custom_components.solarsplit.coordinator.asyncio.sleep", sleep)
+    return polls
+
+
+@pytest.mark.parametrize("shows", ["off", STATE_UNAVAILABLE, None])
+async def test_the_stop_waits_in_full_unless_the_entity_was_seen_limited(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, monkeypatch: pytest.MonkeyPatch, shows: str | None
+) -> None:
+    """Already free, no state, or no confirmation entity at all: nothing tells the release has arrived."""
+    entry = await _manage(hass) if shows is None else await _confirmed_setup(hass, confirm=shows)
+    calls = _switch(hass)
+    await _limit(hass, entry, freezer)
+    polls = _count_polls(hass, monkeypatch, free_after=2)
+    await entry.runtime_data.async_release_before_stop()
+    assert calls == [ON, OFF] and len(polls) == 20
+
+
+async def test_a_stop_during_a_release_to_measure_waits_in_full_on_an_old_free(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _confirmed_setup(hass)
+    calls = _switch(hass)
+    await _limit(hass, entry, freezer)
+    await _tick(hass, entry, freezer, 600, export=0)
+    assert calls == [ON, OFF] and _limited_sensor(hass)[2] == "measuring"
+    polls = _count_polls(hass, monkeypatch)
+    await entry.runtime_data.async_release_before_stop()
+    # Nothing more is written (it was released to measure moments ago), and the whole wait is kept.
+    assert calls == [ON, OFF] and len(polls) == 20
+    assert entry.runtime_data.export_pending.cause == "stop"
+
+
+async def test_a_stop_during_a_release_to_measure_ends_the_wait_once_limited_turns_free(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _confirmed_setup(hass)
+    calls = _switch(hass)
+    await _limit(hass, entry, freezer)
+    hass.states.async_set(CONFIRM, "on")
+    await _tick(hass, entry, freezer, 600, export=0)
+    polls = _count_polls(hass, monkeypatch, free_after=3)
+    await entry.runtime_data.async_release_before_stop()
+    assert calls == [ON, OFF] and len(polls) == 3
+
+
 async def test_the_wait_of_the_stop_ends_once_the_inverter_shows_it(
     hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
