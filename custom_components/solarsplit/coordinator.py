@@ -238,7 +238,7 @@ from .export_control import (
     suspect_match,
     suspect_step,
 )
-from .forecast import async_read_forecast
+from .forecast import async_read_forecast, period_start_core
 from .learning import AFTER_END, BEFORE, KEEP, Change, CircuitLearner, learned_power
 from .loads import (
     CLIMATE,
@@ -1254,8 +1254,12 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         # Missing in a memory saved by 0.14.0 and earlier: nothing pending.
         self.export_pending = PendingRelease.restore(export.get("pending"))
         self._export_boot = self.export_pending is not None and self.export_pending.cause == CAUSE_STOP
+        # 0.15.1 and earlier read Forecast.Solar one hour early on Home Assistant 2026.11 and
+        # later: the days the factor learned there compare the production with the wrong hour
+        # and are dropped, once. Days saved with the mark, or on an earlier version, are kept.
+        factor = {} if not export.get("factor_aligned") and period_start_core() else export.get("factor") or {}
         self.forecast_factor = ForecastFactor({
-            day: [float(sums[0]), float(sums[1])] for day, sums in (export.get("factor") or {}).items()
+            day: [float(sums[0]), float(sums[1])] for day, sums in factor.items()
         })
         self.profile = HourlyProfile(data.get("surplus", {}))
         self.base = HourlyProfile(data.get("base", {}))
@@ -1282,6 +1286,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
                 "select": self.export_select, "commanded": self.export_commanded,
                 "pending": None if self.export_pending is None else asdict(self.export_pending),
                 "factor": {day: [round(v, 1) for v in sums] for day, sums in self.forecast_factor.days.items()},
+                "factor_aligned": True,  # learned with the forecast at its right hour
             },
             "surplus": self.profile.days,
             "base": self.base.days,

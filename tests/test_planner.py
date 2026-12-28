@@ -144,12 +144,20 @@ def _hour(h: int, day: int = 25) -> datetime:
 
 
 def test_forecasts_are_summed_and_period_ends_shifted() -> None:
-    # Forecast.Solar: the value at 09:00 is what is produced from 08:00 to 09:00
+    # A period end (Forecast.Solar before Home Assistant 2026.11): the value at 09:00 is
+    # what is produced from 08:00 to 09:00
     string_1 = {_hour(9).isoformat(): 400, _hour(10).isoformat(): 900}
     string_2 = {_hour(9).isoformat(): 100}
     other = {_hour(9).isoformat(): 50}  # an integration that gives the period start
     total = sum_forecasts([(string_1, True), (string_2, True), (other, False)], TZ)
     assert total == {_hour(8).timestamp(): 500, _hour(9).timestamp(): 950}
+
+
+def test_a_period_start_off_the_hour_belongs_to_its_hour() -> None:
+    # The first value of the day is stamped at sunrise
+    sunrise = _hour(8).replace(minute=5).isoformat()
+    total = sum_forecasts([({sunrise: 40, _hour(9).isoformat(): 300}, False)], TZ)
+    assert total == {_hour(8).timestamp(): 40, _hour(9).timestamp(): 300}
 
 
 def test_expected_surplus_with_forecast_and_learned_base_load() -> None:

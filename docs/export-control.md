@@ -205,6 +205,9 @@ Without an actuator SolarSplit cannot make the surplus show, so it estimates it:
 - **Possible production** = the solar forecast for this moment × a **forecast factor**.
   The factor is the real production over the forecast in the hours **without** a limit
   of the last 7 days (between 0.2 and 2; 1 until 0.5 kWh of forecast have been seen).
+  The forecast is placed at the hour it is produced in whatever the Home Assistant
+  version (Forecast.Solar gave the end of each hour up to 2026.10 and gives its start
+  since 2026.11).
 - **Estimated curtailment** = possible production − real PV power.
 
 That estimate is offered to the engine as if it were surplus, growing by 50 W per

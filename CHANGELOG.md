@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.15.2 (2026-12-28)
+
+### Fixed
+
+- **The Forecast.Solar forecast was placed one hour early on Home Assistant 2026.11 and later.** Up to Home Assistant 2026.10, Forecast.Solar gave the Energy dashboard each hourly value with the time its hour ends, and SolarSplit moved it one hour back. Since 2026.11.0 it gives the time the hour starts, so SolarSplit moved back a value that was already in its place: what is produced from 14:00 to 15:00 was expected from 13:00 to 14:00. On a real day (2026-12-28, Home Assistant 2026.12.3) the forecast SolarSplit held against the production, in Wh per hour, was 1917 / 219 at 09:00, 2398 / 1883 at 10:00, 2039 / 3143 at 13:00, 1288 / 2659 at 14:00, 587 / 1858 at 15:00 and 82 / 883 at 16:00; one hour later the hourly error is about half. SolarSplit now takes the convention from the running Home Assistant version: Forecast.Solar is read as the end of the hour before 2026.11 and as its start from 2026.11 on. The other integrations were already read as the start of the hour and do not change. This corrects everything that uses the forecast: the plan of sunny and grid hours, the surplus reserved for the loads ahead, the `surplus_forecast` message to TankWise, the possible production, the estimated curtailment and the forecast factor.
+- **The forecast factor learned with the forecast one hour early is dropped, once.** The factor (real production over the forecast, up to 7 days) had been learned against the wrong hour and would have kept bending the estimated curtailment for a week. On Home Assistant 2026.11 and later, the first start with this version drops those days and the factor starts again from 1; what it learns from then on is saved with a mark and is kept by every later restart. On an earlier Home Assistant the days were right and are kept. Nothing else is touched: the base load and the surplus learned per hour, the objectives, the blocks, the metrics and a pending release stay as they were.
+
+### When updating
+
+- Nothing to configure. On Home Assistant 2026.11 and later the forecast factor starts from scratch, so the estimated curtailment can be less accurate for a few days.
+
 ## 0.15.1 (2026-12-23)
 
 ### Fixed

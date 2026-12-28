@@ -24,7 +24,16 @@ from custom_components.solarsplit.forecast import (
 )
 
 from .conftest import EXPORT
-from .test_coordinator import ENTRY_ID, POOL, _cycle, _entity, _setup, _state, _sub_id
+from .test_coordinator import (
+    ENTRY_ID,
+    POOL,
+    _cycle,
+    _entity,
+    _setup,
+    _sid,
+    _state,
+    _sub_id,
+)
 from .test_objectives import BUY, _at, _objective, _plan_hours, _pump, _set_prices
 
 PV = "sensor.pv_power"
@@ -34,6 +43,11 @@ READ = "custom_components.solarsplit.coordinator.async_read_forecast"
 def _local_hour(hour: int, days: int = 0) -> str:
     """ISO time of a local hour of today (or a later day)."""
     return (dt_util.start_of_local_day() + timedelta(days=days, hours=hour)).isoformat()
+
+
+def _wh_start(hour: int) -> float:
+    """Timestamp of a local hour start of today."""
+    return (dt_util.start_of_local_day() + timedelta(hours=hour)).timestamp()
 
 
 def _wh(hours: dict[int, float], days: int = 0) -> dict[float, float]:
@@ -186,32 +200,69 @@ async def test_base_load_is_learned_without_solarsplit_loads(
     assert base.known(12) and base.expected(12) == pytest.approx(2000 - 530)
 
 
-async def test_forecast_entries_are_read_and_summed(hass: HomeAssistant) -> None:
-    strings = [MockConfigEntry(domain="forecast_solar", title=f"String {i}") for i in (1, 2)]
-    for entry in strings:
+def _core(year: int, month: int) -> Any:
+    """Run as that Home Assistant version, whatever the installed one."""
+    return patch.multiple("custom_components.solarsplit.forecast", MAJOR_VERSION=year, MINOR_VERSION=month)
+
+
+async def _read(hass: HomeAssistant, domain: str, hours: list[dict[str, float]]) -> dict[float, float] | None:
+    """The summed forecast of one loaded entry of `domain` per dict of `hours`."""
+    entries = [MockConfigEntry(domain=domain, title=f"String {i}") for i in range(1, len(hours) + 1)]
+    for entry in entries:
         entry.add_to_hass(hass)
+    values = {entry.entry_id: wh for entry, wh in zip(entries, hours, strict=True)}
 
     async def forecast(hass: HomeAssistant, entry_id: str) -> dict:
-        return {"wh_hours": {_local_hour(13): 1000 if entry_id == strings[0].entry_id else 500}}
+        return {"wh_hours": values[entry_id]}
 
-    async def platform(hass: HomeAssistant, domain: str) -> Any:
-        # The energy platform of Forecast.Solar (its library is not installed in the tests)
-        return forecast if domain == "forecast_solar" else None
+    async def platform(hass: HomeAssistant, found: str) -> Any:
+        # The energy platform of the integration (its library is not installed in the tests)
+        return forecast if found == domain else None
 
     with patch("custom_components.solarsplit.forecast._forecast_function", side_effect=platform):
         assert [label for _, label in await async_forecast_entries(hass)] == [
-            "String 1 (forecast_solar)", "String 2 (forecast_solar)",
+            f"{entry.title} ({domain})" for entry in entries
         ]
         # Not loaded: no forecast
-        assert await async_read_forecast(hass, [e.entry_id for e in strings]) is None
-        for entry in strings:
+        assert await async_read_forecast(hass, list(values)) is None
+        for entry in entries:
             entry.mock_state(hass, ConfigEntryState.LOADED)
-        total = await async_read_forecast(hass, [e.entry_id for e in strings])
-        for entry in strings:  # so the teardown does not unload (and import) Forecast.Solar
+        total = await async_read_forecast(hass, list(values))
+        for entry in entries:  # so the teardown does not unload (and import) the integration
             entry.mock_state(hass, ConfigEntryState.NOT_LOADED)
-    # Forecast.Solar ends its periods: 13:00 is what is produced from 12:00 to 13:00
-    start = dt_util.start_of_local_day() + timedelta(hours=12)
-    assert total == {start.timestamp(): 1500}
+    return total
+
+
+# Forecast.Solar gave the end of each period until Home Assistant 2026.10 (13:00 was what
+# is produced from 12:00 to 13:00) and gives the start since 2026.11.
+PERIOD_END_CORES = [(2025, 6), (2026, 10)]
+PERIOD_START_CORES = [(2026, 11), (2026, 12), (2027, 1)]
+
+
+@pytest.mark.parametrize(
+    ("core", "hour"),
+    [(core, 12) for core in PERIOD_END_CORES] + [(core, 13) for core in PERIOD_START_CORES],
+)
+async def test_forecast_entries_are_read_and_summed(hass: HomeAssistant, core: tuple[int, int], hour: int) -> None:
+    with _core(*core):
+        total = await _read(hass, "forecast_solar", [{_local_hour(13): 1000}, {_local_hour(13): 500}])
+    assert total == {_wh_start(hour): 1500}
+
+
+async def test_the_sunrise_value_belongs_to_its_own_hour(hass: HomeAssistant) -> None:
+    sunrise = (dt_util.start_of_local_day() + timedelta(hours=8, minutes=5)).isoformat()
+    with _core(2026, 12):
+        total = await _read(hass, "forecast_solar", [{sunrise: 40, _local_hour(9): 300}])
+    assert total == {_wh_start(8): 40, _wh_start(9): 300}
+
+
+@pytest.mark.parametrize("core", PERIOD_END_CORES + PERIOD_START_CORES)
+async def test_another_integration_gives_the_period_start_on_any_version(
+    hass: HomeAssistant, core: tuple[int, int]
+) -> None:
+    with _core(*core):
+        total = await _read(hass, "other_forecast", [{_local_hour(13): 1000}])
+    assert total == {_wh_start(13): 1000}
 
 
 async def test_plan_with_todays_prices_and_sun_at_every_hour(
@@ -301,3 +352,83 @@ async def test_without_forecast_entries_the_plan_is_never_provisional(
     await _cycle(hass, entry, export=0)
     assert _objective(hass, entry, "objective_cost").attributes["provisional"] is False
     assert _state(hass, entry, "load_reason", POOL) == "grid_fill"
+
+
+# The forecast factor learned while the forecast was read one hour early
+
+FACTOR = {"2026-12-27": [9000.0, 8300.0], "2026-12-28": [7100.0, 6400.0]}
+
+
+def _memory_0_15_1(**export: Any) -> dict[str, Any]:
+    """What 0.15.1 saved: learned hours, a blocked load with its counters, a pending release, the factor."""
+    now = dt_util.utcnow().timestamp()
+    return {
+        "active": False,
+        "last_action": now - 600,
+        "surplus": _profile(13, 1500),
+        "base": _profile(13, 700),
+        "grid": {"day": dt_util.now().date().isoformat(), "backup_switches": 2},
+        "export": {
+            "select": "free", "commanded": False,
+            "pending": {"since": now - 60, "cause": "decision", "attempts": 1, "tried": now - 60},
+            "factor": FACTOR, **export,
+        },
+        "loads": {_sid(POOL): {
+            "managed": False, "switched_off": True, "today": dt_util.now().date().isoformat(), "on_today": 1800,
+        }},
+    }
+
+
+def _nothing_else_lost(entry: MockConfigEntry) -> None:
+    coordinator = entry.runtime_data
+    assert coordinator.active is False
+    assert coordinator.profile.expected(13) == 1500 and coordinator.base.expected(13) == 700
+    assert coordinator.backup_switches == 2
+    assert coordinator.export_select == "free" and coordinator.export_pending.cause == "decision"
+    memory = coordinator.memory[_sid(POOL)]
+    assert (memory.managed, memory.switched_off, memory.on_today) == (False, True, 1800)
+
+
+@pytest.mark.parametrize("core", PERIOD_START_CORES)
+async def test_the_factor_of_0_15_1_is_dropped_once_where_the_forecast_was_early(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, hass_storage: dict[str, Any], core: tuple[int, int]
+) -> None:
+    _at(freezer, 12)
+    metrics = {"version": 1, "key": f"solarsplit.{ENTRY_ID}.metrics", "data": {"history": [{"date": "2026-12-27"}]}}
+    hass_storage[f"solarsplit.{ENTRY_ID}.metrics"] = metrics
+    with _core(*core):
+        entry = await _forecast_setup(hass, _memory_0_15_1(), hass_storage)
+        coordinator = entry.runtime_data
+        assert coordinator.forecast_factor.days == {} and coordinator.forecast_factor.value == 1.0
+        _nothing_else_lost(entry)
+        assert coordinator.metrics.as_dict()["history"] == metrics["data"]["history"]
+        # What is learned from now on is saved with the mark, and kept by the next restarts
+        coordinator.forecast_factor.add("2026-12-29", 3000, 2800, 3600)
+        learned = dict(coordinator.forecast_factor.days)
+        for _ in range(2):
+            assert await hass.config_entries.async_reload(entry.entry_id)
+            await hass.async_block_till_done()
+            assert hass_storage[f"solarsplit.{ENTRY_ID}"]["data"]["export"]["factor_aligned"] is True
+            assert entry.runtime_data.forecast_factor.days == learned
+
+
+@pytest.mark.parametrize("core", PERIOD_END_CORES)
+async def test_the_factor_of_0_15_1_is_kept_where_the_forecast_was_right(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, hass_storage: dict[str, Any], core: tuple[int, int]
+) -> None:
+    _at(freezer, 12)
+    with _core(*core):
+        entry = await _forecast_setup(hass, _memory_0_15_1(), hass_storage)
+    assert entry.runtime_data.forecast_factor.days == FACTOR
+    _nothing_else_lost(entry)
+
+
+@pytest.mark.parametrize("core", PERIOD_END_CORES + PERIOD_START_CORES)
+async def test_a_factor_saved_with_the_mark_is_kept(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, hass_storage: dict[str, Any], core: tuple[int, int]
+) -> None:
+    _at(freezer, 12)
+    with _core(*core):
+        entry = await _forecast_setup(hass, _memory_0_15_1(factor_aligned=True), hass_storage)
+    assert entry.runtime_data.forecast_factor.days == FACTOR
+    _nothing_else_lost(entry)

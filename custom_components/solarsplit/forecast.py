@@ -4,6 +4,12 @@ Forecast.Solar (or Solcast, Open-Meteo Solar Forecast) gives the Energy dashboar
 an hourly forecast through its `energy` platform (`async_get_solar_forecast`).
 SolarSplit reads the same forecast from the config entries chosen in its settings
 and sums them (one entry per string).
+
+The timestamps of a forecast are the start of each period, with one exception:
+Forecast.Solar gave the end of the period (the value at 09:00 was what is produced
+from 08:00 to 09:00) until Home Assistant 2026.10, and gives the start since 2026.11.
+The convention is taken from the running Home Assistant version, never guessed from
+the data.
 """
 
 from __future__ import annotations
@@ -13,15 +19,30 @@ from collections.abc import Callable, Iterable
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import MAJOR_VERSION, MINOR_VERSION
 from homeassistant.core import HomeAssistant
 from homeassistant.loader import IntegrationNotFound, async_get_integration
 from homeassistant.util import dt as dt_util
 
-from .planner import PERIOD_END_DOMAINS, sum_forecasts
+from .planner import sum_forecasts
 
 _LOGGER = logging.getLogger(__name__)
 
 ENERGY_PLATFORM = "energy"
+# Integrations whose forecast timestamps ended their period in the Home Assistant
+# versions before PERIOD_START_SINCE (year, month). Every other one gives the start.
+PERIOD_END_DOMAINS = frozenset({"forecast_solar"})
+PERIOD_START_SINCE = (2026, 11)
+
+
+def period_start_core() -> bool:
+    """Whether this Home Assistant gives every forecast with the start of its periods."""
+    return (MAJOR_VERSION, MINOR_VERSION) >= PERIOD_START_SINCE
+
+
+def period_end(domain: str) -> bool:
+    """Whether the forecast timestamps of an integration end their period here."""
+    return domain in PERIOD_END_DOMAINS and not period_start_core()
 
 
 async def _forecast_function(hass: HomeAssistant, domain: str) -> Callable[..., Any] | None:
@@ -63,7 +84,7 @@ async def async_read_forecast(hass: HomeAssistant, entry_ids: Iterable[str]) -> 
             _LOGGER.debug("Solar forecast of %s failed: %s", entry.title, err)
             continue
         if data and (hours := data.get("wh_hours")):
-            forecasts.append((hours, entry.domain in PERIOD_END_DOMAINS))
+            forecasts.append((hours, period_end(entry.domain)))
     if not forecasts:
         return None
     return sum_forecasts(forecasts, dt_util.get_default_time_zone())

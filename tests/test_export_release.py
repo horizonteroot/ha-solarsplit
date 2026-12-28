@@ -766,7 +766,9 @@ async def test_without_an_entity_the_release_of_the_stop_is_repeated_once_and_cl
 async def test_a_memory_of_0_14_loads_with_nothing_pending(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, hass_storage: dict[str, Any]
 ) -> None:
-    _saved(hass_storage, select="free", commanded=False, factor={"2026-06-01": [900.0, 1000.0]})
+    _saved(
+        hass_storage, select="free", commanded=False, factor={"2026-06-01": [900.0, 1000.0]}, factor_aligned=True
+    )
     entry = await _confirmed_setup(hass)
     coordinator = entry.runtime_data
     assert coordinator.export_pending is None and coordinator.export_select == "free"
@@ -883,7 +885,7 @@ async def test_the_factor_does_not_learn_while_a_limit_is_suspected(
 async def test_the_days_already_learned_are_kept(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, hass_storage: dict[str, Any]
 ) -> None:
-    _saved(hass_storage, commanded=False, factor={"2026-06-01": [900.0, 1000.0]})
+    _saved(hass_storage, commanded=False, factor={"2026-06-01": [900.0, 1000.0]}, factor_aligned=True)
     entry = await _manage(hass)
     assert entry.runtime_data.forecast_factor.days == {"2026-06-01": [900.0, 1000.0]}
 

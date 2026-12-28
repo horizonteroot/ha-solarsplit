@@ -27,9 +27,6 @@ SOURCE_FORECAST = "forecast"  # solar forecast less the learned (or fixed) base 
 SOURCE_LEARNED = "learned"  # surplus seen at that hour on the last days
 SOURCE_NONE = "none"  # neither: no surplus expected
 SOURCES = [SOURCE_FORECAST, SOURCE_LEARNED, SOURCE_NONE]
-# Integrations whose forecast timestamps end their period (Forecast.Solar: the value
-# at 09:00 is what is produced from 08:00 to 09:00). Others give the period start.
-PERIOD_END_DOMAINS = frozenset({"forecast_solar"})
 
 
 @dataclass(frozen=True)
@@ -282,8 +279,11 @@ class HourlyProfile:
 def sum_forecasts(forecasts: list[tuple[Mapping[str, float], bool]], tz: tzinfo) -> dict[float, float]:
     """Sum hourly forecasts into Wh per local hour start (a timestamp).
 
-    Each forecast is ({ISO timestamp: Wh}, period_end); with period_end the energy
-    belongs to the hour before the timestamp. Several entries (one per string) add up.
+    Each forecast is ({ISO timestamp: Wh}, period_end). A timestamp is the start of its
+    period and its energy belongs to the local hour it falls in (08:05, a sunrise, is
+    the hour from 08:00). With period_end it is the end of the period instead, and the
+    energy belongs to the hour before it. The caller knows which one an integration
+    gives (see forecast.py). Several entries (one per string) add up.
     """
     total: dict[float, float] = {}
     for forecast, period_end in forecasts:
