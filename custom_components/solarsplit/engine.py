@@ -651,10 +651,14 @@ def decide(
     slack = sum(load.allowed(meas.import_w, load.assigned_w) for load in loads if not load.controlled)
     slack_now = sum(load.allowed(import_now, load.consumption) for load in loads if not load.controlled)
 
+    # What every load walked takes from the budget, for the surplus of this instant (`surplus_now`).
+    claims: dict[str, float] = {}
+
     def claim(load: LoadState, power: float) -> None:
         """Take `power` from what is left; what the load does not draw yet is reserved for it."""
         nonlocal remaining
         remaining -= power
+        claims[load.id] = power
         if (extra := power - load.assigned_w) >= 1:
             ahead.append((load.id, extra))
 
@@ -665,7 +669,8 @@ def decide(
     saturated: list[str] = []
     saturated_w: dict[str, float] = {}
     fed = [load for load in loads if load.feed is not None and load.controlled]  # grid-feed loads drawing surplus
-    for load in sorted(loads, key=order):
+    walk = sorted(loads, key=order)
+    for load in walk:
         if load.id in desired and (load.directed or load.released):
             continue  # a participant's request rules it, or has just ended: decided above, outside the budget
         if not load.managed:
@@ -732,6 +737,7 @@ def decide(
             continue
         if load.kind is LoadKind.VARIABLE:
             remaining -= load.assigned_w
+            claims[load.id] = load.assigned_w
             claimed = claimed or load.consumption > 0
             reasons[load.id] = Reason.VARIABLE
             continue
@@ -889,6 +895,24 @@ def decide(
                 reasons[load.id] = hold
         on_since, off_since = {}, {}
 
+    def surplus_now(load: LoadState) -> float | None:
+        """The surplus this instant that is left for a relay load about to be switched on.
+
+        The budget is smoothed, so it lags behind a surplus that has just gone. This is the
+        same sum with the latest readings: the net export, plus what the loads the engine
+        owns draw now, less the safety margin and what the loads ahead take or reserve (for
+        each one, the larger of what this walk gives it and what it draws now). None
+        without the latest readings: the smoothed budget decides alone.
+        """
+        if meas.export_now_w is None or meas.import_now_w is None:
+            return None
+        left = meas.net_now + sum(other.consumption for other in loads if other.controlled) - cfg.safety_margin
+        for other in walk:
+            if other.id == load.id:
+                break
+            left -= max(claims.get(other.id, 0.0), other.consumption if other.controlled else 0.0)
+        return left
+
     def result(action: Action = Action.NONE, load_id: str | None = None,
                reason: Reason = Reason.STEADY) -> Decision:
         return Decision(
@@ -928,6 +952,13 @@ def decide(
                 continue
             deliberate = load.grid_fill is not None or reasons[load.id] is Reason.RUN_REQUEST
             if not deliberate and now - on_since[load.id] < load.on_delay:
+                reasons[load.id] = Reason.ON_DELAY
+                continue
+            # A brake for this cycle only: the surplus of this instant must cover the load
+            # too (its power, without the on margin). The load keeps its mark, its reserve
+            # and its place: it goes on in the next cycle if the surplus is back, without
+            # waiting again, and the smoothed budget drops the mark if it is really gone.
+            if not deliberate and (instant := surplus_now(load)) is not None and instant < load.nominal_w:
                 reasons[load.id] = Reason.ON_DELAY
                 continue
         return result(action, load.id, reasons[load.id])

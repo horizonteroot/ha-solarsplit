@@ -942,3 +942,109 @@ def test_hot_water_at_risk_is_walked_first_and_the_rank_breaks_ties() -> None:
     assert min([pump, calm], key=lambda load: load.order).id == "pump"
     a, b = LoadState("a", 2, 100, False, rank=2), LoadState("b", 2, 100, False, rank=0)
     assert min([a, b], key=lambda load: load.order).id == "b"
+
+
+# ----------------------------------------------------------------------
+# The surplus of this instant must cover a load that is about to be switched on
+# ----------------------------------------------------------------------
+
+
+def pump(**kw) -> LoadState:
+    return LoadState(**{"id": "pump", "priority": 1, "nominal_w": 530, "is_on": False, "on_delay": 300, **kw})
+
+
+def diverter(**kw) -> LoadState:
+    regulator = Regulator(auto=True, current=2000, minimum=0, maximum=2000)
+    return LoadState(**{
+        "id": "diverter", "priority": 2, "nominal_w": 2000, "is_on": True, "kind": LoadKind.REGULABLE,
+        "regulator": regulator, **kw,
+    })
+
+
+def test_surplus_gone_this_instant_holds_the_switch_on() -> None:
+    # A real case: the wait was over, the smoothed budget still said 1296 W, and the grid
+    # was already importing 310 W.
+    waited = pump(on_since=NOW - 300, min_on=900)
+    d = decide(NOW, Measurements(1396, 0, 0, 310), [waited], CFG)
+    assert d.budget == 1296
+    assert d.action is Action.NONE
+    assert d.desired["pump"] is True
+    assert d.reasons["pump"] is Reason.ON_DELAY
+    assert d.on_since == {"pump": NOW - 300}  # the mark is kept
+
+
+def test_surplus_back_in_the_next_cycle_switches_on_without_waiting_again() -> None:
+    first = decide(NOW, Measurements(1396, 0, 0, 310), [pump(on_since=NOW - 300)], CFG)
+    again = pump(on_since=first.on_since["pump"])
+    d = decide(NOW + 5, Measurements(1396, 0, 1396, 0), [again], CFG)
+    assert (d.action, d.load_id, d.reason) == (Action.TURN_ON, "pump", Reason.FITS)
+
+
+def test_surplus_really_gone_drops_the_mark_as_always() -> None:
+    d = decide(NOW + 10, Measurements(655, 0, 0, 310), [pump(on_since=NOW - 300)], CFG)
+    assert d.reasons["pump"] is Reason.NO_BUDGET
+    assert d.on_since == {}
+
+
+def test_instant_surplus_threshold_is_the_nominal_power_without_the_on_margin() -> None:
+    # 630 W exported now, less the 100 W of safety margin: exactly the 530 W of the load.
+    d = decide(NOW, Measurements(1396, 0, 630, 0), [pump(on_since=NOW - 300)], CFG)
+    assert (d.action, d.load_id) == (Action.TURN_ON, "pump")
+    d = decide(NOW, Measurements(1396, 0, 629, 0), [pump(on_since=NOW - 300)], CFG)
+    assert d.action is Action.NONE and d.reasons["pump"] is Reason.ON_DELAY
+
+
+def test_power_of_a_regulable_load_behind_counts_as_instant_surplus() -> None:
+    # The diverter behind absorbs 900 W, so only 50 W are exported: that power is surplus.
+    loads = [pump(on_since=NOW - 300), diverter(actual_w=900)]
+    d = decide(NOW, Measurements(50, 0, 50, 0), loads, CFG)
+    assert (d.action, d.load_id, d.reason) == (Action.TURN_ON, "pump", Reason.FITS)
+
+
+def test_reserve_of_an_unsaturated_regulable_load_ahead_is_not_instant_surplus() -> None:
+    # The diverter ahead draws 500 W and may take up to 2000 W: what it reserves is its own.
+    # Counting only what it draws, 700 + 500 - 100 - 500 = 600 W would switch the pump on.
+    loads = [diverter(priority=1, actual_w=500), pump(priority=2, on_since=NOW - 300)]
+    d = decide(NOW, Measurements(2600, 0, 700, 0), loads, CFG)
+    assert d.desired["pump"] is True  # the smoothed budget leaves 1000 W behind the diverter
+    assert d.action is Action.NONE
+    assert d.reasons["pump"] is Reason.ON_DELAY
+    assert d.on_since == {"pump": NOW - 300}
+
+
+def test_a_load_held_by_the_instant_surplus_keeps_its_reserve() -> None:
+    big = pool(nominal_w=1000, on_since=NOW - 300, on_delay=300)
+    small = ac(nominal_w=300, priority=2, on_since=NOW - 300, on_delay=300)
+    # Smoothed: both fit. Now: 800 W, not enough for the first one, and the second
+    # one cannot take what the first one reserves.
+    d = decide(NOW, Measurements(1700, 0, 900, 0), [big, small], CFG)
+    assert d.desired == {"pool": True, "ac": True}
+    assert d.action is Action.NONE
+    assert d.reasons == {"pool": Reason.ON_DELAY, "ac": Reason.ON_DELAY}
+    assert d.on_since == {"pool": NOW - 300, "ac": NOW - 300}
+    # Without the reserve of the first one, the 800 W would have switched the second one on.
+    d = decide(NOW, Measurements(1700, 0, 900, 0), [small], CFG)
+    assert (d.action, d.load_id) == (Action.TURN_ON, "ac")
+    d = decide(NOW, Measurements(1700, 0, 1500, 0), [big, small], CFG)
+    assert (d.action, d.load_id) == (Action.TURN_ON, "pool")
+
+
+def test_without_instant_readings_the_smoothed_budget_decides_alone() -> None:
+    d = decide(NOW, Measurements(1396, 0), [pump(on_since=NOW - 300)], CFG)
+    assert (d.action, d.load_id) == (Action.TURN_ON, "pump")
+    d = decide(NOW, Measurements(1396, 0, None, 310), [pump(on_since=NOW - 300)], CFG)
+    assert (d.action, d.load_id) == (Action.TURN_ON, "pump")
+
+
+def test_instant_surplus_does_not_hold_grid_fill_nor_a_run_request() -> None:
+    importing = Measurements(0, 310, 0, 310)
+    d = decide(NOW, importing, [pump(grid_fill=Reason.GRID_FILL, min_pending=True)], CFG)
+    assert (d.action, d.load_id, d.reason) == (Action.TURN_ON, "pump", Reason.GRID_FILL)
+    d = decide(NOW, importing, [pump(run=True)], CFG)
+    assert (d.action, d.load_id, d.reason) == (Action.TURN_ON, "pump", Reason.RUN_REQUEST)
+    # A hold keeps a load on, and no switch-off looks at the instant surplus.
+    d = decide(NOW, importing, [pump(is_on=True, hold=True, actual_w=530)], CFG)
+    assert d.action is Action.NONE and d.reasons["pump"] is Reason.HOLD
+    on = pump(is_on=True, actual_w=530, average_w=530)
+    d = decide(NOW, Measurements(200, 0, 0, 2000), [on], CFG)
+    assert d.action is Action.NONE and d.desired["pump"] is True
