@@ -24,6 +24,7 @@
           "grid_sign": "Signo del sensor de red",
           "backup_grid_sensor": "Sensor de red de respaldo",
           "backup_grid_sign": "Signo del sensor de red de respaldo",
+          "grid_difference_notice": "Aviso de diferencia entre medidores",
           "season_entity": "Entidad de temporada",
           "buy_price_sensor": "Sensor de precio de compra",
           "sell_price_sensor": "Sensor de precio de venta",
@@ -60,6 +61,7 @@
           "grid_sign": "Solo para el sensor de red con signo: si la exportación es negativa o positiva.",
           "backup_grid_sensor": "Opcional. Un solo sensor con signo de la potencia de red, de otro medidor, que se usa mientras la lectura de red principal está no disponible, desconocida o congelada (sin informar durante el tiempo de datos congelados). SolarSplit vuelve a los sensores principales en cuanto informan de nuevo, y la red solo es desconocida si fallan los dos. Tras cada cambio de sensor no se enciende ni se apaga nada durante una ventana de suavizado, y los retardos de encendido y apagado empiezan de nuevo.",
           "backup_grid_sign": "Si la exportación es negativa o positiva en el sensor de respaldo. Puede ser distinto del signo del sensor principal.",
+          "grid_difference_notice": "Solo con sensor de red de respaldo. Mientras los dos medidores dan lecturas válidas SolarSplit los compara (principal menos respaldo, media de 30 minutos) y muestra la diferencia en un sensor de diagnóstico. Aparece un aviso en Reparaciones cuando esa media supera estos W, en cualquier sentido, y se retira por debajo del 70 %. SolarSplit no sabe cuál de los dos se equivoca, y no cambia de medidor ni corrige la lectura por ello. 0: sin aviso.",
           "season_entity": "Opcional. input_select o select con la temporada actual. Las cargas pueden limitarse a algunas de sus opciones.",
           "buy_price_sensor": "Precio de la energía comprada, en €/kWh, con los atributos price_00h…price_23h (por ejemplo el sensor PVPC de la integración ESIOS). Los precios de mañana se leen de price_next_day_00h… cuando se publican; hasta entonces se estima con la misma hora de hoy. Vacío: sin precios, y el llenado con red usa las últimas horas antes de cada hora límite.",
           "sell_price_sensor": "Precio de la energía exportada, en €/kWh, con los mismos atributos. Una hora con excedente esperado cuesta este precio; vacío: no cuesta nada.",
@@ -107,6 +109,7 @@
           "grid_sign": "Signo del sensor de red",
           "backup_grid_sensor": "Sensor de red de respaldo",
           "backup_grid_sign": "Signo del sensor de red de respaldo",
+          "grid_difference_notice": "Aviso de diferencia entre medidores",
           "season_entity": "Entidad de temporada",
           "buy_price_sensor": "Sensor de precio de compra",
           "sell_price_sensor": "Sensor de precio de venta",
@@ -143,6 +146,7 @@
           "grid_sign": "Solo para el sensor de red con signo: si la exportación es negativa o positiva.",
           "backup_grid_sensor": "Opcional. Un solo sensor con signo de la potencia de red, de otro medidor, que se usa mientras la lectura de red principal está no disponible, desconocida o congelada (sin informar durante el tiempo de datos congelados). SolarSplit vuelve a los sensores principales en cuanto informan de nuevo, y la red solo es desconocida si fallan los dos. Tras cada cambio de sensor no se enciende ni se apaga nada durante una ventana de suavizado, y los retardos de encendido y apagado empiezan de nuevo.",
           "backup_grid_sign": "Si la exportación es negativa o positiva en el sensor de respaldo. Puede ser distinto del signo del sensor principal.",
+          "grid_difference_notice": "Solo con sensor de red de respaldo. Mientras los dos medidores dan lecturas válidas SolarSplit los compara (principal menos respaldo, media de 30 minutos) y muestra la diferencia en un sensor de diagnóstico. Aparece un aviso en Reparaciones cuando esa media supera estos W, en cualquier sentido, y se retira por debajo del 70 %. SolarSplit no sabe cuál de los dos se equivoca, y no cambia de medidor ni corrige la lectura por ello. 0: sin aviso.",
           "season_entity": "Opcional. input_select o select con la temporada actual. Las cargas pueden limitarse a algunas de sus opciones.",
           "buy_price_sensor": "Precio de la energía comprada, en €/kWh, con los atributos price_00h…price_23h (por ejemplo el sensor PVPC de la integración ESIOS). Los precios de mañana se leen de price_next_day_00h… cuando se publican; hasta entonces se estima con la misma hora de hoy. Vacío: sin precios, y el llenado con red usa las últimas horas antes de cada hora límite.",
           "sell_price_sensor": "Precio de la energía exportada, en €/kWh, con los mismos atributos. Una hora con excedente esperado cuesta este precio; vacío: no cuesta nada.",
@@ -674,6 +678,9 @@
             "name": "Cambios a respaldo hoy"
           }
         }
+      },
+      "grid_difference": {
+        "name": "Diferencia entre medidores de red"
       },
       "last_decision": {
         "name": "Última decisión",
@@ -1297,6 +1304,10 @@
     "export_limit_suspected": {
       "title": "La exportación del inversor parece limitada",
       "description": "Para SolarSplit la exportación está libre, pero desde hace un buen rato la red se mantiene en torno a 0 W con la producción solar muy por debajo de lo que permite la previsión, y ninguna carga gestionada está absorbiendo el excedente. Así se ve un límite que nunca se liberó.\n\nSolarSplit solo avisa: no escribe en el actuador. Revisa el límite en el inversor. Para que SolarSplit pueda verlo y repetir una liberación que no llegó, configura una **Entidad de confirmación** en **Ajustes → Dispositivos y servicios → SolarSplit → Configurar → Control de exportación**. Este aviso desaparece solo cuando el patrón termina."
+    },
+    "grid_meter_difference": {
+      "title": "Los dos medidores de red no coinciden",
+      "description": "El medidor de red principal ({main}) y el de respaldo ({backup}) se diferencian en {difference} W de media en los últimos 30 minutos (principal menos respaldo, importación positiva). Eso supera los {threshold} W del aviso de diferencia entre medidores.\n\nSolarSplit no sabe cuál de los dos se equivoca, así que no cambia nada: sigue decidiendo con el medidor principal y solo usa el de respaldo mientras el principal no da lectura. Revisa los dos medidores (sus pinzas, su signo, su calibración). El sensor de diagnóstico **Diferencia entre medidores de red** muestra el valor actual.\n\nEste aviso se retira solo cuando la diferencia baja del 70 % del umbral. Para cambiar el umbral, o para desactivar el aviso con 0, abre **Ajustes → Dispositivos y servicios → SolarSplit → Configurar**."
     }
   }
 }

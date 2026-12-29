@@ -5,6 +5,8 @@ from typing import Any
 
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_mock_service,
@@ -14,6 +16,7 @@ from custom_components.solarsplit.const import (
     CONF_BACKUP_GRID_SENSOR,
     CONF_BACKUP_GRID_SIGN,
     CONF_EXPORT_SENSOR,
+    CONF_GRID_DIFFERENCE_NOTICE,
     CONF_GRID_SENSOR,
     CONF_GRID_SIGN,
     CONF_IMPORT_SENSOR,
@@ -199,3 +202,153 @@ async def test_the_count_of_the_day_survives_a_restart(hass: HomeAssistant, hass
     await hass.async_block_till_done()
     await _cycle(hass, entry, 0, 0)
     assert _source(hass) == ("primary", 1)
+
+
+# ----------------------------------------------------------------------
+# The two meters compared (it only observes)
+# ----------------------------------------------------------------------
+
+EXPORT_SPLIT = "sensor.grid_export"
+IMPORT_SPLIT = "sensor.grid_import"
+ISSUE = "grid_meter_difference"
+
+
+def _difference(hass: HomeAssistant) -> str:
+    return hass.states.get(_entity(hass, f"{ENTRY_ID}_grid_difference")).state
+
+
+def _issue(hass: HomeAssistant) -> ir.IssueEntry | None:
+    return ir.async_get(hass).async_get_issue(DOMAIN, ISSUE)
+
+
+async def _both(
+    hass: HomeAssistant, entry: MockConfigEntry, freezer: FrozenDateTimeFactory, minutes: float,
+    main: float | str | None, backup: float | str | None,
+) -> None:
+    """Cycles every 10 s for that long."""
+    for _ in range(int(minutes * 6)):
+        freezer.tick(timedelta(seconds=10))
+        await _cycle(hass, entry, main, backup)
+
+
+async def test_the_difference_sensor_follows_the_sign_of_each_meter(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    # Main: export negative. Backup: export positive. Importing 300 W on the main one, 460 W on the other.
+    entry = await _start(hass)
+    sensor = er.async_get(hass).async_get(_entity(hass, f"{ENTRY_ID}_grid_difference"))
+    assert sensor.entity_category == "diagnostic"
+    await _both(hass, entry, freezer, 19, 300, -460)
+    assert _difference(hass) == "unknown"  # under 20 minutes of both
+    await _both(hass, entry, freezer, 2, 300, -460)
+    assert _difference(hass) == "-160"
+    assert hass.states.get(_entity(hass, f"{ENTRY_ID}_grid_difference")).attributes["unit_of_measurement"] == "W"
+
+
+async def test_the_difference_with_a_main_meter_split_into_two_sensors(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    hass.states.async_set(BACKUP, "0", W)
+    entry = await _setup(
+        hass, loads=[_load("Pool", POOL, 750, 1)],
+        **{
+            CONF_EXPORT_SENSOR: EXPORT_SPLIT, CONF_IMPORT_SENSOR: IMPORT_SPLIT,
+            CONF_BACKUP_GRID_SENSOR: BACKUP, CONF_BACKUP_GRID_SIGN: GRID_SIGN_EXPORT_NEGATIVE,
+        },
+    )
+    for _ in range(130):
+        freezer.tick(timedelta(seconds=10))
+        hass.states.async_set(EXPORT_SPLIT, "1000", W)
+        hass.states.async_set(IMPORT_SPLIT, "0", W)
+        hass.states.async_set(BACKUP, "-1175", W)  # the backup sees 175 W more export
+        await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert _difference(hass) == "175"
+    assert _issue(hass).translation_placeholders == {
+        "main": f"{EXPORT_SPLIT}, {IMPORT_SPLIT}", "backup": BACKUP, "difference": "+175", "threshold": "150",
+    }
+
+
+async def test_a_frozen_or_missing_meter_is_not_compared(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    entry = await _start(hass)
+    await _both(hass, entry, freezer, 25, 300, -400)
+    assert _difference(hass) == "-100"
+    # The backup stops reporting: after the stale timeout its last value is not a reading.
+    await _both(hass, entry, freezer, 12, 300, None)
+    assert _difference(hass) == "unknown"
+    # The main one unavailable is not 0 W either.
+    await _both(hass, entry, freezer, 25, "unavailable", -400)
+    assert _difference(hass) == "unknown"
+    assert _issue(hass) is None
+    await _both(hass, entry, freezer, 21, 300, -400)
+    assert _difference(hass) == "-100"
+
+
+async def test_the_notice_appears_and_goes_with_its_hysteresis(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    entry = await _start(hass)
+    await _both(hass, entry, freezer, 30, 300, -440)
+    assert _difference(hass) == "-140" and _issue(hass) is None
+    await _both(hass, entry, freezer, 30, 300, -460)
+    issue = _issue(hass)
+    assert issue.severity is ir.IssueSeverity.WARNING and issue.is_fixable is False
+    assert issue.translation_key == ISSUE
+    assert issue.translation_placeholders == {
+        "main": MAIN, "backup": BACKUP, "difference": "-150", "threshold": "150",  # as it crossed the threshold
+    }
+    assert _difference(hass) == "-160"
+    assert entry.runtime_data.grid_source == "primary"  # the meter in use does not change for it
+    await _both(hass, entry, freezer, 30, 300, -420)  # 120 W: under the threshold, over 70 % of it
+    assert _issue(hass) is not None
+    await _both(hass, entry, freezer, 30, 300, -400)  # 100 W: under 105 W
+    assert _issue(hass) is None
+
+
+async def test_the_notice_is_removed_on_unload(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    entry = await _start(hass)
+    await _both(hass, entry, freezer, 30, 300, -500)
+    assert _issue(hass) is not None
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert _issue(hass) is None
+
+
+async def test_threshold_0_turns_the_notice_off(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    entry = await _start(hass, **{CONF_GRID_DIFFERENCE_NOTICE: 0})
+    await _both(hass, entry, freezer, 30, 300, -900)
+    assert _difference(hass) == "-600"  # still measured
+    assert _issue(hass) is None
+
+
+async def test_without_a_backup_sensor_there_is_no_sensor_and_no_notice(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    entry = await _start(hass, **{CONF_BACKUP_GRID_SENSOR: None})
+    assert er.async_get(hass).async_get_entity_id("sensor", DOMAIN, f"{ENTRY_ID}_grid_difference") is None
+    await _both(hass, entry, freezer, 30, 300, -900)
+    assert entry.runtime_data.data.grid_difference is None
+    assert _issue(hass) is None
+
+
+async def test_the_decision_is_the_same_whatever_the_difference(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    async def decisions(backup: float | None, **settings: Any) -> list[Any]:
+        freezer.move_to("2026-12-29 12:00:00+00:00")
+        entry = await _start(hass, **settings)
+        seen = []
+        for minute in range(35):
+            freezer.tick(timedelta(seconds=60))
+            main = -1500 if minute < 20 else 400  # exporting, then importing
+            await _cycle(hass, entry, main, None if backup is None else -main + backup)
+            data = entry.runtime_data.data
+            seen.append((data.decision, data.export_w, data.import_w, data.grid_source, data.mode))
+        assert (_issue(hass) is not None) == (backup == 300)
+        assert await hass.config_entries.async_remove(entry.entry_id)
+        await hass.async_block_till_done()
+        return seen
+
+    same = await decisions(0)
+    assert await decisions(300) == same
+    assert await decisions(None, **{CONF_BACKUP_GRID_SENSOR: None}) == same

@@ -24,7 +24,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util import dt as dt_util
 
 from . import SolarSplitConfigEntry
-from .const import CONF_BUY_PRICE_SENSOR, GRID_SOURCES
+from .const import CONF_BACKUP_GRID_SENSOR, CONF_BUY_PRICE_SENSOR, GRID_SOURCES
 from .coordination import STATES as COORDINATION_STATES
 from .coordinator import LOAD_STATES, MODES, CycleResult, LoadView
 from .engine import Action, Reason
@@ -61,6 +61,8 @@ async def async_setup_entry(
         PercentSensor(coordinator, "objectives_met"),
         PercentSensor(coordinator, "day_score"),
     ])
+    if coordinator.settings[CONF_BACKUP_GRID_SENSOR] is not None:
+        async_add_entities([GridDifferenceSensor(coordinator, "grid_difference")])
     if coordinator.export_entities:
         async_add_entities([
             ExportReasonSensor(coordinator, "export_reason"),
@@ -229,6 +231,22 @@ class GridSourceSensor(SolarSplitEntity, SensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         """Times the reading moved to the backup sensor today."""
         return {"backup_switches_today": self.coordinator.data.backup_switches}
+
+
+class GridDifferenceSensor(SolarSplitEntity, SensorEntity):
+    """Mean difference between the main grid meter and the backup one. Only with a backup sensor."""
+
+    _attr_device_class = SensorDeviceClass.POWER
+    _attr_native_unit_of_measurement = UnitOfPower.WATT
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_suggested_display_precision = 0
+
+    @property
+    def native_value(self) -> float | None:
+        """W, main less backup with import positive, over 30 minutes; unknown without 20 minutes of both."""
+        value = self.coordinator.data.grid_difference
+        return None if value is None else round(value)
 
 
 class CoordinationSensor(SolarSplitEntity, SensorEntity):

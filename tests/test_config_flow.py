@@ -752,3 +752,15 @@ async def test_hourly_forecast_correction_is_on_by_default_and_can_be_turned_off
     await hass.async_block_till_done()
     assert get_settings(entry)["forecast_correction"] is False
     assert entry.runtime_data.settings["forecast_correction"] is False
+
+
+async def test_grid_meter_difference_notice_is_150_w_by_default_and_0_turns_it_off(hass: HomeAssistant) -> None:
+    entry = await _setup_entry(hass)
+    assert get_settings(entry)["grid_difference_notice"] == 150
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], _submit(result, {"grid_difference_notice": 0})
+    )
+    result = await _export_step(hass, result)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert get_settings(entry)["grid_difference_notice"] == 0

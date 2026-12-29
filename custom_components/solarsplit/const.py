@@ -11,6 +11,8 @@ CONF_GRID_SENSOR = "grid_sensor"  # one signed sensor, instead of export and imp
 CONF_GRID_SIGN = "grid_sign"
 CONF_BACKUP_GRID_SENSOR = "backup_grid_sensor"  # signed sensor used while the main reading is unknown
 CONF_BACKUP_GRID_SIGN = "backup_grid_sign"
+# W of mean difference between the main and the backup meter that raises a notice; 0: never
+CONF_GRID_DIFFERENCE_NOTICE = "grid_difference_notice"
 CONF_EXPORT_SENSOR = "export_sensor"
 CONF_IMPORT_SENSOR = "import_sensor"
 CONF_PV_SENSOR = "pv_sensor"
@@ -117,6 +119,7 @@ DEFAULT_STALE_TIMEOUT = 20  # s, a grid reading not reported for longer is unkno
 DEFAULT_CONTRACTED_POWER = 0  # W, unknown
 DEFAULT_GRID_MARGIN = 1000  # W
 DEFAULT_BASE_LOAD = 400  # W
+DEFAULT_GRID_DIFFERENCE_NOTICE = 150  # W
 DEFAULT_FORECAST_CORRECTION = True
 DEFAULT_SOLAR_THRESHOLD = 100  # W
 DEFAULT_SOLAR_ON_DELAY = 120  # s

@@ -83,6 +83,7 @@ from .const import (
     CONF_FORECAST_CORRECTION,
     CONF_FORECAST_ENTRIES,
     CONF_GLOBAL_CONDITION,
+    CONF_GRID_DIFFERENCE_NOTICE,
     CONF_GRID_MARGIN,
     CONF_GRID_SENSOR,
     CONF_GRID_SIGN,
@@ -255,6 +256,7 @@ from .loads import (
     read_watts,
 )
 from .maintenance import UPTIME_BOOT, UPTIME_SECONDS, Device, MaintenanceTracker, Window
+from .meter_compare import MeterDifference, signed
 from .metrics import (
     EXCLUDED_MANUAL,
     EXCLUDED_OUT_OF_SEASON,
@@ -313,6 +315,7 @@ ISSUE_MQTT = "mqtt_missing"  # a grid-feed load cannot publish: the MQTT integra
 ISSUE_SWITCHED_OFF = "load_switched_off"  # a load is blocked because something else switched it off
 ISSUE_SWITCHED_OFF_KEPT = "load_switched_off_kept"  # the same, when the block does not end at the day change
 ISSUE_SAFETY_STOP = "load_safety_stop"  # a load is stopped for safety by the integration that looks after it
+ISSUE_GRID_DIFFERENCE = "grid_meter_difference"  # the main and the backup grid meters do not agree
 ISSUE_EXPORT_ESTIMATE = "export_no_estimate"  # follow mode cannot estimate the curtailment: it only pauses
 ISSUE_EXPORT_ACTUATOR = "export_actuator_failed"  # the export actuator did not do what it was told
 ISSUE_EXPORT_RELEASE = "export_release_unconfirmed"  # released, and the inverter still shows the limit
@@ -925,6 +928,8 @@ class CycleResult:
     maintenance: Window | None = None
     grid_source: str = GRID_SOURCE_PRIMARY  # where the grid reading came from, or none
     backup_switches: int = 0  # times the reading moved to the backup sensor today
+    # W, 30-minute mean of the main meter less the backup one; None: unknown, or no backup
+    grid_difference: float | None = None
     export: ExportView = field(default_factory=ExportView)
 
 
@@ -986,6 +991,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         self._source_changed: float | None = None  # time the reading last moved to the other source
         self.backup_switches = 0  # times the reading moved to the backup sensor on `_backup_day`
         self._backup_day = ""
+        self.meter_difference = MeterDifference()  # the two grid meters compared; it only observes
         self._assigned = 0  # W, assigned power as published
         self.maintenance = MaintenanceTracker(margin=self.settings[CONF_MAINTENANCE_MARGIN] * 60)
         self.window: Window | None = None  # maintenance window in force in this cycle
@@ -1474,6 +1480,42 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             _LOGGER.debug("Grid reading now from the %s sensor", source)
         self.grid_source = self._grid_used = source
         return reading
+
+    def _compare_meters(self, now: float, elapsed: float) -> None:
+        """Compare the main grid meter with the backup one, and raise or withdraw the notice.
+
+        Both are read with the same rule for frozen data, whichever the engine uses in
+        this cycle. It only observes: the source of the reading and the reading itself
+        are never changed for it.
+        """
+        backup = self.settings[CONF_BACKUP_GRID_SENSOR]
+        if backup is None:
+            self.meter_difference.reset()
+            ir.async_delete_issue(self.hass, DOMAIN, ISSUE_GRID_DIFFERENCE)
+            return
+        tracker = self.meter_difference
+        was = tracker.noticed
+        tracker.add(
+            now, signed(self._primary_grid(now)),
+            signed(self._signed_grid(now, backup, self.settings[CONF_BACKUP_GRID_SIGN])), elapsed,
+        )
+        threshold = float(self.settings[CONF_GRID_DIFFERENCE_NOTICE])
+        if tracker.notice(threshold) == was:
+            return
+        if not tracker.noticed:
+            ir.async_delete_issue(self.hass, DOMAIN, ISSUE_GRID_DIFFERENCE)
+            return
+        main = self.settings[CONF_GRID_SENSOR] or (
+            f"{self.settings[CONF_EXPORT_SENSOR]}, {self.settings[CONF_IMPORT_SENSOR]}"
+        )
+        ir.async_create_issue(
+            self.hass, DOMAIN, ISSUE_GRID_DIFFERENCE, is_fixable=False, severity=ir.IssueSeverity.WARNING,
+            translation_key=ISSUE_GRID_DIFFERENCE,
+            translation_placeholders={
+                "main": main, "backup": backup, "difference": f"{tracker.value or 0.0:+.0f}",
+                "threshold": f"{threshold:.0f}",
+            },
+        )
 
     def _source_hold(self, now: float) -> bool:
         """Whether the grid reading changed of source less than one smoothing window ago."""
@@ -2028,6 +2070,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
                 ir.async_delete_issue(self.hass, DOMAIN, f"{ISSUE_MQTT}_{load.id}")
         for issue_id in EXPORT_ISSUES:
             ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+        ir.async_delete_issue(self.hass, DOMAIN, ISSUE_GRID_DIFFERENCE)
 
     async def _async_update_forecast(self, now: float) -> None:
         """Read the solar forecast of the chosen entries every few minutes; None without one."""
@@ -2246,6 +2289,10 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         global_on = True if global_entity is None else entity_is_on(self._state(global_entity))
         elapsed = 0.0 if self._last_cycle is None else min(max(now - self._last_cycle, 0.0), 120.0)
         self._last_cycle = now
+        try:
+            self._compare_meters(now, elapsed)
+        except Exception:  # it only observes: never let it stop the control loop
+            _LOGGER.exception("Could not compare the grid meters")
         # The entity that is on while something else limits the export. With a limit
         # SolarSplit manages itself it is not read: SolarSplit knows when it limits.
         zero_entity = None if self.export_mode == EXPORT_MODE_MANAGE else self.settings[CONF_ZERO_INJECTION_ENTITY]
@@ -2391,6 +2438,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             maintenance=self.window,
             grid_source=self.grid_source,
             backup_switches=self.backup_switches,
+            grid_difference=self.meter_difference.value,
             export=export,
             loads={
                 s.id: self._view(
@@ -3723,6 +3771,10 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             },
             "grid_source": self.grid_source,
             "backup_switches_today": self.backup_switches,
+            "grid_meter_difference": {
+                "mean_w": self.meter_difference.value, "noticed": self.meter_difference.noticed,
+                "valid_s": sum(seconds for _, _, seconds in self.meter_difference.samples),
+            },
             "heater_requests": self.heater_requests(),
             "metrics": {"today": self.metrics.summary(), "history": self.metrics.history},
             "export": {

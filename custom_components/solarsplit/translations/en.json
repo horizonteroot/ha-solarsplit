@@ -24,6 +24,7 @@
           "grid_sign": "Sign of the grid sensor",
           "backup_grid_sensor": "Backup grid sensor",
           "backup_grid_sign": "Sign of the backup grid sensor",
+          "grid_difference_notice": "Grid meter difference notice",
           "season_entity": "Season entity",
           "buy_price_sensor": "Buy price sensor",
           "sell_price_sensor": "Sell price sensor",
@@ -60,6 +61,7 @@
           "grid_sign": "Only for the signed grid sensor: whether export is negative or positive.",
           "backup_grid_sensor": "Optional. One signed sensor with the grid power, from another meter, used while the main grid reading is unavailable, unknown or frozen (not reported within the stale data timeout). SolarSplit goes back to the main sensors as soon as they report again, and the grid is unknown only when both fail. After every change of sensor nothing is switched for one smoothing window, and the switch-on and switch-off delays start again.",
           "backup_grid_sign": "Whether export is negative or positive on the backup sensor. It can differ from the main sensor's.",
+          "grid_difference_notice": "Only with a backup grid sensor. While both meters give valid readings SolarSplit compares them (main less backup, 30-minute mean) and shows the difference in a diagnostic sensor. A notice appears in Repairs when that mean is above this many W, either way, and goes away below 70 % of it. SolarSplit cannot tell which meter is wrong, and it does not change of meter nor correct the reading for it. 0: no notice.",
           "season_entity": "Optional input select or select with the current season. Loads can be limited to some of its options.",
           "buy_price_sensor": "Price of the energy bought, in €/kWh, with the attributes price_00h…price_23h (for example the PVPC sensor of the ESIOS integration). Tomorrow's prices are read from price_next_day_00h… when published; until then the same hour of today is the estimate. Empty: no prices, and grid fill uses the last hours before each deadline.",
           "sell_price_sensor": "Price of the energy exported, in €/kWh, with the same attributes. An hour with expected surplus costs this price; empty: it costs nothing.",
@@ -107,6 +109,7 @@
           "grid_sign": "Sign of the grid sensor",
           "backup_grid_sensor": "Backup grid sensor",
           "backup_grid_sign": "Sign of the backup grid sensor",
+          "grid_difference_notice": "Grid meter difference notice",
           "season_entity": "Season entity",
           "buy_price_sensor": "Buy price sensor",
           "sell_price_sensor": "Sell price sensor",
@@ -143,6 +146,7 @@
           "grid_sign": "Only for the signed grid sensor: whether export is negative or positive.",
           "backup_grid_sensor": "Optional. One signed sensor with the grid power, from another meter, used while the main grid reading is unavailable, unknown or frozen (not reported within the stale data timeout). SolarSplit goes back to the main sensors as soon as they report again, and the grid is unknown only when both fail. After every change of sensor nothing is switched for one smoothing window, and the switch-on and switch-off delays start again.",
           "backup_grid_sign": "Whether export is negative or positive on the backup sensor. It can differ from the main sensor's.",
+          "grid_difference_notice": "Only with a backup grid sensor. While both meters give valid readings SolarSplit compares them (main less backup, 30-minute mean) and shows the difference in a diagnostic sensor. A notice appears in Repairs when that mean is above this many W, either way, and goes away below 70 % of it. SolarSplit cannot tell which meter is wrong, and it does not change of meter nor correct the reading for it. 0: no notice.",
           "season_entity": "Optional input select or select with the current season. Loads can be limited to some of its options.",
           "buy_price_sensor": "Price of the energy bought, in €/kWh, with the attributes price_00h…price_23h (for example the PVPC sensor of the ESIOS integration). Tomorrow's prices are read from price_next_day_00h… when published; until then the same hour of today is the estimate. Empty: no prices, and grid fill uses the last hours before each deadline.",
           "sell_price_sensor": "Price of the energy exported, in €/kWh, with the same attributes. An hour with expected surplus costs this price; empty: it costs nothing.",
@@ -674,6 +678,9 @@
             "name": "Switches to backup today"
           }
         }
+      },
+      "grid_difference": {
+        "name": "Grid meter difference"
       },
       "last_decision": {
         "name": "Last decision",
@@ -1297,6 +1304,10 @@
     "export_limit_suspected": {
       "title": "The inverter's export looks limited",
       "description": "For SolarSplit the export is free, but for a long while the grid has stayed at about 0 W with the solar production far below what the forecast allows, and no managed load is taking the surplus. That is what a limit that was never released looks like.\n\nSolarSplit only reports it: it does not write to the actuator. Check the limit on the inverter. To let SolarSplit see it and repeat a release that did not arrive, set a **Confirmation entity** in **Settings → Devices & services → SolarSplit → Configure → Export control**. This notice goes away by itself when the pattern ends."
+    },
+    "grid_meter_difference": {
+      "title": "The two grid meters do not agree",
+      "description": "The main grid meter ({main}) and the backup one ({backup}) differ by {difference} W on average over the last 30 minutes (main less backup, import positive). That is above the {threshold} W of the grid meter difference notice.\n\nSolarSplit cannot tell which of the two is wrong, so it changes nothing: it keeps deciding with the main meter and only uses the backup one while the main one gives no reading. Check both meters (their clamps, their sign, their calibration). The diagnostic sensor **Grid meter difference** shows the current value.\n\nThis notice goes away by itself when the difference falls below 70 % of the threshold. To change the threshold, or to turn the notice off with 0, open **Settings → Devices & services → SolarSplit → Configure**."
     }
   }
 }

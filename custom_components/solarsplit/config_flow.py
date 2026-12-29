@@ -81,6 +81,7 @@ from .const import (
     CONF_FORECAST_CORRECTION,
     CONF_FORECAST_ENTRIES,
     CONF_GLOBAL_CONDITION,
+    CONF_GRID_DIFFERENCE_NOTICE,
     CONF_GRID_MARGIN,
     CONF_GRID_SENSOR,
     CONF_GRID_SIGN,
@@ -260,6 +261,9 @@ def settings_schema(values: dict[str, Any], forecasts: list[tuple[str, str]] | N
             vol.Required(CONF_BACKUP_GRID_SIGN, default=values[CONF_BACKUP_GRID_SIGN]): selector.SelectSelector(
                 selector.SelectSelectorConfig(options=GRID_SIGNS, translation_key=CONF_GRID_SIGN)
             ),
+            vol.Required(
+                CONF_GRID_DIFFERENCE_NOTICE, default=values[CONF_GRID_DIFFERENCE_NOTICE]
+            ): _number(0, 5000, UnitOfPower.WATT),
             _optional(CONF_PV_SENSOR, values): POWER_SENSOR,
             _optional(CONF_SOLAR_ENTITY, values): SOLAR_ENTITY,
             vol.Required(CONF_SOLAR_THRESHOLD, default=values[CONF_SOLAR_THRESHOLD]): _number(
