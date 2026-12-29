@@ -22,6 +22,7 @@ from custom_components.solarsplit.forecast import (
     async_forecast_entries,
     async_read_forecast,
 )
+from custom_components.solarsplit.planner import plan
 
 from .conftest import EXPORT
 from .test_coordinator import (
@@ -431,4 +432,165 @@ async def test_a_factor_saved_with_the_mark_is_kept(
     with _core(*core):
         entry = await _forecast_setup(hass, _memory_0_15_1(factor_aligned=True), hass_storage)
     assert entry.runtime_data.forecast_factor.days == FACTOR
+    _nothing_else_lost(entry)
+
+
+# The forecast corrected hour by hour with the real production
+
+LIMITED = "binary_sensor.export_limited"
+
+
+def _learned_hours(hours: dict[int, tuple[float, float]], days: int = 4) -> dict[str, Any]:
+    """A saved correction: the same (produced Wh, forecast Wh) at each hour on the last `days` days."""
+    cells = [list(hours[h]) if h in hours else None for h in range(24)]
+    today = dt_util.now().date()
+    return {"days": {(today - timedelta(days=n)).isoformat(): cells for n in range(1, days + 1)}, "open": None}
+
+
+async def _measure(
+    hass: HomeAssistant, entry: MockConfigEntry, freezer: FrozenDateTimeFactory, minutes: int, pv: float
+) -> None:
+    """Cycles every 2 minutes with that production."""
+    for _ in range(minutes // 2):
+        freezer.tick(timedelta(seconds=120))
+        hass.states.async_set(PV, str(pv), {"unit_of_measurement": "W"})
+        await _cycle(hass, entry, export=0)
+
+
+async def test_the_shaded_hour_is_corrected_in_the_plan_and_nowhere_else(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, hass_storage: dict[str, Any]
+) -> None:
+    # 3000 Wh forecast at 12:00 and 13:00, but 12:00 is in the shade on every day seen
+    # (1842 forecast, 243 produced): 396 Wh, less than the 900 W the house uses then.
+    _at(freezer, 12)
+    hass.states.async_set(PV, "400", {"unit_of_measurement": "W"})
+    memory = {"base": _profile(12, 900), "correction": _learned_hours({12: (243, 1842)})}
+    forecast = _wh({12: 3000, 13: 3000})
+    with patch(READ, return_value=forecast):
+        entry = await _forecast_setup(
+            hass, memory, hass_storage, cheap={16: 0.04},
+            **{CONF_FORECAST_ENTRIES: ["forecast_1"], CONF_PV_SENSOR: PV},
+        )
+        await _cycle(hass, entry, export=0)
+    coordinator = entry.runtime_data
+    assert coordinator.correction.factors[12] == pytest.approx(0.132, abs=1e-3)
+    # The plan no longer counts on 12:00: the sun of 13:00 (2600 W with the default base load).
+    assert _plan_hours(hass, entry) == [] and _plan_hours(hass, entry, grid=False) == [(0, 13)]
+    hours = coordinator._surplus_forecast(dt_util.utcnow().timestamp())["hours"]
+    assert hours[_local_hour(12)]["expected_w"] == 0 and hours[_local_hour(13)]["expected_w"] == 2600
+    # The original forecast is kept, and the possible production and the forecast factor use it.
+    assert coordinator.forecast == forecast
+    assert coordinator.data.export.possible_w == 3000 and coordinator.data.export.factor == 1.0
+    assert coordinator.forecast_factor.days == {}
+    diagnostics = coordinator.diagnostics()["forecast_correction"]
+    assert diagnostics["enabled"] is True
+    assert diagnostics["hours"]["12"] == {
+        "days": 4, "factor": pytest.approx(0.1319, abs=1e-4), "applied": True,
+        "error_wh": pytest.approx(4 * 1599), "error_corrected_wh": pytest.approx(0, abs=1),
+    }
+
+
+async def test_with_the_option_off_the_plan_uses_the_original_forecast(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, hass_storage: dict[str, Any]
+) -> None:
+    async def plan_of(index: int, memory: dict[str, Any], **settings: Any) -> tuple[Any, Any]:
+        _at(freezer, 12)
+        hass.states.async_set(PV, "400", {"unit_of_measurement": "W"})
+        with patch(READ, return_value=_wh({12: 3000, 13: 3000})):
+            entry = await _forecast_setup(
+                hass, memory, hass_storage, cheap={16: 0.04},
+                **{CONF_FORECAST_ENTRIES: ["forecast_1"], CONF_PV_SENSOR: PV, **settings},
+            )
+            await _cycle(hass, entry, export=0)
+        coordinator = entry.runtime_data
+        result = (coordinator.plans, coordinator._surplus_forecast(dt_util.utcnow().timestamp()))
+        assert await hass.config_entries.async_remove(entry.entry_id)
+        await hass.async_block_till_done()
+        return result
+
+    base = {"base": _profile(12, 900)}
+    learned = {**base, "correction": _learned_hours({12: (243, 1842)})}
+    original = await plan_of(0, base)  # nothing learned: what 0.15.2 planned
+    off = await plan_of(1, learned, forecast_correction=False)
+    on = await plan_of(2, learned)
+    assert off == original
+    assert on != original
+    assert [slot.start for slot in original[0][_sid(POOL)].slots] == [_wh_start(12)]  # the shaded hour
+
+
+async def test_a_whole_free_hour_is_learned_and_a_limited_one_is_not(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, hass_storage: dict[str, Any]
+) -> None:
+    _at(freezer, 11)
+    hass.states.async_set(PV, "1500", {"unit_of_measurement": "W"})
+    hass.states.async_set(LIMITED, "off")
+    with patch(READ, return_value=_wh({11: 2000, 12: 2000, 13: 2000})):
+        entry = await _forecast_setup(
+            hass, None, hass_storage, forecast_correction=False,  # off: it still learns
+            **{CONF_FORECAST_ENTRIES: ["forecast_1"], CONF_PV_SENSOR: PV, "zero_injection_entity": LIMITED},
+        )
+        coordinator = entry.runtime_data
+        await _measure(hass, entry, freezer, 60, 1500)  # until 12:00
+        today = dt_util.now().date().isoformat()
+        produced, forecast = coordinator.correction.days[today][11]
+        # Against the Wh of the hour (2000), not the power the forecast is interpolated to.
+        assert forecast == 2000 and produced == pytest.approx(1500 * 58 / 60, abs=1)
+        # From 12:00 the export is limited: the production is not the possible one.
+        hass.states.async_set(LIMITED, "on")
+        await _measure(hass, entry, freezer, 60, 300)
+        assert coordinator.correction.days[today][12] is None
+        # Half an hour limited, half free: measured in part, dropped.
+        await _measure(hass, entry, freezer, 30, 300)
+        hass.states.async_set(LIMITED, "off")
+        await _measure(hass, entry, freezer, 32, 1500)
+        assert coordinator.correction.days[today][13] is None
+    # Saved, and back after a restart.
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass_storage[f"solarsplit.{ENTRY_ID}"]["data"]["correction"]["days"][today][11] == [produced, 2000]
+    assert entry.runtime_data.correction.days[today][11] == [produced, 2000]
+
+
+async def test_the_plan_is_not_remade_within_the_hour_because_of_the_factors(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, hass_storage: dict[str, Any]
+) -> None:
+    # Three days learned at 11:00: the fourth one, today's, turns the correction on at 12:00.
+    _at(freezer, 11)
+    hass.states.async_set(PV, "1000", {"unit_of_measurement": "W"})
+    memory = {"correction": _learned_hours({11: (1000, 2000)}, days=3)}
+    with (
+        patch(READ, return_value=_wh({h: 2000 for h in range(11, 17)})),
+        patch("custom_components.solarsplit.coordinator.plan", wraps=plan) as planned,
+    ):
+        entry = await _forecast_setup(
+            hass, memory, hass_storage, **{CONF_FORECAST_ENTRIES: ["forecast_1"], CONF_PV_SENSOR: PV}
+        )
+        coordinator = entry.runtime_data
+        await _measure(hass, entry, freezer, 58, 1000)  # until 11:58
+        assert planned.call_count == 1
+        assert coordinator.correction.open["seconds"] > 3000  # learning all along, the factors still
+        assert coordinator._plan_key[-1] == (1.0,) * 24
+        await _measure(hass, entry, freezer, 2, 1000)  # 12:00: the hour closes
+        assert planned.call_count == 2
+        assert coordinator.correction.hours[11].applied
+        assert coordinator._plan_key[-1][11] == pytest.approx(0.5, abs=0.01)
+        await _measure(hass, entry, freezer, 30, 1000)
+        assert planned.call_count == 2
+
+
+async def test_a_memory_of_0_15_2_loads_and_starts_without_history(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, hass_storage: dict[str, Any]
+) -> None:
+    _at(freezer, 12)
+    with _core(2026, 10):
+        entry = await _forecast_setup(hass, _memory_0_15_1(factor_aligned=True), hass_storage)
+    coordinator = entry.runtime_data
+    assert coordinator.correction.days == {} and coordinator.correction.open is None
+    assert coordinator.correction.factors == (1.0,) * 24
+    assert coordinator.forecast_factor.days == FACTOR
+    _nothing_else_lost(entry)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass_storage[f"solarsplit.{ENTRY_ID}"]["version"] == 1
+    assert hass_storage[f"solarsplit.{ENTRY_ID}"]["data"]["correction"] == {"days": {}, "open": None}
     _nothing_else_lost(entry)

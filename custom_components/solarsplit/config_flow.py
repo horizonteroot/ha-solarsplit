@@ -78,6 +78,7 @@ from .const import (
     CONF_FEED_TOPIC,
     CONF_FEED_VOLTAGE,
     CONF_FEED_VOLTAGE_SENSOR,
+    CONF_FORECAST_CORRECTION,
     CONF_FORECAST_ENTRIES,
     CONF_GLOBAL_CONDITION,
     CONF_GRID_MARGIN,
@@ -280,6 +281,9 @@ def settings_schema(values: dict[str, Any], forecasts: list[tuple[str, str]] | N
             vol.Required(CONF_GRID_MARGIN, default=values[CONF_GRID_MARGIN]): _number(0, 20000, UnitOfPower.WATT),
             **forecast,
             vol.Required(CONF_BASE_LOAD, default=values[CONF_BASE_LOAD]): _number(0, 20000, UnitOfPower.WATT),
+            vol.Required(
+                CONF_FORECAST_CORRECTION, default=values[CONF_FORECAST_CORRECTION]
+            ): selector.BooleanSelector(),
             vol.Required(CONF_CYCLE_INTERVAL, default=values[CONF_CYCLE_INTERVAL]): _number(
                 MIN_CYCLE_INTERVAL, MAX_CYCLE_INTERVAL, UnitOfTime.SECONDS
             ),

@@ -31,6 +31,8 @@ CONF_CONTRACTED_POWER = "contracted_power"  # W; 0 = unknown: one load at a time
 CONF_GRID_MARGIN = "grid_margin"  # W kept below the contracted power by grid fill
 CONF_FORECAST_ENTRIES = "solar_forecast_entries"  # config entries with a solar forecast, summed
 CONF_BASE_LOAD = "base_load"  # W the house uses in an hour not learned yet
+# The plan uses the forecast corrected hour by hour with the real production, where that has proved better
+CONF_FORECAST_CORRECTION = "forecast_correction"
 CONF_SOLAR_ENTITY = "solar_entity"  # binary sensor: on while there is solar production
 CONF_MAINTENANCE_ENTITY = "maintenance_entity"  # on while devices are updated (a script, a boolean)
 CONF_MAINTENANCE_MARGIN = "maintenance_margin"  # min of maintenance window after it goes off
@@ -115,6 +117,7 @@ DEFAULT_STALE_TIMEOUT = 20  # s, a grid reading not reported for longer is unkno
 DEFAULT_CONTRACTED_POWER = 0  # W, unknown
 DEFAULT_GRID_MARGIN = 1000  # W
 DEFAULT_BASE_LOAD = 400  # W
+DEFAULT_FORECAST_CORRECTION = True
 DEFAULT_SOLAR_THRESHOLD = 100  # W
 DEFAULT_SOLAR_ON_DELAY = 120  # s
 DEFAULT_SOLAR_OFF_DELAY = 300  # s

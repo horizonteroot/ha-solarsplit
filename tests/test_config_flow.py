@@ -737,3 +737,18 @@ async def test_the_confirmation_entity_is_only_checked_in_manage_mode(hass: Home
     result = await _to_export_step(hass, entry)
     result = await _export_step(hass, result, {"export_confirm_entity": "binary_sensor.inverter_export_limit"})
     assert result["type"] is FlowResultType.CREATE_ENTRY
+
+
+async def test_hourly_forecast_correction_is_on_by_default_and_can_be_turned_off(hass: HomeAssistant) -> None:
+    entry = await _setup_entry(hass)
+    assert get_settings(entry)["forecast_correction"] is True
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert _submit(result, {})["forecast_correction"] is True  # shown on
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], _submit(result, {"forecast_correction": False})
+    )
+    result = await _export_step(hass, result)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert get_settings(entry)["forecast_correction"] is False
+    assert entry.runtime_data.settings["forecast_correction"] is False

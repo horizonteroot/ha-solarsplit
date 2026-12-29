@@ -80,6 +80,7 @@ from .const import (
     CONF_FEED_TOPIC,
     CONF_FEED_VOLTAGE,
     CONF_FEED_VOLTAGE_SENSOR,
+    CONF_FORECAST_CORRECTION,
     CONF_FORECAST_ENTRIES,
     CONF_GLOBAL_CONDITION,
     CONF_GRID_MARGIN,
@@ -239,6 +240,7 @@ from .export_control import (
     suspect_step,
 )
 from .forecast import async_read_forecast, period_start_core
+from .forecast_correction import HourlyCorrection
 from .learning import AFTER_END, BEFORE, KEEP, Change, CircuitLearner, learned_power
 from .loads import (
     CLIMATE,
@@ -969,6 +971,8 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         self.base = HourlyProfile()  # house's power at every hour of the last days, without SolarSplit's loads
         self.forecast: dict[float, float] | None = None  # Wh per local hour start, summed
         self._forecast_read: float | None = None  # time of the last read
+        # Production against the original forecast, hour by hour: what the plan corrects it with
+        self.correction = HourlyCorrection()
         self._started = dt_util.utcnow().timestamp()  # waiting for the forecast counts from here
         self.starting = True  # the start-up window is open: nothing is decided yet
         self.provisional = False  # the plan lacks the forecast it should have: no grid fill yet
@@ -1263,6 +1267,8 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         })
         self.profile = HourlyProfile(data.get("surplus", {}))
         self.base = HourlyProfile(data.get("base", {}))
+        # Missing in a memory saved by 0.15.2 and earlier: no history yet.
+        self.correction = HourlyCorrection.restore(data.get("correction"))
         grid = data.get("grid", {})
         self._backup_day, self.backup_switches = grid.get("day", ""), int(grid.get("backup_switches", 0))
         fresh = dt_util.utcnow().timestamp() - data.get("saved_at", 0) <= MARKS_MAX_GAP
@@ -1290,6 +1296,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             },
             "surplus": self.profile.days,
             "base": self.base.days,
+            "correction": self.correction.as_dict(),
             "grid": {"day": self._backup_day, "backup_switches": self.backup_switches},
             "loads": {load_id: asdict(memory) for load_id, memory in self.memory.items()},
         }
@@ -2038,6 +2045,17 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         self._forecast_read = now
         self.forecast = await async_read_forecast(self.hass, entries)
 
+    def _planning_forecast(self) -> dict[float, float] | None:
+        """The forecast the plan and the surplus forecast count on: corrected hour by hour, if the option is on.
+
+        The only place where the correction is applied. `self.forecast` stays the original
+        one: the possible production, the forecast factor and the estimated curtailment
+        use that, and so does what the correction itself learns from.
+        """
+        if self.forecast is None or not self.settings[CONF_FORECAST_CORRECTION]:
+            return self.forecast
+        return self.correction.corrected(self.forecast, dt_util.get_default_time_zone())
+
     def _plan(self, now: float, states: list[LoadState]) -> None:
         """Plan the grid hours of the loads whose minimum is missing, when what it depends on changes.
 
@@ -2065,6 +2083,8 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
                 (r.load_id, r.priority, round(r.power_w), r.deadline, self.objectives[r.load_id].minimum)
                 for r in requests
             ),
+            # The hourly factors only change when an hour closes: no replan within the hour.
+            self.correction.factors if self.settings[CONF_FORECAST_CORRECTION] else None,
         )
         if key == self._plan_key:
             return
@@ -2073,14 +2093,15 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             self.plans = {}
             return
         today = hour.date()
-        covered = {dt_util.as_local(dt_util.utc_from_timestamp(t)).date() for t in self.forecast or {}}
+        forecast = self._planning_forecast()
+        covered = {dt_util.as_local(dt_util.utc_from_timestamp(t)).date() for t in forecast or {}}
         slots: list[Slot] = []
         start = hour
         while start.timestamp() < max(r.deadline for r in requests):
             buy_price, estimated = _price_at(buy, start, today)
             sell_price, _ = _price_at(sell, start, today)
             surplus, source = expected_surplus(
-                start, self.forecast, covered, self.base, self.settings[CONF_BASE_LOAD], self.profile
+                start, forecast, covered, self.base, self.settings[CONF_BASE_LOAD], self.profile
             )
             slots.append(Slot(
                 start.timestamp(), start.timestamp() + 3600, buy_price, sell_price, surplus, estimated, source,
@@ -2264,6 +2285,10 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         self.provisional = bool(self.settings[CONF_FORECAST_ENTRIES]) and self.forecast is None and (
             now - self._started < FORECAST_WAIT
         )
+        # An hour of production against the forecast is closed when the next one starts: the
+        # hourly factors change here and nowhere else.
+        local_hour = dt_util.as_local(dt_util.utc_from_timestamp(now)).replace(minute=0, second=0, microsecond=0)
+        self.correction.close(local_hour.timestamp())
         self._plan(now, states)
         states = [self._fill(state, now) for state in states]
         self._update_reserve(now, states)
@@ -2515,6 +2540,12 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         ):
             # Hours without a limit teach how the real production compares with the forecast.
             self.forecast_factor.add(self._today, pv_w, forecast_w, elapsed)
+            # The same hours teach the hourly correction: the hour's production against the
+            # Wh the original forecast gives that hour (not the interpolated power).
+            local = dt_util.as_local(dt_util.utc_from_timestamp(now))
+            start = local.replace(minute=0, second=0, microsecond=0).timestamp()
+            if (hour_wh := (self.forecast or {}).get(start)) is not None:
+                self.correction.add(start, local.date().isoformat(), local.hour, pv_w, hour_wh, elapsed)
         return view, order, offered, sharing
 
     def _export_observe(self, meas: Measurements | None, states: list[LoadState], decision: Decision) -> None:
@@ -3469,11 +3500,12 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         """Expected and reserved surplus per local hour, from now to the end of tomorrow."""
         hour = dt_util.as_local(dt_util.utc_from_timestamp(now)).replace(minute=0, second=0, microsecond=0)
         end = dt_util.start_of_local_day(hour.date() + timedelta(days=2))
-        covered = {dt_util.as_local(dt_util.utc_from_timestamp(t)).date() for t in self.forecast or {}}
+        forecast = self._planning_forecast()
+        covered = {dt_util.as_local(dt_util.utc_from_timestamp(t)).date() for t in forecast or {}}
         hours: dict[str, dict[str, float]] = {}
         while hour < end:
             expected, _ = expected_surplus(
-                hour, self.forecast, covered, self.base, self.settings[CONF_BASE_LOAD], self.profile
+                hour, forecast, covered, self.base, self.settings[CONF_BASE_LOAD], self.profile
             )
             reserve = self.reserve.get(hour.timestamp())
             hours[hour.isoformat()] = {
@@ -3684,6 +3716,11 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             "surplus_profile": self.profile.days,
             "base_profile": self.base.days,
             "forecast": self.forecast,
+            "forecast_correction": {
+                "enabled": bool(self.settings[CONF_FORECAST_CORRECTION]),
+                "hours": self.correction.diagnostics(),
+                "days": self.correction.days,
+            },
             "grid_source": self.grid_source,
             "backup_switches_today": self.backup_switches,
             "heater_requests": self.heater_requests(),
