@@ -112,6 +112,8 @@ async def test_energy_and_solar_use_sensors(hass: HomeAssistant, freezer: Frozen
     assert used.attributes["loads"] == {"Water heater": {"solar_kwh": 0.4, "objective": None}}
     spill = _sensor(hass, "avoidable_spill_today").attributes
     assert spill["spill_total"] == pytest.approx(0.25) and spill["spill_while_blocked"] == 0
+    assert spill["causes"] == {"regulation": 0.25}  # the heater had not taken it yet
+    assert _sensor(hass, "grid_with_sun_today").attributes["causes"] == {}
     assert _sensor(hass, "solar_use").attributes["average_7d"] is None
     score = _sensor(hass, "day_score").attributes
     assert (score["use_weight"], score["objectives_weight"], score["history"]) == (60, 40, [])
@@ -121,7 +123,10 @@ async def test_energy_and_solar_use_sensors(hass: HomeAssistant, freezer: Frozen
     await _run(hass, entry, freezer, 30, export=0, imp=300)  # a cloud: the heater takes 300 W from the grid
     assert _value(hass, "solar_used_today") == pytest.approx(0.65)
     assert _value(hass, "grid_with_sun_today") == pytest.approx(0.15)
+    assert _sensor(hass, "grid_with_sun_today").attributes["causes"] == {"regulation": 0.15}
     diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+    assert diagnostics["metrics"]["today"]["grid_with_sun_causes"] == {"regulation": 0.15}
+    assert diagnostics["metrics"]["today"]["spill_avoidable_causes"] == {"regulation": 0.25}
     assert diagnostics["metrics"]["today"]["solar_used"] == pytest.approx(0.65)
 
 

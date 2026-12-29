@@ -1072,11 +1072,19 @@
           },
           "spill_while_blocked": {
             "name": "Vertido con una carga bloqueada"
+          },
+          "causes": {
+            "name": "Causas"
           }
         }
       },
       "grid_with_sun_today": {
-        "name": "Red con sol hoy"
+        "name": "Red con sol hoy",
+        "state_attributes": {
+          "causes": {
+            "name": "Causas"
+          }
+        }
       },
       "solar_use": {
         "name": "Aprovechamiento solar",

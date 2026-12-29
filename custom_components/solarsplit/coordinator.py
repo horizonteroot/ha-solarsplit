@@ -3628,6 +3628,7 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
         session), the time out of urgency. Only the user's own choices leave it out: the
         master switch off, the load not managed, manual, or out of season. A load blocked
         by an external switch-off counts with what it has done: the block is SolarSplit's.
+        The urgency of a grid-feed load only counts while it is available for surplus.
         """
         excluded = None
         if not self.active:
@@ -3654,7 +3655,10 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
             load.urgency_entity is not None or (load.id in self.heater_ids and self._peer_urgency() is not None)
             or self._urgency_of(self.switched.get(load.id))[0] is not None
         ):
-            return ObjectiveSample(OBJECTIVE_URGENCY, excluded, blocked, active=state.urgent)
+            # A charger with nothing to charge (no car, out of its surplus mode) is not urgent
+            # because there is nothing to be urgent about: that time does not count.
+            available = state.feed is None or state.eligible is True
+            return ObjectiveSample(OBJECTIVE_URGENCY, excluded, blocked, active=state.urgent, available=available)
         return None
 
     async def _async_execute(self, decision: Decision, now: float) -> None:

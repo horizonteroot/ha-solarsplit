@@ -14,6 +14,8 @@ the time since the previous cycle:
   blocked by an external switch-off included: that block is SolarSplit's own protection.
 - `spill_while_blocked`: the part of `spill_avoidable` due to such a block.
 - `spill_total`: all the export.
+- `grid_causes`, `spill_causes`: the two totals above split by cause. The causes of a
+  cycle add up to what that cycle adds to the total; the totals are worked out as before.
 - `production`: energy of the PV sensor, when there is one.
 - `savings`: `solar_used` at the buy price less the sell price of each moment.
 
@@ -46,7 +48,12 @@ EXCLUDED_UNMANAGED = "unmanaged"  # its Manage switch is off
 EXCLUDED_MANUAL = "manual"
 EXCLUDED_OUT_OF_SEASON = "out_of_season"
 EXCLUDED_PAUSED = "paused"  # the master switch is off
-EXCLUSIONS = [EXCLUDED_UNMANAGED, EXCLUDED_MANUAL, EXCLUDED_OUT_OF_SEASON, EXCLUDED_PAUSED]
+# A grid-feed load that is not available for surplus (no car plugged in, the charger out of its
+# surplus mode) or whose availability is not known: nothing to be urgent about.
+EXCLUDED_NOT_AVAILABLE = "not_available"
+EXCLUSIONS = [
+    EXCLUDED_UNMANAGED, EXCLUDED_MANUAL, EXCLUDED_OUT_OF_SEASON, EXCLUDED_PAUSED, EXCLUDED_NOT_AVAILABLE,
+]
 
 # A relay load that is off for one of these reasons is off because of SolarSplit's own
 # settings or timing: surplus exported meanwhile that covers it was avoidable. Any other
@@ -60,6 +67,38 @@ AVOIDABLE_REASONS = frozenset({
 })
 # A regulable or grid-feed load being regulated: it could take more unless it is saturated.
 _REGULATING = frozenset({Reason.FULL_POWER, Reason.LIMITED, Reason.GRID_FEED, Reason.GRID_FEED_RESERVED})
+
+# Why the managed loads took grid energy with sun (`Day.grid_causes`).
+GRID_CAUSE_GRID_FILL = "grid_fill"  # the plan, or an urgent minimum, bought the hour from the grid
+GRID_CAUSE_REQUEST = "request"  # a participant asked for the load to run, or not to be switched off
+GRID_CAUSE_ALLOWANCE = "grid_allowance"  # the part of a regulable load that its grid allowance covers
+GRID_CAUSE_MIN_ON_TIME = "min_on_time"  # the surplus went and the minimum on time kept the load on
+GRID_CAUSE_OFF_DELAY = "off_delay"  # ...and the switch-off delay, or the settle time, did
+GRID_CAUSE_REGULATION = "regulation"  # a load that regulates itself lagging behind the surplus
+GRID_CAUSE_OTHER = "other"
+GRID_CAUSES = [
+    GRID_CAUSE_GRID_FILL, GRID_CAUSE_REQUEST, GRID_CAUSE_ALLOWANCE, GRID_CAUSE_MIN_ON_TIME,
+    GRID_CAUSE_OFF_DELAY, GRID_CAUSE_REGULATION, GRID_CAUSE_OTHER,
+]
+_GRID_CAUSE_OF = {
+    Reason.GRID_FILL: GRID_CAUSE_GRID_FILL, Reason.GRID_FILL_NO_PRICE: GRID_CAUSE_GRID_FILL,
+    Reason.GRID_FILL_URGENT: GRID_CAUSE_GRID_FILL,
+    Reason.RUN_REQUEST: GRID_CAUSE_REQUEST, Reason.HOLD: GRID_CAUSE_REQUEST,
+    Reason.MIN_ON_TIME: GRID_CAUSE_MIN_ON_TIME,
+    Reason.OFF_DELAY: GRID_CAUSE_OFF_DELAY, Reason.SETTLING: GRID_CAUSE_OFF_DELAY,
+}
+
+# Why surplus a load could have taken was exported (`Day.spill_causes`).
+SPILL_CAUSE_REGULATION = "regulation"  # a load that regulates itself had not taken it yet
+SPILL_CAUSE_BLOCKED = "blocked"  # the load was blocked by an external switch-off
+SPILL_CAUSE_OTHER = "other"
+_SPILL_CAUSE_OF = {
+    reason: reason.value for reason in (
+        Reason.ON_DELAY, Reason.MIN_OFF_TIME, Reason.SETTLING, Reason.WAITING_HIGHER, Reason.NO_BUDGET,
+        Reason.SOURCE_CHANGE,
+    )
+}
+SPILL_CAUSES = [*_SPILL_CAUSE_OF.values(), SPILL_CAUSE_REGULATION, SPILL_CAUSE_BLOCKED, SPILL_CAUSE_OTHER]
 
 
 @dataclass(frozen=True)
@@ -78,6 +117,10 @@ class ObjectiveSample:
     # Urgency: urgent now. Request: a request is active now.
     active: bool = False
     held: bool = False  # request: the load is on while requested
+    # Urgency of a grid-feed load: it is available for surplus now (a car plugged in, the charger
+    # in its surplus mode). False while it is not, or while that is not known: that time is not
+    # time out of urgency.
+    available: bool = True
 
 
 @dataclass(frozen=True)
@@ -94,6 +137,9 @@ class LoadSample:
     blocked_w: float = 0  # the same, for a load blocked by an external switch-off (avoidable too)
     blocked_need_w: float = 0
     objective: ObjectiveSample | None = None
+    reason: Reason | None = None  # the reason the entities show for it in this cycle
+    regulated: bool = False  # it regulates itself (regulable, variable or grid feed): never switched
+    allowance_w: float = 0  # W of import its grid allowance covers on purpose
 
 
 @dataclass(frozen=True)
@@ -169,8 +215,69 @@ def load_samples(states: list[LoadState], decision: Decision, cfg: EngineConfig)
         samples.append(LoadSample(
             id=state.id, order=state.order, power_w=power, managed=state.controlled or state.filling or state.directed,
             room_w=room, need_w=need, blocked_w=blocked, blocked_need_w=blocked_need,
+            reason=reason, regulated=state.kind is not LoadKind.RELAY,
+            allowance_w=state.allowance_w if reg is not None and reg.auto and state.available else 0.0,
         ))
     return samples
+
+
+def grid_cause(load: LoadSample) -> str:
+    """Why a managed load takes grid energy now, its grid allowance apart."""
+    if load.reason in _GRID_CAUSE_OF:
+        return _GRID_CAUSE_OF[load.reason]
+    return GRID_CAUSE_REGULATION if load.regulated else GRID_CAUSE_OTHER
+
+
+def grid_split(imported: float, loads: list[LoadSample]) -> dict[str, float]:
+    """W of grid the managed loads take, by cause: they add up to min(import, their power).
+
+    The import is shared out in proportion to what each load draws, as the solar energy
+    is. Of a load's share, what its grid allowance covers is that allowance's; the rest
+    goes to the cause its reason gives.
+    """
+    power = sum(load.power_w for load in loads)
+    causes: dict[str, float] = {}
+    if power <= 0 or imported <= 0:
+        return causes
+    taken = min(imported, power)
+    for load in loads:
+        share = taken * load.power_w / power
+        allowed = min(max(load.allowance_w, 0.0), share)
+        for cause, watts in ((GRID_CAUSE_ALLOWANCE, allowed), (grid_cause(load), share - allowed)):
+            if watts > 0:
+                causes[cause] = causes.get(cause, 0.0) + watts
+    return causes
+
+
+def spill_cause(load: LoadSample) -> str:
+    """Why a load that was free did not take the surplus it could have."""
+    if load.reason in _SPILL_CAUSE_OF:
+        return _SPILL_CAUSE_OF[load.reason]
+    return SPILL_CAUSE_REGULATION if load.regulated else SPILL_CAUSE_OTHER
+
+
+def spill_shares(
+    export_w: float, loads: tuple[LoadSample, ...] | list[LoadSample], margin: float
+) -> list[tuple[LoadSample, float, bool]]:
+    """The W of the export each load could have taken: (load, W, whether it was blocked).
+
+    Export up to the safety margin is the margin at work: never avoidable. Above it, the
+    loads are walked in priority order and each one takes the export left up to its room,
+    if that export reaches what it needs to start. What is left after them goes, the same
+    way, to the loads blocked by an external switch-off.
+    """
+    if export_w <= margin:
+        return []
+    left = export_w
+    walk = sorted(loads, key=lambda load: load.order)
+    shares: list[tuple[LoadSample, float, bool]] = []
+    for blocked, (room, need) in enumerate((("room_w", "need_w"), ("blocked_w", "blocked_need_w"))):
+        for load in walk:
+            if getattr(load, room) > 0 and left > 0 and left >= getattr(load, need):
+                take = min(left, getattr(load, room))
+                shares.append((load, take, bool(blocked)))
+                left -= take
+    return shares
 
 
 def spill_split(
@@ -178,24 +285,13 @@ def spill_split(
 ) -> tuple[float, float]:
     """W of the export the loads that were free could have taken, and W the blocked ones could have.
 
-    Both are avoidable spill; the second is the part due to a block. Export up to the
-    safety margin is the margin at work: never avoidable. Above it, the loads are walked
-    in priority order and each one takes the export left up to its room, if that export
-    reaches what it needs to start. What is left after them goes, the same way, to the
-    loads blocked by an external switch-off.
+    Both are avoidable spill; the second is the part due to a block (see `spill_shares`).
     """
-    if export_w <= margin:
-        return 0.0, 0.0
-    left = export_w
-    walk = sorted(loads, key=lambda load: load.order)
-    taken = [0.0, 0.0]
-    for index, (room, need) in enumerate((("room_w", "need_w"), ("blocked_w", "blocked_need_w"))):
-        for load in walk:
-            if getattr(load, room) > 0 and left > 0 and left >= getattr(load, need):
-                take = min(left, getattr(load, room))
-                taken[index] += take
-                left -= take
-    return taken[0], taken[1]
+    shares = spill_shares(export_w, loads, margin)
+    return (
+        sum(take for _, take, blocked in shares if not blocked),
+        sum(take for _, take, blocked in shares if blocked),
+    )
 
 
 def ratio(part: float | None, whole: float | None) -> float | None:
@@ -244,6 +340,11 @@ def _kwh(value: float | None) -> float | None:
     return None if value is None else round(value, 3)
 
 
+def _causes(causes: dict[str, float], order: list[str]) -> dict[str, float]:
+    """Causes in kWh, in their fixed order: only the ones above 0."""
+    return {cause: round(causes[cause], 3) for cause in order if round(causes.get(cause, 0.0), 3) > 0}
+
+
 @dataclass
 class LoadDay:
     """What a load added up today."""
@@ -272,6 +373,10 @@ class Day:
     measured_s: float = 0.0  # s integrated
     sun: bool = False  # a cycle with solar production was seen: the day can be scored
     loads: dict[str, LoadDay] = field(default_factory=dict)
+    # `grid_with_sun` and `spill_avoidable` by cause (GRID_CAUSES, SPILL_CAUSES). A day that
+    # started on a version without them only has the causes of what was measured since.
+    grid_causes: dict[str, float] = field(default_factory=dict)
+    spill_causes: dict[str, float] = field(default_factory=dict)
 
 
 # A 5-minute slot: seconds measured, Wh exported, imported and avoidable, Wh and seconds
@@ -330,7 +435,14 @@ class Metrics:
             managed = [load for load in sample.loads if load.managed and load.power_w]
             power = sum(load.power_w for load in managed)
             solar = max(power - imported, 0.0)
-            avoidable, blocked = spill_split(export + curtailed, sample.loads, sample.safety_margin)
+            shares = spill_shares(export + curtailed, sample.loads, sample.safety_margin)
+            avoidable = sum(take for _, take, held in shares if not held)
+            blocked = sum(take for _, take, held in shares if held)
+            for load, take, held in shares:
+                cause = SPILL_CAUSE_BLOCKED if held else spill_cause(load)
+                day.spill_causes[cause] = day.spill_causes.get(cause, 0.0) + take * kwh
+            for cause, watts in grid_split(imported, managed).items():
+                day.grid_causes[cause] = day.grid_causes.get(cause, 0.0) + watts * kwh
             day.curtailed += curtailed * kwh
             day.solar_used += solar * kwh
             day.grid_with_sun += min(imported, power) * kwh
@@ -360,6 +472,10 @@ class Metrics:
                 continue
             totals = self.day.loads.setdefault(load.id, LoadDay())
             excluded, blocked, final, value = objective.excluded, objective.blocked, False, None
+            if objective.kind == OBJECTIVE_URGENCY and excluded is None and not objective.available:
+                # Nothing to charge, or not known: this time is not time out of urgency, and a
+                # load that was never available with sun today has no objective to count.
+                excluded = EXCLUDED_NOT_AVAILABLE
             if excluded is None and sample.solar:
                 totals.counted = True
             # A load that was SolarSplit's at some time with sun today counts with what it
@@ -476,6 +592,16 @@ class Metrics:
             return None
         return day_score(self.solar_use, self.objectives_met, self.use_weight, self.objectives_weight)
 
+    @property
+    def grid_causes(self) -> dict[str, float]:
+        """Today's grid with sun by cause, in kWh: only the causes above 0."""
+        return _causes(self.day.grid_causes, GRID_CAUSES)
+
+    @property
+    def spill_causes(self) -> dict[str, float]:
+        """Today's avoidable spill by cause, in kWh: only the causes above 0."""
+        return _causes(self.day.spill_causes, SPILL_CAUSES)
+
     def average(self, key: str, digits: int = 1) -> float | None:
         """Mean of a value of the summaries over the days in the history that have it."""
         values = [day[key] for day in self.history if day.get(key) is not None]
@@ -504,6 +630,8 @@ class Metrics:
             "spill_avoidable": _kwh(day.spill_avoidable),
             "spill_total": _kwh(day.spill_total),
             "spill_while_blocked": _kwh(day.spill_while_blocked),
+            "grid_with_sun_causes": self.grid_causes,
+            "spill_avoidable_causes": self.spill_causes,
             "curtailed": _kwh(day.curtailed),
             "production": _kwh(day.production),
             "savings": None if day.savings is None else round(day.savings, 4),
@@ -584,6 +712,9 @@ class Metrics:
         loads = {load_id: _restore(LoadDay, saved) for load_id, saved in (day.pop("loads", None) or {}).items()}
         self.day = _restore(Day, day)
         self.day.loads = loads
+        # Missing in a day saved by 0.15.2 and earlier: its causes start from here.
+        self.day.grid_causes = dict(self.day.grid_causes or {})
+        self.day.spill_causes = dict(self.day.spill_causes or {})
         if "sun" not in day:  # saved by 0.10.0: a day with something measured had solar production
             self.day.sun = self.day.measured_s > 0
         self.names = dict(data.get("names") or {})

@@ -12,23 +12,29 @@ from custom_components.solarsplit.engine import (
     LoadKind,
     LoadState,
     Measurements,
+    Reason,
     Regulator,
     decide,
 )
 from custom_components.solarsplit.metrics import (
+    EXCLUDED_NOT_AVAILABLE,
     EXCLUDED_UNMANAGED,
+    GRID_CAUSES,
     HISTORY_DAYS,
     OBJECTIVE_HOURS,
     OBJECTIVE_REQUEST,
     OBJECTIVE_URGENCY,
     SLOTS_PER_DAY,
+    SPILL_CAUSES,
     CycleSample,
     LoadSample,
     Metrics,
     ObjectiveSample,
     day_score,
+    grid_split,
     load_samples,
     solar_use,
+    spill_shares,
     spill_split,
 )
 
@@ -746,3 +752,233 @@ def test_saved_data_from_another_version_is_restored_as_far_as_it_goes() -> None
     assert m.day.solar_used == 2.5 and m.day.loads["heater"].solar_kwh == 2.5
     m.restore(None)
     assert m.day.solar_used == 2.5
+
+
+# ----------------------------------------------------------------------
+# The causes of the grid with sun and of the avoidable spill
+# ----------------------------------------------------------------------
+
+def _sums_match(m: Metrics) -> None:
+    """The causes add up to their totals."""
+    assert sum(m.day.grid_causes.values()) == pytest.approx(m.day.grid_with_sun, abs=1e-9)
+    assert sum(m.day.spill_causes.values()) == pytest.approx(m.day.spill_avoidable, abs=1e-9)
+    assert m.day.spill_causes.get("blocked", 0.0) == pytest.approx(m.day.spill_while_blocked, abs=1e-9)
+    assert set(m.day.grid_causes) <= set(GRID_CAUSES) and set(m.day.spill_causes) <= set(SPILL_CAUSES)
+
+
+@pytest.mark.parametrize(("reason", "regulated", "cause"), [
+    (Reason.GRID_FILL, False, "grid_fill"), (Reason.GRID_FILL_NO_PRICE, False, "grid_fill"),
+    (Reason.GRID_FILL_URGENT, False, "grid_fill"),
+    (Reason.RUN_REQUEST, False, "request"), (Reason.HOLD, False, "request"),
+    (Reason.MIN_ON_TIME, False, "min_on_time"),
+    (Reason.OFF_DELAY, False, "off_delay"), (Reason.SETTLING, False, "off_delay"),
+    (Reason.FULL_POWER, True, "regulation"), (Reason.LIMITED, True, "regulation"),
+    (Reason.GRID_FEED, True, "regulation"), (Reason.GRID_FEED_RESERVED, True, "regulation"),
+    (Reason.VARIABLE, True, "regulation"),
+    (Reason.FITS, False, "other"), (None, False, "other"),
+])
+def test_grid_with_sun_goes_to_the_cause_of_the_load(reason: Reason | None, regulated: bool, cause: str) -> None:
+    m = Metrics()
+    run(m, 60, pump(530, managed=True, reason=reason, regulated=regulated), imp=300)
+    assert m.day.grid_with_sun == pytest.approx(0.3)
+    assert m.day.grid_causes == {cause: pytest.approx(0.3)}
+    _sums_match(m)
+
+
+def test_two_loads_with_different_causes_in_the_same_cycle() -> None:
+    # 400 W imported by 2000 W of loads: 300 W are the heater's, 100 W the pump's.
+    m = Metrics()
+    loads = (
+        heater(1500, reason=Reason.LIMITED, regulated=True),
+        pump(500, managed=True, reason=Reason.MIN_ON_TIME),
+    )
+    run(m, 60, *loads, imp=400)
+    assert m.day.grid_causes == {"regulation": pytest.approx(0.3), "min_on_time": pytest.approx(0.1)}
+    _sums_match(m)
+    # The house takes more than the loads draw: all their power is grid, shared the same way.
+    run(m, 60, *loads, imp=5000, start=NOON + 60)
+    assert m.day.grid_with_sun == pytest.approx(2.4)
+    assert m.day.grid_causes == {"regulation": pytest.approx(1.8), "min_on_time": pytest.approx(0.6)}
+    _sums_match(m)
+    assert m.grid_causes == {"min_on_time": 0.6, "regulation": 1.8}
+
+
+def test_the_grid_allowance_of_the_heater_is_its_own_cause() -> None:
+    # The heater imports 800 W; its plan takes 500 W of them from the grid on purpose.
+    m = Metrics()
+    load = heater(1500, reason=Reason.FULL_POWER, regulated=True, allowance_w=500)
+    run(m, 60, load, imp=800)
+    assert m.day.grid_causes == {"grid_allowance": pytest.approx(0.5), "regulation": pytest.approx(0.3)}
+    _sums_match(m)
+    # Importing less than the allowance: all of it is the allowance's.
+    m = Metrics()
+    run(m, 60, load, imp=200)
+    assert m.day.grid_causes == {"grid_allowance": pytest.approx(0.2)}
+    # The allowance only covers the heater's share, never the import of another load.
+    m = Metrics()
+    run(m, 60, heater(1000, reason=Reason.FULL_POWER, regulated=True, allowance_w=900),
+        pump(1000, managed=True, reason=Reason.HOLD), imp=1000)
+    assert m.day.grid_causes == {"grid_allowance": pytest.approx(0.5), "request": pytest.approx(0.5)}
+    _sums_match(m)
+
+
+def test_the_engine_gives_the_metrics_the_reason_and_the_allowance() -> None:
+    states = [
+        _regulable(1500, allowance_w=500, average_w=1500),
+        replace(_relay(), is_on=True, actual_w=530, min_on=900, last_change=900.0, owned=True),
+    ]
+    decision = decide(1000.0, Measurements(0, 2500), states, CFG)
+    heater_sample, pump_sample = load_samples(states, decision, CFG)
+    assert (heater_sample.regulated, heater_sample.allowance_w) == (True, 500)
+    assert (pump_sample.regulated, pump_sample.reason) == (False, Reason.MIN_ON_TIME)
+    # The house takes more than both draw: all their power is grid.
+    causes = grid_split(2500, [replace(heater_sample, managed=True), replace(pump_sample, managed=True)])
+    assert causes == {
+        "grid_allowance": pytest.approx(500), "regulation": pytest.approx(1000), "min_on_time": pytest.approx(530),
+    }
+
+
+@pytest.mark.parametrize(("reason", "regulated", "cause"), [
+    (Reason.ON_DELAY, False, "on_delay"), (Reason.MIN_OFF_TIME, False, "min_off_time"),
+    (Reason.SETTLING, False, "settling"), (Reason.WAITING_HIGHER, False, "waiting_higher"),
+    (Reason.NO_BUDGET, False, "no_budget"), (Reason.SOURCE_CHANGE, False, "source_change"),
+    (Reason.FULL_POWER, True, "regulation"), (Reason.GRID_FEED, True, "regulation"),
+    (Reason.NO_BUDGET, True, "no_budget"),
+    (Reason.FITS, False, "other"), (Reason.OFF_DELAY, False, "other"),
+])
+def test_avoidable_spill_goes_to_the_cause_of_the_load(reason: Reason, regulated: bool, cause: str) -> None:
+    m = Metrics()
+    run(m, 60, pump(0, room_w=530, reason=reason, regulated=regulated), export=400)
+    assert m.day.spill_avoidable == pytest.approx(0.4)
+    assert m.day.spill_causes == {cause: pytest.approx(0.4)}
+    _sums_match(m)
+
+
+def test_the_spill_of_two_loads_in_the_same_cycle_and_of_a_blocked_one() -> None:
+    # 1500 W exported: the pump waits its delay (530 W), the heater is being regulated
+    # (600 W of room) and what is left could have gone to the blocked towel rail.
+    m = Metrics()
+    loads = (
+        pump(0, room_w=530, need_w=730, reason=Reason.ON_DELAY),
+        heater(1000, room=600, reason=Reason.LIMITED, regulated=True),
+        LoadSample(id="rail", order=(3,), power_w=0, blocked_w=300, blocked_need_w=300, reason=Reason.SWITCHED_OFF),
+    )
+    shares = spill_shares(1500, loads, 100)
+    assert [(load.id, take, blocked) for load, take, blocked in shares] == [
+        ("pump", 530, False), ("heater", 600, False), ("rail", 300, True),
+    ]
+    assert spill_split(1500, loads, 100) == (1130, 300)
+    run(m, 60, *loads, export=1500)
+    assert m.day.spill_avoidable == pytest.approx(1.43) and m.day.spill_while_blocked == pytest.approx(0.3)
+    assert m.day.spill_causes == {
+        "on_delay": pytest.approx(0.53), "regulation": pytest.approx(0.6), "blocked": pytest.approx(0.3),
+    }
+    _sums_match(m)
+    assert m.spill_causes == {"on_delay": 0.53, "regulation": 0.6, "blocked": 0.3}
+    # Curtailed surplus a load could have taken is avoidable too, with the same cause.
+    run(m, 60, loads[0], export=0, start=NOON + 60, export_limited=True, curtailed_w=800)
+    assert m.day.spill_causes["on_delay"] == pytest.approx(1.06)
+    _sums_match(m)
+
+
+def test_the_causes_are_in_the_summary_and_only_above_0() -> None:
+    m = Metrics()
+    run(m, 60, heater(1000, reason=Reason.FULL_POWER, regulated=True))
+    summary = m.summary()
+    assert summary["grid_with_sun_causes"] == {} and summary["spill_avoidable_causes"] == {}
+    run(m, 60, heater(1000, room=600, reason=Reason.LIMITED, regulated=True), export=400, start=NOON + 60)
+    run(m, 1, pump(530, managed=True, reason=Reason.MIN_ON_TIME), imp=0.01, start=NOON + 120)  # rounds to 0
+    summary = m.summary()
+    assert summary["spill_avoidable_causes"] == {"regulation": 0.4}
+    assert summary["grid_with_sun_causes"] == {}
+    run(m, 1, heater(1000), start=NOON, day="2026-12-15")
+    assert m.history[-1]["spill_avoidable_causes"] == {"regulation": 0.4}
+    assert m.day.spill_causes == {} and m.day.grid_causes == {}
+
+
+def test_a_day_and_a_history_of_0_15_2_are_restored_without_causes() -> None:
+    saved = {
+        "day": {
+            "date": DAY, "solar_used": 2.5, "grid_with_sun": 0.36, "spill_avoidable": 0.43, "spill_total": 1.2,
+            "spill_while_blocked": 0.0, "curtailed": 0.0, "production": 20.1, "savings": 0.31, "measured_s": 20000,
+            "sun": True, "loads": {"heater": {"solar_kwh": 2.5, "sun_s": 20000, "urgent_s": 0, "counted": True}},
+        },
+        "history": [{"date": "2026-12-13", "solar_used": 3.1, "grid_with_sun": 0.2, "spill_avoidable": 0.5,
+                     "solar_use": 86.1, "objectives_met": 100.0, "day_score": 91.7, "loads": {}}],
+    }
+    m = Metrics()
+    m.restore(json.loads(json.dumps(saved)), DAY)
+    assert m.day.grid_with_sun == 0.36 and m.day.spill_avoidable == 0.43
+    assert m.day.grid_causes == {} and m.day.spill_causes == {}
+    assert m.grid_causes == {} and m.spill_causes == {}
+    summary = m.summary()
+    assert summary["grid_with_sun"] == 0.36 and summary["grid_with_sun_causes"] == {}
+    assert m.history == saved["history"]  # an earlier day is kept as it was saved
+    assert m.summary_of("2026-12-13").get("grid_with_sun_causes") is None
+    assert m.average("day_score") == 91.7
+    # From here on the causes of the day of the update only cover what is measured since.
+    run(m, 60, heater(1000, reason=Reason.LIMITED, regulated=True), imp=300)
+    assert m.day.grid_with_sun == pytest.approx(0.66) and m.day.grid_causes == {"regulation": pytest.approx(0.3)}
+    again = Metrics()
+    again.restore(json.loads(json.dumps(m.as_dict())), DAY)
+    assert again.day.grid_causes == {"regulation": pytest.approx(0.3)}
+    run(m, 1, heater(1000), start=NOON, day="2026-12-15")
+    assert [day["date"] for day in m.history] == ["2026-12-13", DAY]
+
+
+# ----------------------------------------------------------------------
+# A grid-feed load that is not available has no urgency to meet
+# ----------------------------------------------------------------------
+
+
+def charger(active: bool = False, available: bool = True, **extra: Any) -> LoadSample:
+    return LoadSample(
+        id="charger", name="Charger", order=(4,), power_w=0, regulated=True,
+        objective=ObjectiveSample(OBJECTIVE_URGENCY, active=active, available=available, **extra),
+    )
+
+
+def test_a_car_that_is_never_plugged_in_does_not_count() -> None:
+    m = Metrics()
+    run(m, 600, charger(available=False), urgency(False))
+    assert m.objectives["charger"] == {
+        "type": "urgency", "value": None, "counted": False, "excluded": EXCLUDED_NOT_AVAILABLE,
+        "blocked": False, "final": False,
+    }
+    assert m.day.loads["charger"].sun_s == 0 and m.day.loads["charger"].counted is False
+    assert m.objectives_met == 1.0  # the heater alone
+    # Before: it counted as 100 % and raised the mean of a day when the heater was urgent.
+    m = Metrics()
+    run(m, 60, charger(available=False), urgency(True))
+    assert m.objectives_met == 0.0
+
+
+def test_a_car_plugged_in_for_two_hours_counts_with_that_time() -> None:
+    m = Metrics()
+    run(m, 240, charger(available=False))
+    run(m, 30, charger(active=True), start=NOON + 240)  # plugged in, urgent for half an hour
+    run(m, 90, charger(), start=NOON + 270)
+    assert m.day.loads["charger"].sun_s == 2 * 3600
+    assert m.objectives["charger"]["value"] == 0.75 and m.objectives["charger"]["counted"] is True
+    assert m.objectives["charger"]["excluded"] is None
+    # Unplugged again: it still counts, with the time it was there.
+    run(m, 120, charger(available=False), start=NOON + 360)
+    assert m.day.loads["charger"].sun_s == 2 * 3600
+    assert m.objectives["charger"] == {
+        "type": "urgency", "value": 0.75, "counted": True, "excluded": EXCLUDED_NOT_AVAILABLE,
+        "blocked": False, "final": False,
+    }
+    assert m.objectives_met == 0.75
+
+
+def test_the_urgency_of_the_other_loads_does_not_change() -> None:
+    m = Metrics()
+    run(m, 45, urgency(False))
+    run(m, 15, urgency(True), start=NOON + 45)
+    assert m.objectives["heater"] == {
+        "type": "urgency", "value": 0.75, "counted": True, "excluded": None, "blocked": False, "final": False,
+    }
+    # Another exclusion goes first: the user's choice is the reason shown.
+    m = Metrics()
+    run(m, 60, charger(available=False, excluded=EXCLUDED_UNMANAGED))
+    assert m.objectives["charger"]["excluded"] == EXCLUDED_UNMANAGED

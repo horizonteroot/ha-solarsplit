@@ -1072,11 +1072,19 @@
           },
           "spill_while_blocked": {
             "name": "Spill while a load was blocked"
+          },
+          "causes": {
+            "name": "Causes"
           }
         }
       },
       "grid_with_sun_today": {
-        "name": "Grid with sun today"
+        "name": "Grid with sun today",
+        "state_attributes": {
+          "causes": {
+            "name": "Causes"
+          }
+        }
       },
       "solar_use": {
         "name": "Solar use",

@@ -532,3 +532,46 @@ async def test_editing_a_grid_feed_load_keeps_its_section(hass: HomeAssistant) -
     assert settings[CONF_FEED_AVAILABLE_ENTITY] == PLUGGED
     assert settings[CONF_URGENCY_ENTITY] == URGENT and settings[CONF_URGENCY_PRIORITY] == 2
     assert entry.subentries[subentry.subentry_id].unique_id == f"mqtt:{TOPIC}"
+
+
+# ---------------------------------------------------------------------------
+# The score: a charger with no car has no urgency to meet
+# ---------------------------------------------------------------------------
+
+
+def _charger_objective(hass: HomeAssistant, entry: MockConfigEntry) -> dict[str, Any] | None:
+    return entry.runtime_data.metrics.summary()["loads"]["Charger"]["objective"]
+
+
+async def test_a_charger_without_a_car_does_not_count_as_an_objective_met(hass: HomeAssistant) -> None:
+    hass.states.async_set(URGENT, "off")
+    hass.states.async_set(PLUGGED, "off")
+    entry, _ = await _setup(hass, charger=0, loads=[_heater(), _charger(**{
+        CONF_URGENCY_ENTITY: URGENT, CONF_URGENCY_PRIORITY: 1, CONF_FEED_AVAILABLE_ENTITY: PLUGGED,
+    })])
+    for _ in range(12):
+        await _cycle(hass, entry)
+    assert _charger_objective(hass, entry) == {
+        "type": "urgency", "value": None, "counted": False, "excluded": "not_available",
+        "blocked": False, "final": False,
+    }
+    assert entry.runtime_data.metrics.objectives_met is None
+    # Not known whether a car is there: the same.
+    hass.states.async_set(PLUGGED, STATE_UNKNOWN)
+    for _ in range(12):
+        await _cycle(hass, entry)
+    assert _charger_objective(hass, entry)["counted"] is False
+    # Plugged in: it counts from here, with the time it is available.
+    hass.states.async_set(PLUGGED, "on")
+    for _ in range(12):
+        await _cycle(hass, entry)
+    assert _charger_objective(hass, entry) == {
+        "type": "urgency", "value": 100.0, "counted": True, "excluded": None, "blocked": False, "final": False,
+    }
+    assert entry.runtime_data.metrics.day.loads[CHARGER_ID].sun_s == 60
+    hass.states.async_set(PLUGGED, "off")
+    for _ in range(12):
+        await _cycle(hass, entry)
+    objective = _charger_objective(hass, entry)
+    assert (objective["counted"], objective["excluded"], objective["value"]) == (True, "not_available", 100.0)
+    assert entry.runtime_data.metrics.day.loads[CHARGER_ID].sun_s == 60

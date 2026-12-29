@@ -304,7 +304,8 @@ class EnergyTodaySensor(TodaySensor):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
-        """Solar used: the PV production and each load's share. Avoidable spill: all the spill, and the blocked part."""
+        """Solar used: the production and each load's share. Avoidable spill: all the spill, the blocked part and
+        the causes. Grid with sun: the causes."""
         metrics = self.coordinator.metrics
         day = metrics.day
         if self._attr_translation_key == "solar_used_today":
@@ -318,7 +319,10 @@ class EnergyTodaySensor(TodaySensor):
             return {
                 "spill_total": round(day.spill_total, 3),
                 "spill_while_blocked": round(day.spill_while_blocked, 3),
+                "causes": metrics.spill_causes,
             }
+        if self._attr_translation_key == "grid_with_sun_today":
+            return {"causes": metrics.grid_causes}
         return None
 
 
