@@ -11,6 +11,8 @@ switch on.
 | --- | --- |
 | `engine.py` | One control cycle as a pure function: measurements and load states in, one decision out (at most one switch, plus the limits of regulable loads). No Home Assistant imports. |
 | `planner.py` | The hours a relay load with a minimum runs in before its deadline, and the surplus the plans reserve per hour. No Home Assistant imports. |
+| `forecast_correction.py` | The hour-by-hour correction of the solar forecast, learned from the real production: one factor per hour of the day, used only where it has proved better than the original forecast. No Home Assistant imports. |
+| `meter_compare.py` | The difference between the main grid meter and the backup one: its 30-minute mean and the notice it raises. It only observes. No Home Assistant imports. |
 | `solar.py` | Solar production with a time hysteresis, cycle by cycle. No Home Assistant imports. |
 | `maintenance.py` | The maintenance window: the maintenance entity and its margin (which hold every switch), and devices of loads unavailable or restarted (learning only). No Home Assistant imports. |
 | `coordinator.py` | Reads Home Assistant, builds the engine's inputs, keeps the memory that survives restarts, runs the plan and executes the decision. It never decides. |
@@ -45,6 +47,21 @@ hold ends. Two things hold a cycle:
 The grid is unknown only when neither the main sensors nor the backup one give a fresh
 reading. The main sensors rule whenever they are fresh.
 
+**The two meters are compared, and nothing else.** The main meter drifts away from the
+backup one at times, for no known reason: in 5-minute means of two real days the median
+of main less backup was 11 W, but one whole hour stayed around -160 W, and in 30-minute
+means the difference was over 100 W for 10 % of the time and over 150 W for 2 %, with a
+maximum of 175 W. While both give valid readings (the same rule for frozen data for
+both), every cycle takes the signed difference, main less backup with import positive,
+and its 30-minute mean (`meter_compare.py`). A missing reading is never 0 W: with less
+than 20 minutes of valid readings in the window the mean is unknown. The diagnostic
+sensor *Grid meter difference* shows it, and a repair issue (a warning, not fixable) is
+raised while its absolute value is above the *Grid meter difference notice* (150 W; 0
+turns it off) and withdrawn below 70 % of it, when the notice is turned off, when the
+backup sensor is removed and on unload. SolarSplit cannot know which meter is wrong, so
+the meter in use is never changed and no reading is corrected for it: the engine decides
+exactly the same with and without a difference.
+
 ## Solar production
 
 The reading (the solar production entity, or the PV sensor against its threshold, with
@@ -66,6 +83,28 @@ left.
   plus the switch-on margin, and off when it no longer covers its draw within the import
   tolerance. Switch-on and switch-off delays, and minimum on and off times, keep a passing
   cloud from switching it.
+- **The surplus of this instant must cover a switch-on too.** The budget is smoothed (30 s
+  by default), so it lags behind a surplus that has just gone. A real case: a 530 W pump
+  had waited its 300 s with about 1800 W of surplus; the house took 2000 W more, five
+  seconds later the grid imported 310 W, the smoothed budget still said 1296 W and the
+  pump went on, to run its 900 s of minimum on time from the grid. At the moment a relay
+  load is switched on by surplus the engine now also asks that
+
+  ```
+  latest net export + what the controlled loads draw now − safety margin
+      − what the loads ahead take or reserve  ≥  the load's nominal power
+  ```
+
+  with, for each load ahead, the larger of what this walk gives it and what it draws now.
+  The threshold has no switch-on margin: the smoothed budget already asks for it. It is
+  a brake for the cycle only: the load keeps its `on_since` mark, its reserve and its
+  place in the walk, with the reason `on_delay`. If the surplus is back in the next cycle
+  it goes on without waiting again; if it is really gone the smoothed budget falls and
+  the mark is dropped as always. The power of a regulable load behind it counts as
+  surplus (the diverter gives way), and what an unsaturated one ahead reserves does not.
+  Grid fill, a run request, a hold and every switch-off are not affected; without the
+  latest readings the smoothed budget decides alone. While the export is limited the
+  engine gets the same virtual readings for both, with the surplus offered on top.
 - A **regulable** load (the water heater behind a diverter) regulates its own power: in
   its automatic mode the diverter sends to the heater what would be exported. SolarSplit
   only writes its power limit. A relay load ahead of it does not lower the limit: the
@@ -175,6 +214,54 @@ surplus of every hour from the solar forecast less the house's learned base load
 without a forecast, the surplus seen at that hour on the last days). An hour whose
 expected surplus covers the load is **sunny**.
 
+**The forecast is corrected hour by hour, where that has proved better.** A forecast is
+wrong in a different way at each hour. Real data, forecast / produced in Wh by the local
+hour they start at:
+
+| Hour | 28 December | 29 December |
+| --- | --- | --- |
+| 08:00 | | 582 / 52 |
+| 09:00 | | 1842 / 243 |
+| 10:00 | 1917 / 2064 | 2669 / 2053 |
+| 11:00 | 2398 / 3082 | 3148 / 3069 |
+| 12:00 | | 3220 / 3326 |
+| 13:00 | | 2928 / 3040 |
+| 14:00 | 2039 / 2608 | 2362 / 2155 |
+| 15:00 | 1288 / 1790 | 1588 / 1772 |
+| 16:00 | 587 / 806 | 773 / 722 |
+
+Early in the morning it is far too high (a shadow). In the afternoon it fell short on
+the 28th and not on the 29th: the factors of the 28th applied to the 29th would have
+made it worse. So a correction must prove itself before it is used.
+
+- `HourlyCorrection` (`forecast_correction.py`) keeps, per local date and hour, the Wh
+  produced and the Wh the **original** forecast gave that hour, for 14 days. It compares
+  with the energy of the hour, never with the power `forecast_power` interpolates, and
+  never with a forecast already corrected.
+- It learns in the cycles the forecast factor learns in: sun, the export free, no
+  maintenance window, and the PV sensor and the forecast available. An hour counts only
+  if at least 90 % of it was measured; otherwise it is dropped.
+- The factor of an hour of the day is the median of produced ÷ forecast over its days,
+  limited to 0–1.5. A day with less than 50 Wh of forecast in that hour is ignored.
+- It is applied only with at least 4 valid days and only if it improves: the error of
+  each day is worked out with the factor of the *other* days, and the correction is used
+  only if the sum of those absolute errors is smaller than that of the original
+  forecast. Otherwise the factor is 1.
+- The factors change only when an hour closes, and they are part of what the plan is
+  made from, so the plan is not made again in every cycle.
+- The corrected forecast is applied in one place (`_planning_forecast`), which the plan
+  and the surplus forecast share. `forecast_power`, the possible production, the
+  forecast factor and the estimated curtailment keep the original forecast.
+- The setting *Correct the forecast hour by hour* (on by default) only decides whether
+  the plan uses it: off, the plan is the one of the original forecast, and the hours are
+  still learned. The history is saved with the memory (the storage version does not
+  change: a memory without it starts with no history) and shown in the diagnostics: per
+  hour, the valid days, the factor, whether it is applied and the error with and
+  without it.
+- The hours are local hours of the day. On the day the clocks go back the hour that
+  comes twice adds up into one cell, and its ratio still holds; on the day they go
+  forward the missing hour has no cell.
+
 - Sunny hours come first, in time order. Their sell price does not rank them: using the
   sun always means less grid, and the load takes the surplus of any hour while its
   minimum is missing, so the first sunny hours are the ones it will use.
@@ -187,8 +274,9 @@ expected surplus covers the load is **sunny**.
 - The published cost prices the surplus part of an hour at the sell price (what that sun
   would have earned exported) and the rest at the buy price.
 
-The plan is made again every hour, when a price or the forecast changes, and when the
-loads to plan, their priority, power, minimum or deadline change.
+The plan is made again every hour, when a price or the forecast changes, when an hourly
+factor of the correction changes (only as an hour closes), and when the loads to plan,
+their priority, power, minimum or deadline change.
 
 ## Reserved surplus
 

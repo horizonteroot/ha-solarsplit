@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.16.0 (2026-12-29)
+
+Four independent improvements. Only the first one changes when a load is switched on, and the second one the forecast the plan counts on. The other two only observe and report: nothing of them goes into a decision. The coordination protocol does not change.
+
+### Added
+
+- **The forecast is corrected hour by hour with the real production.** A forecast is wrong in a different way at each hour: on a real day it gave 1842 Wh from 09:00 and 243 Wh were produced (a shadow), while the afternoon fell short of the production one day (1288 Wh forecast, 1790 Wh produced from 15:00) and not the next. SolarSplit now keeps, for 14 days, the Wh produced in each hour against the Wh the original forecast gave it. It learns in the hours the forecast factor learns in (sun, the export free, no maintenance window, the PV sensor and the forecast available), and an hour counts only if at least 90 % of it was measured. The factor of an hour is the median of production ÷ forecast over its days, between 0 and 1.5, without the days with less than 50 Wh of forecast. It is used only once the hour has 4 valid days and only if it would have improved them: each day is corrected with the factor of the other days, and the correction is applied only if the total error is smaller than with the original forecast. The factors change only when an hour closes, so the plan is not made again within the hour.
+  - New setting **Correct the forecast hour by hour**, on by default. Off, the plan uses the original forecast; the hours are still learned.
+  - Only the plan of sunny and grid hours and the surplus forecast use the corrected forecast. The possible production, the forecast factor and the estimated curtailment keep the original one.
+  - The diagnostics show, per hour, the valid days, the factor, whether it is applied and the error with and without it. The history is saved with the memory and survives restarts.
+- **A notice when the two grid meters do not agree.** With a backup grid sensor, and while both meters give valid readings, SolarSplit compares them every cycle. In 5-minute means of two real days the median difference was 11 W, but one whole hour stayed around −160 W.
+  - New diagnostic sensor **Grid meter difference** (W): the 30-minute mean of the main meter less the backup one, import positive. It works with a main meter of one signed sensor or of two (export and import), and both meters follow the same rule for frozen data. A missing reading is not 0 W: without 20 minutes of valid readings in the window the sensor is `unknown`. It only exists with a backup sensor.
+  - New setting **Grid meter difference notice**, 150 W by default; 0 turns it off.
+  - A notice in **Repairs** (a warning) while the mean is above the threshold, either way. It goes away below 70 % of it, when the notice is turned off, when the backup sensor is removed and when the integration is unloaded. It names both sensors and the difference. SolarSplit cannot tell which of the two is wrong: it does not change of meter nor correct the reading.
+- **The causes of the grid with sun and of the avoidable spill.** Both totals are also kept by cause, in a new `causes` attribute (kWh, only the causes above 0) of the sensors **Grid with sun today** and **Avoidable spill today**, and in the summary of the day and the history. The causes add up to the total, and the totals are worked out as before.
+  - Grid with sun: `grid_fill`, `request` (a run request or a hold), `grid_allowance` (the part of the water heater that its grid allowance covers), `min_on_time`, `off_delay` (the switch-off delay or the settle time), `regulation` (a load that regulates itself lagging behind the surplus) and `other`.
+  - Avoidable spill: `on_delay`, `min_off_time`, `settling`, `waiting_higher`, `no_budget`, `source_change`, `regulation`, `blocked` (equal to `spill_while_blocked`) and `other`.
+
+### Changed
+
+- **A charger with no car is not an objective met.** A grid-feed load with an urgency entity that was never urgent counted at 100 % even with no car plugged in all day, and raised *Objectives met*. Now the time in which the load is not available for surplus (no car, the charger out of its surplus mode), or in which that is not known, does not add to its objective. If it was not available at any moment with sun, it does not count (`counted: false`) and its `excluded` is the new code `not_available`; if it was, it counts with that time. The objectives of the other loads do not change, and the days in the history are not worked out again.
+
+### Fixed
+
+- **A load was switched on when the surplus had just gone.** The switch-on was decided with the smoothed budget (30 s) alone. On a real day a 530 W pump had waited its 300 s with about 1800 W of surplus; at 13:28:12 the house took 2000 W more, at 13:28:17 the grid was already importing 310 W, but the smoothed budget was still 1296 W and the pump was switched on. Ten seconds later the budget was 555 W, under the 630 W the pump asks for, and its minimum on time (900 s) kept it on until 13:43 with the house importing nearly all that time. At the moment a relay load is switched on by surplus, the surplus of that instant must now cover its power too: the latest grid reading, plus what the managed loads draw now, less the safety margin and what the loads ahead take or reserve. The threshold is the load's power, without the switch-on margin; the smoothed budget still asks for the margin. It is only a brake for that cycle: the load keeps the wait it has done, its reserve and its place in the walk, with the reason `on_delay`, and goes on in the next cycle if the surplus is back. Grid fill, the requests of a participant, a hold and every switch-off are not affected, and the default margins and delays do not change.
+
+### When updating
+
+- Nothing to configure. The two new settings have defaults: the hourly correction is on, and the notice is at 150 W (it only matters with a backup grid sensor).
+- The hourly correction starts with no history. It begins to act on an hour only after at least 4 valid days of that hour, and only if it improves on the original forecast; until then the plan is the same as before.
+- The score can be lower on the days without a car plugged in, since the charger no longer counts as an objective met, and it is not fully comparable with the days before the update.
+- On the day of the update the `causes` are incomplete: they only cover what is measured after it.
+
 ## 0.15.2 (2026-12-28)
 
 ### Fixed

@@ -59,6 +59,42 @@ meet its minimum) is counted the same way, so the grid it takes on purpose shows
 
 Each load's share of `solar_used` is in proportion to what it draws in the cycle.
 
+### The causes
+
+`grid_with_sun` and `spill_avoidable` are totals: on 29 December they were 0.36 and
+0.43 kWh, and the totals did not say why. Each one is also kept by cause. The causes of
+a cycle add up to what that cycle adds to the total, and the totals themselves are
+worked out exactly as before. The cause is the reason the load shows in that cycle.
+
+**Grid with sun.** The import charged to the managed loads is shared among them in
+proportion to what each one draws, as the solar energy is, and each load's share goes to:
+
+| Cause | The load's reason |
+| --- | --- |
+| `grid_fill` | `grid_fill`, `grid_fill_no_price`, `grid_fill_urgent`: the plan, or an urgent minimum, bought it. |
+| `request` | `run_request`, `hold`: a participant asked for the load to run or to stay on. |
+| `grid_allowance` | The part of a regulable load's share that its grid allowance covers (TankWise taking grid on purpose), whatever its reason. |
+| `min_on_time` | `min_on_time`: the surplus went and the minimum on time kept the load on. |
+| `off_delay` | `off_delay`, `settling`: the switch-off was waiting for its delay or for the settle time. |
+| `regulation` | The rest of what the loads that regulate themselves took (regulable, variable and grid-feed loads): they lag behind the surplus. |
+| `other` | Anything else, such as a relay load inside the import tolerance. |
+
+**Avoidable spill.** Every watt the walk of the next section gives to a load carries the
+cause of that load:
+
+| Cause | The load's reason |
+| --- | --- |
+| `on_delay`, `min_off_time`, `settling`, `waiting_higher`, `no_budget`, `source_change` | That same reason. |
+| `regulation` | A regulable or grid-feed load being regulated that had not taken it yet. |
+| `blocked` | The load was blocked by an external switch-off. It is equal to `spill_while_blocked`. |
+| `other` | Anything else. |
+
+They are published as the `causes` attribute of *Avoidable spill today* and *Grid with
+sun today* (kWh, only the causes above 0), and in the summary of the day as
+`spill_avoidable_causes` and `grid_with_sun_causes`, so the history has them too. A day
+saved by a version before 0.16.0 has no causes, and on the day of the update they only
+cover what was measured after it.
+
 **Savings.** With a buy and a sell price sensor: `solar_used` × (buy − sell), each cycle
 at the price of the current hour (the `price_HHh` attribute, or the sensor's state
 without it). With no sell price sensor: `solar_used` × buy. With no buy price sensor
@@ -142,7 +178,7 @@ A percentage of the day: the mean of the loads that have an objective today.
 | --- | --- |
 | **Minimum hours** (a pool pump) | Hours done ÷ minimum hours, 100 % at the most. Before the deadline it is the progress so far; once the deadline has passed it is the final result (`final`), and hours made later do not change it. It starts again with the objective's day: open and with that day's hours. An objective is only closed by its own day's deadline: while a deadline entity still shows the deadline of the day before (a date and time at or before the start of the objective's day), the objective has no value yet, and a closed objective whose deadline is moved later is open again. A minimum of 0 h, or one that cannot be read, is no objective. |
 | **On demand** (air conditioning) | Time it was requested and on ÷ time it was requested, with sun. Without a request today it does not count. |
-| **Urgency** (a water heater with TankWise) | 100 % less the share of the time with sun in which it was urgent. The source is the load's urgency entity or, in cooperative mode, TankWise's urgency. Without a source the load does not count. |
+| **Urgency** (a water heater with TankWise) | 100 % less the share of the time with sun in which it was urgent. The source is the load's urgency entity or, in cooperative mode, TankWise's urgency. Without a source the load does not count. For a grid-feed load (an EV charger) only the time it is available for surplus is time with sun (below). |
 
 A load has one objective: its minimum hours if it has them; else its requests, if it is
 on demand; else its urgency.
@@ -188,6 +224,15 @@ although it is excluded right now has `counted: true` and keeps the reason in `e
 | `manual` | it is in manual mode (someone switched it against SolarSplit, on or off). |
 | `out_of_season` | it is out of season. |
 | `paused` | the master switch is off: no load counts. |
+| `not_available` | it is a grid-feed load with an urgency objective that is not available for surplus (no car plugged in, the charger out of its surplus mode), or that is not known. |
+
+**A car that is not plugged in is not an objective met.** A grid-feed load with an
+urgency entity that is never urgent used to count at 100 % even with no car connected
+all day, and raised the mean. Now the time in which the load is not available (or that
+is not known) adds nothing to its objective. If it was not available at any moment with
+sun it does not count (`counted: false`, `excluded: not_available`); if it was, for two
+hours say, it counts with those two hours. The objectives of the other loads do not
+change, and the days already in the history are not worked out again.
 
 An on-demand load nobody asked for has no objective at all. **A blocked load counts**,
 with what it has done: a pump blocked all day is 0 % of its hours, and it pulls the
@@ -209,8 +254,8 @@ Home Assistant; the websocket command below returns them by key.
 | Sensor (key) | Unit | Value | Attributes |
 | --- | --- | --- | --- |
 | Solar used today (`solar_used_today`) | kWh | `solar_used` | `production`, `loads` |
-| Avoidable spill today (`avoidable_spill_today`) | kWh | `spill_avoidable` | `spill_total`, `spill_while_blocked` |
-| Grid with sun today (`grid_with_sun_today`) | kWh | `grid_with_sun` | |
+| Avoidable spill today (`avoidable_spill_today`) | kWh | `spill_avoidable` | `spill_total`, `spill_while_blocked`, `causes` |
+| Grid with sun today (`grid_with_sun_today`) | kWh | `grid_with_sun` | `causes` |
 | Solar use (`solar_use`) | % | `solar_used` ÷ (`solar_used` + `spill_avoidable`) | `average_7d` |
 | Objectives met (`objectives_met`) | % | see above | `average_7d`, `loads` |
 | Day score (`day_score`) | % | weighted mean of the two | `average_7d`, `use_weight`, `objectives_weight`, `history` |
@@ -235,8 +280,10 @@ Home Assistant; the websocket command below returns them by key.
   down, a maintenance window all day) is not kept in the history and is in no average.
 - `loads` is the breakdown by load name: `solar_kwh` and `objective` (`type`: `hours`,
   `urgency` or `request`; `value` in %; `counted`; `excluded`; `blocked`; `final`).
+- `causes` is the total by cause, in kWh: only the causes above 0 (see
+  [The causes](#the-causes)).
 - `history` is one summary per day of the last 7 days, oldest first, with the same
-  totals and percentages.
+  totals and percentages, and the causes of the days measured from 0.16.0 on.
 - `loads` and `history` are not recorded in the database.
 
 The totals of the day, the last 7 days and the line below are saved as each 5-minute
