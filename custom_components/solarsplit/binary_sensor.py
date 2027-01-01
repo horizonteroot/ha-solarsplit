@@ -71,7 +71,7 @@ class MaintenanceSensor(SolarSplitEntity, BinarySensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Why (entity, unavailable or restart), until when (None while it lasts), which devices, and
-        whether no load is switched meanwhile (the maintenance entity, and its margin)."""
+        whether no load is switched meanwhile (true in every window)."""
         window = self.coordinator.data.maintenance
         if window is None:
             return {"source": None, "until": None, "devices": [], "blocking": False}

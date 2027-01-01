@@ -2,10 +2,10 @@
 
 While a maintenance entity is on (for example the script that updates every
 ESPHome device), and for a margin after it, readings are not trusted to learn
-from, and no load is switched on or off: the loads stay as they are. Without an
-entity, a device of a load that goes unavailable and comes back within
-`MAX_OUTAGE`, or restarts (its uptime goes back), opens the same window, with
-the same margin. Every window blocks every switch, whatever opened it: a device
+from, and no load is switched on or off: the loads stay as they are. With or
+without an entity, a device of a load that goes unavailable and comes back
+within `MAX_OUTAGE`, or restarts (its uptime goes back), opens the same window,
+with the same margin. Every window blocks every switch, whatever opened it: a device
 that has just restarted is not switched, and neither is any other load, since
 the readings of that moment are not to be trusted. A device unavailable for
 longer than `MAX_OUTAGE` is an outage, not maintenance: the window ends and the

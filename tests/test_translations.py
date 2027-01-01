@@ -156,3 +156,19 @@ async def test_every_entity_has_a_translated_name(hass: HomeAssistant) -> None:
     assert "learned_power" in {entity.translation_key for entity in entities}
     for entity in entities:
         assert entity.translation_key in TEXTS["strings"]["entity"][entity.domain], entity.entity_id
+
+
+def test_maintenance_help_says_every_window_holds() -> None:
+    """Since 0.13.0 a window opened by a device holds every switch too: the help must not say otherwise."""
+    outdated = {
+        "strings": ("learning only", "decisions go on"),
+        "en": ("learning only", "decisions go on"),
+        "es": ("solo para el aprendizaje", "las decisiones siguen"),
+    }
+    for name, phrases in outdated.items():
+        config = TEXTS[name]["config"]["step"]["user"]["data_description"]
+        options = TEXTS[name]["options"]["step"]["init"]["data_description"]
+        for key in ("maintenance_entity", "maintenance_margin"):
+            assert config[key] == options[key], (name, key)
+            for phrase in phrases:
+                assert phrase not in config[key], (name, key, phrase)

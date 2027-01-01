@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.16.3 (2027-01-01)
+
+Texts only: nothing changes in how SolarSplit behaves.
+
+### Fixed
+
+- **The help of the two maintenance options said something that has not been true since 0.13.0.** The help of *Maintenance entity* said that a device of a load that goes unavailable or restarts opens the window "for learning only: decisions go on", and the help of *Margin after maintenance* that no load is switched during the margin "with the maintenance entity". Since 0.13.0 every maintenance window holds every switch, whatever opened it, and the devices of the loads are watched with or without a maintenance entity. Both texts now say so, in the setup and in the options, in English and in Spanish. The README, the design document and two docstrings said "without an entity" or "learning only" in the same way and are corrected too.
+
+### When updating
+
+Nothing to configure and nothing changes in the behaviour: only the help texts of the two options are different.
+
 ## 0.16.2 (2027-01-01)
 
 Nothing changes in how SolarSplit behaves. This release is about where it is installed from and which Home Assistant versions it is tested with.
