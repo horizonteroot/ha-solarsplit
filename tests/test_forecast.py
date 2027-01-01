@@ -14,10 +14,18 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.solarsplit.const import (
     CONF_BUY_PRICE_SENSOR,
     CONF_DEADLINE,
+    CONF_EXPORT_CONFIRM_ENTITY,
+    CONF_EXPORT_CONFIRM_FREE,
+    CONF_EXPORT_MODE,
+    CONF_EXPORT_SWITCH,
     CONF_FORECAST_ENTRIES,
+    CONF_MAINTENANCE_ENTITY,
     CONF_MIN_HOURS,
     CONF_PV_SENSOR,
+    CONF_SELL_PRICE_SENSOR,
+    EXPORT_MODE_MANAGE,
 )
+from custom_components.solarsplit.coordinator import MODE_NO_SOLAR, MODE_NORMAL
 from custom_components.solarsplit.forecast import (
     async_forecast_entries,
     async_read_forecast,
@@ -35,7 +43,7 @@ from .test_coordinator import (
     _state,
     _sub_id,
 )
-from .test_objectives import BUY, _at, _objective, _plan_hours, _pump, _set_prices
+from .test_objectives import BUY, SELL, _at, _objective, _plan_hours, _pump, _set_prices
 
 PV = "sensor.pv_power"
 READ = "custom_components.solarsplit.coordinator.async_read_forecast"
@@ -594,3 +602,168 @@ async def test_a_memory_of_0_15_2_loads_and_starts_without_history(
     assert hass_storage[f"solarsplit.{ENTRY_ID}"]["version"] == 1
     assert hass_storage[f"solarsplit.{ENTRY_ID}"]["data"]["correction"] == {"days": {}, "open": None}
     _nothing_else_lost(entry)
+
+
+# The hours without solar production count too, while the forecast gives them sun
+
+DAWN = {8: 582, 9: 1842, 10: 2669}  # Wh the forecast gave on a real morning (2026-12-29)
+LEARNING = {CONF_FORECAST_ENTRIES: ["forecast_1"], CONF_PV_SENSOR: PV}
+
+
+@pytest.fixture
+def read() -> Any:
+    """The forecast read, patched for the whole test: it is read again as the hours go by."""
+    with patch(READ, return_value={}) as mock:
+        yield mock
+
+
+async def _minutes(
+    hass: HomeAssistant, entry: MockConfigEntry, freezer: FrozenDateTimeFactory, minutes: int, pv: float | None
+) -> None:
+    """Cycles every minute with that production; None: the PV sensor is unavailable."""
+    for _ in range(minutes):
+        freezer.tick(timedelta(seconds=60))
+        hass.states.async_set(PV, "unavailable" if pv is None else str(pv), {"unit_of_measurement": "W"})
+        await _cycle(hass, entry, export=0)
+
+
+async def _dawn_setup(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, hass_storage: dict[str, Any], read: Any, hour: int,
+    memory: dict | None = None, pv: float = 0, forecast: dict[int, float] | None = None, **settings: Any,
+) -> MockConfigEntry:
+    # The production comes up from nothing: inside the band of the threshold (50 to 100 W)
+    # it is still no production.
+    _at(freezer, hour)
+    hass.states.async_set(PV, str(pv), {"unit_of_measurement": "W"})
+    read.return_value = _wh(DAWN if forecast is None else forecast)
+    return await _forecast_setup(hass, memory, hass_storage, **(LEARNING | settings))
+
+
+async def _shaded_nine(hass: HomeAssistant, entry: MockConfigEntry, freezer: FrozenDateTimeFactory) -> float:
+    """09:00 to 10:00 as it was: under the threshold until 09:10, 280 W after; the Wh of the 59 minutes measured."""
+    coordinator = entry.runtime_data
+    await _minutes(hass, entry, freezer, 10, 60)
+    assert coordinator.data.mode == MODE_NO_SOLAR and coordinator.solar is False
+    assert coordinator.forecast_factor.days == {}  # the forecast factor still learns with sun only
+    await _minutes(hass, entry, freezer, 50, 280)  # the cycle at 10:00 closes the hour
+    assert coordinator.data.mode == MODE_NORMAL
+    return (10 * 60 + 49 * 280) / 60
+
+
+async def test_the_hour_of_dawn_counts_with_its_time_without_production(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, hass_storage: dict[str, Any], read: Any
+) -> None:
+    # 1842 Wh forecast from 09:00, and the production only passes the 100 W threshold at
+    # 09:10: with the time without production left out, the hour was dropped every day.
+    entry = await _dawn_setup(hass, freezer, hass_storage, read, 9)
+    coordinator = entry.runtime_data
+    wh = await _shaded_nine(hass, entry, freezer)
+    produced, forecast = coordinator.correction.days[dt_util.now().date().isoformat()][9]
+    assert forecast == 1842 and produced == pytest.approx(wh, abs=0.1)
+    assert produced / forecast == pytest.approx(0.13, abs=0.005)
+    # The forecast factor has only the 50 minutes with sun.
+    assert sum(coordinator.forecast_factor.days[coordinator._today]) > 0
+
+
+async def test_a_whole_hour_under_the_threshold_counts_and_the_forecast_factor_does_not_move(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, hass_storage: dict[str, Any], read: Any
+) -> None:
+    entry = await _dawn_setup(hass, freezer, hass_storage, read, 8)
+    coordinator = entry.runtime_data
+    await _minutes(hass, entry, freezer, 60, 52)
+    assert coordinator.data.mode == MODE_NO_SOLAR
+    assert coordinator.correction.days[dt_util.now().date().isoformat()][8] == [pytest.approx(52 * 59 / 60, abs=0.1), 582]
+    assert coordinator.forecast_factor.days == {} and coordinator.forecast_factor.value == 1.0
+    assert coordinator.data.export.factor == 1.0
+
+
+async def test_four_shaded_dawns_correct_the_hour_in_the_plan(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, hass_storage: dict[str, Any], read: Any
+) -> None:
+    # Three days learned at 09:00 (243 Wh of 1842) and today's, measured through the time without production.
+    memory = {"correction": _learned_hours({9: (243, 1842)}, days=3)}
+    entry = await _dawn_setup(hass, freezer, hass_storage, read, 9, memory)
+    coordinator = entry.runtime_data
+    assert coordinator.correction.factors[9] == 1.0
+    await _shaded_nine(hass, entry, freezer)
+    info = coordinator.correction.hours[9]
+    assert info.days == 4 and info.applied and info.factor == pytest.approx(0.13, abs=0.005)
+    assert coordinator._plan_key[-1][9] == pytest.approx(0.13, abs=0.005)
+    start = _wh_start(9)
+    assert coordinator._planning_forecast()[start] == pytest.approx(1842 * info.factor)
+    assert coordinator.forecast[start] == 1842  # the original forecast is kept
+
+
+@pytest.mark.parametrize("forecast", [{9: 1842}, {3: 0, 9: 1842}])
+async def test_at_night_nothing_is_kept(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, hass_storage: dict[str, Any], read: Any, forecast: dict[int, float]
+) -> None:
+    # The forecast does not list 03:00, or gives it nothing; the inverter draws a few W.
+    entry = await _dawn_setup(hass, freezer, hass_storage, read, 3, pv=-5, forecast=forecast)
+    coordinator = entry.runtime_data
+    await _minutes(hass, entry, freezer, 61, -5)
+    assert coordinator.data.mode == MODE_NO_SOLAR
+    assert coordinator.correction.days == {} and coordinator.correction.open is None
+
+
+async def test_without_production_a_missing_reading_is_not_0_w(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, hass_storage: dict[str, Any], read: Any
+) -> None:
+    entry = await _dawn_setup(hass, freezer, hass_storage, read, 8)
+    coordinator = entry.runtime_data
+    await _minutes(hass, entry, freezer, 20, 52)
+    await _minutes(hass, entry, freezer, 8, None)  # more than 10 % of the hour
+    await _minutes(hass, entry, freezer, 31, 52)
+    # A reading below zero (the inverter at rest) is a valid one: 0 W, and the hour counts.
+    await _minutes(hass, entry, freezer, 61, -5)
+    assert coordinator.correction.days[dt_util.now().date().isoformat()][8] is None
+    assert coordinator.correction.days[dt_util.now().date().isoformat()][9] == [0, 1842]
+
+
+@pytest.mark.parametrize("case", ["limited", "unconfirmed", "maintenance"])
+async def test_without_production_a_limited_unconfirmed_or_maintenance_hour_does_not_count(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, hass_storage: dict[str, Any], read: Any, case: str
+) -> None:
+    confirm, maintenance, limit = "binary_sensor.inverter_export_limit", "input_boolean.maintenance", "switch.export_limit"
+    settings: dict[str, Any] = {
+        "limited": {"zero_injection_entity": LIMITED},
+        # Manage mode with the price above zero: SolarSplit leaves the export free, the inverter does not show it.
+        "unconfirmed": {
+            "shadow": False, CONF_EXPORT_MODE: EXPORT_MODE_MANAGE, CONF_SELL_PRICE_SENSOR: SELL,
+            CONF_EXPORT_SWITCH: limit, CONF_EXPORT_CONFIRM_ENTITY: confirm, CONF_EXPORT_CONFIRM_FREE: "off",
+        },
+        "maintenance": {CONF_MAINTENANCE_ENTITY: maintenance},
+    }[case]
+    blocker = {"limited": LIMITED, "unconfirmed": confirm, "maintenance": maintenance}[case]
+    hass.states.async_set(blocker, "on")
+    hass.states.async_set(limit, "off")
+    entry = await _dawn_setup(hass, freezer, hass_storage, read, 8, **settings)
+    coordinator = entry.runtime_data
+    await _minutes(hass, entry, freezer, 60, 52)
+    assert coordinator.solar is False
+    assert coordinator.correction.days == {} and coordinator.correction.open is None
+    # Once nothing may hold the production back, the next hour counts.
+    hass.states.async_set(blocker, "off")
+    await _minutes(hass, entry, freezer, 60, 52)
+    if case != "maintenance":  # its margin still runs after the entity goes off
+        assert coordinator.correction.days[dt_util.now().date().isoformat()][9] is not None
+
+
+async def test_a_memory_of_0_16_0_with_history_loads_and_keeps_adding_days(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, hass_storage: dict[str, Any], read: Any
+) -> None:
+    saved = _learned_hours({10: (2053, 2669), 11: (3069, 3148)}, days=3)
+    saved["open"] = None
+    entry = await _dawn_setup(hass, freezer, hass_storage, read, 8, {"correction": saved})
+    coordinator = entry.runtime_data
+    assert coordinator.correction.days == saved["days"]
+    assert coordinator.correction.hours[10].days == 3 and coordinator.correction.hours[8].days == 0
+    await _minutes(hass, entry, freezer, 60, 52)
+    today = dt_util.now().date().isoformat()
+    assert coordinator.correction.hours[8].days == 1 and coordinator.correction.hours[10].days == 3
+    assert {day: cells for day, cells in coordinator.correction.days.items() if day != today} == saved["days"]
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    stored = hass_storage[f"solarsplit.{ENTRY_ID}"]
+    assert stored["version"] == 1 and len(stored["data"]["correction"]["days"]) == 4
+    assert stored["data"]["correction"]["days"][today][8] == [pytest.approx(52 * 59 / 60, abs=0.1), 582]

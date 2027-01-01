@@ -238,9 +238,20 @@ made it worse. So a correction must prove itself before it is used.
   produced and the Wh the **original** forecast gave that hour, for 14 days. It compares
   with the energy of the hour, never with the power `forecast_power` interpolates, and
   never with a forecast already corrected.
-- It learns in the cycles the forecast factor learns in: sun, the export free, no
-  maintenance window, and the PV sensor and the forecast available. An hour counts only
-  if at least 90 % of it was measured; otherwise it is dropped.
+- It learns while the production read is the possible one: the export free (with the
+  inverter's confirmation, if there is one, and no limit suspected), no maintenance
+  window, and the PV sensor and the forecast available. An hour counts only if at least
+  90 % of it was measured; otherwise it is dropped.
+- Unlike the forecast factor, which learns with solar production only, it also learns in
+  the cycles without it (`no_solar`), as long as the forecast gives sun to that hour.
+  Producing little or nothing with sun forecast is the error to learn, not a gap in the
+  measurement. On 29 December the production passed the 100 W threshold towards 09:00
+  and the mode with sun started at 09:09:50: counting only from there, the hour from
+  09:00 (1842 Wh forecast, 243 produced) was measured to 84 % at most and dropped, and
+  the one from 08:00 (582 / 52) did not count at all, every day the sun rises at that
+  hour. A missing reading is still not 0 W and does not count; a reading below zero (the
+  inverter at rest) is 0 W. An hour the forecast does not list, or gives nothing to (the
+  night), is not kept.
 - The factor of an hour of the day is the median of produced ÷ forecast over its days,
   limited to 0–1.5. A day with less than 50 Wh of forecast in that hour is ignored.
 - It is applied only with at least 4 valid days and only if it improves: the error of

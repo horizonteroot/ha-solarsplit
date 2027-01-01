@@ -2582,17 +2582,24 @@ class SolarSplitCoordinator(DataUpdateCoordinator[CycleResult]):
                 offered_w=offered,
                 retry_at=self._probe.backoff_until if self._probe.backoff_until > now else None,
             )
-        if (
-            learn and self.solar and not view.limited and self.window is None and pv_w is not None
-            and forecast_w is not None and mode in (MODE_NORMAL, MODE_PAUSED)
-        ):
+        # The production can be compared with the forecast only while nothing may hold it
+        # back and both are known: a reading that is missing is not 0 W.
+        comparable = (
+            learn and not view.limited and self.window is None and pv_w is not None and forecast_w is not None
+        )
+        if comparable and self.solar and mode in (MODE_NORMAL, MODE_PAUSED):
             # Hours without a limit teach how the real production compares with the forecast.
             self.forecast_factor.add(self._today, pv_w, forecast_w, elapsed)
-            # The same hours teach the hourly correction: the hour's production against the
-            # Wh the original forecast gives that hour (not the interpolated power).
+        if comparable and mode in (MODE_NORMAL, MODE_PAUSED, MODE_NO_SOLAR):
+            # The hourly correction learns in the cycles without solar production too: little
+            # or nothing produced in an hour the forecast gives sun to (a shadow at dawn) is
+            # what it has to learn, not time left unmeasured. The hour's production against
+            # the Wh the original forecast gives that hour (not the interpolated power); an
+            # hour the forecast does not list, or gives nothing to (the night), is not kept.
             local = dt_util.as_local(dt_util.utc_from_timestamp(now))
             start = local.replace(minute=0, second=0, microsecond=0).timestamp()
-            if (hour_wh := (self.forecast or {}).get(start)) is not None:
+            hour_wh = (self.forecast or {}).get(start)
+            if hour_wh is not None and hour_wh > 0:
                 self.correction.add(start, local.date().isoformat(), local.hour, pv_w, hour_wh, elapsed)
         return view, order, offered, sharing
 

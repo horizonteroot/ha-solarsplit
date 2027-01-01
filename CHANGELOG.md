@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.16.1 (2027-01-01)
+
+### Fixed
+
+- **The hourly correction never learned the hour of dawn.** It learned only in the cycles with solar production, and an hour counts only if at least 90 % of it was measured. On a real day (2026-12-29) the forecast gave 1842 Wh from 09:00 and 243 Wh were produced (a shadow); the production passed the 100 W threshold towards 09:00 and SolarSplit left the mode without sun at 09:09:50, so that hour was measured to 84 % at most and dropped. The hour from 08:00 (582 Wh forecast, 52 Wh produced) did not count at all. It would have happened every day the sun rises at that hour, and it is the hour the forecast is most wrong about. The hourly correction now learns in the cycles without solar production too, as long as the forecast gives sun to that hour: producing little or nothing then is the error to learn, not a gap in the measurement.
+  - Everything else it asks for is the same: a valid reading of the PV power sensor, the export free (with the inverter's confirmation, if there is one, and no limit suspected), no maintenance window, and at least 90 % of the hour measured. A missing reading is still not 0 W and does not count; a reading below zero (the inverter at rest) is 0 W.
+  - An hour the forecast does not list, or gives nothing to (the night), is not kept.
+  - The forecast factor of export control does not change: it still learns with solar production only. The 4 valid days, the proof that the correction improves and the way the factor is worked out do not change either.
+
+### When updating
+
+- Nothing to configure.
+- The history already learned is kept.
+- The hour of dawn starts to count from the update. Like any other hour, it needs at least 4 valid days and must prove that it improves on the original forecast before the plan uses it.
+
 ## 0.16.0 (2026-12-29)
 
 Four independent improvements. Only the first one changes when a load is switched on, and the second one the forecast the plan counts on. The other two only observe and report: nothing of them goes into a decision. The coordination protocol does not change.

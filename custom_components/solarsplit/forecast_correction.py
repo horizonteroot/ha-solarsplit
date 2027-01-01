@@ -9,6 +9,10 @@ A factor is used only once it has proved itself: with enough days, and only if e
 day, corrected with the factor of the other days, ends up closer to the production than
 the original forecast did. Otherwise the hour keeps the original forecast (factor 1).
 
+The time without solar production counts as measured too, as long as the forecast gives
+sun to the hour: producing little or nothing then is the error to learn. Only a missing
+reading, a production that may be held back or an hour outside the forecast is left out.
+
 Pure, with no Home Assistant imports: times are timestamps in seconds.
 """
 
@@ -90,8 +94,11 @@ class HourlyCorrection:
     def add(self, start: float, day: str, hour: int, pv_w: float, forecast_wh: float, seconds: float) -> None:
         """Add one cycle of the hour that starts at `start`: the production now and the hour's original forecast.
 
-        Call it only while the production is the possible one (sun, the export free, no
-        maintenance): what is not added is time not measured, and an hour short of it is dropped.
+        Call it while the production read is the possible one (the export free, no
+        maintenance, a valid reading) and the forecast gives sun to the hour, with or without
+        solar production: an hour at dawn that the forecast gives 1842 Wh to and that stays
+        in the shade must count with the little it produces. What is not added is time not
+        measured, and an hour short of it is dropped.
         """
         if seconds <= 0 or not 0 <= hour < HOURS:
             return

@@ -174,3 +174,14 @@ def test_the_days_the_clocks_change_break_nothing(day: datetime) -> None:
     corrected = correction.corrected(forecast, TZ)
     assert set(corrected) == set(forecast)
     assert all(value in (1000.0, 500.0) for value in corrected.values())
+
+
+def test_an_hour_without_production_counts_and_a_reading_below_zero_is_0_w() -> None:
+    # 08:00 with 582 Wh forecast: the inverter at rest (-5 W), then 52 W. No reading is
+    # missing, so the hour is measured whole and counts with the little it produced.
+    correction = HourlyCorrection()
+    moment = datetime(2026, 12, 29, 8, tzinfo=TZ)
+    correction.add(moment.timestamp(), "2026-12-29", 8, -5, 582, 1800)
+    correction.add(moment.timestamp(), "2026-12-29", 8, 52, 582, 1800)
+    assert correction.close((moment + timedelta(hours=1)).timestamp())
+    assert correction.days["2026-12-29"][8] == [26.0, 582.0]
