@@ -299,7 +299,7 @@ Or by hand:
 2. If it is not in the list, choose **Add from link** and paste `https://github.com/horizonteroot/ha-solarsplit`. Home Assistant asks you to connect a GitHub account to add a repository this way.
 3. Open **SolarSplit** and click **Install**. The first installation needs no restart.
 
-On Home Assistant 2025.6 to 2026.10 there is no Marketplace: install SolarSplit with [HACS](https://hacs.xyz), adding `https://github.com/horizonteroot/ha-solarsplit` as a custom repository of type *Integration*, and restart Home Assistant.
+On Home Assistant 2025.6 to 2026.10 there is no Marketplace: search for **SolarSplit** in [HACS](https://hacs.xyz), download it and restart Home Assistant. If it is not in the list, add `https://github.com/horizonteroot/ha-solarsplit` as a custom repository of type *Integration* first.
 
 Then set it up:
 <!-- ha-marketplace:exclude-end -->

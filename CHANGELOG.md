@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.16.4 (2027-01-01)
+
+Documentation only: nothing changes in how SolarSplit behaves.
+
+### Changed
+
+- **SolarSplit is in the HACS and Marketplace catalog.** On Home Assistant 2025.6 to 2026.10 it is now found by searching for it in HACS, with no need to add a custom repository. The README explains it that way, and says what to do if it is not in the list yet.
+
+### When updating
+
+Nothing to configure and nothing changes in the behaviour.
+
 ## 0.16.3 (2027-01-01)
 
 Texts only: nothing changes in how SolarSplit behaves.
