@@ -8,6 +8,12 @@ from homeassistant.core import HomeAssistant
 
 try:
     import pytest_homeassistant  # noqa: F401
+
+    @pytest.fixture
+    def hass_config_dir(hass_tmp_config_dir: str) -> str:
+        """Use a temporary configuration folder, not one written under tests/."""
+        return hass_tmp_config_dir
+
 except ImportError:
     # Home Assistant before 2026.11 has no `pytest-homeassistant`: the tests run there with
     # `pytest-homeassistant-custom-component`, which gives the same helpers under its own name.
