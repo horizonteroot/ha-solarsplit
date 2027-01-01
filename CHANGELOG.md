@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.16.2 (2027-01-01)
+
+Nothing changes in how SolarSplit behaves. This release is about where it is installed from and which Home Assistant versions it is tested with.
+
+### Added
+
+- **A category for the Home Assistant Marketplace.** The manifest now says SolarSplit belongs to *Solar & batteries* (`energy.solar_batteries`), so it shows up when the Marketplace is filtered by category.
+
+### Changed
+
+- **Installation from the Home Assistant Marketplace.** Since Home Assistant 2026.11 custom integrations are installed from **Settings → Marketplace**. The README explains it that way, with a button that opens the repository in your Marketplace and another one that starts the setup. On Home Assistant 2025.6 to 2026.10, SolarSplit is still installed with HACS as a custom repository.
+- **Tested with the oldest, the current and the next Home Assistant.** The tests now run with Home Assistant 2025.6.0 (the minimum SolarSplit asks for), with the latest release and with the beta of the next one, on every change and once a week. Until now they ran with one version only, and not a current one.
+
+### When updating
+
+- Nothing to configure, and nothing changes in the behaviour.
+- SolarSplit works with Home Assistant 2027.1 (tested with its beta, 2027.1.0b0).
+
 ## 0.16.1 (2027-01-01)
 
 ### Fixed

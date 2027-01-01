@@ -4,12 +4,14 @@
 
 # SolarSplit
 
+<!-- ha-marketplace:exclude-start -->
 [![Validate](https://github.com/horizonteroot/ha-solarsplit/actions/workflows/validate.yml/badge.svg)](https://github.com/horizonteroot/ha-solarsplit/actions/workflows/validate.yml)
-[![HACS](https://img.shields.io/badge/HACS-custom-orange.svg)](https://hacs.xyz)
+[![Home Assistant Marketplace](https://img.shields.io/badge/Home%20Assistant-Marketplace-03a9f4.svg)](https://www.home-assistant.io/integrations/marketplace/)
+<!-- ha-marketplace:exclude-end -->
 
 SolarSplit is a Home Assistant integration that shares your PV surplus among loads ordered by priority (pool pump, water heater, air conditioners, radiators…). One control loop replaces the usual pairs of on/off automations: every cycle it works out how much power is available, decides which loads should run, and makes at most one change, with hysteresis and minimum on/off times.
 
-> **Status: early development.** The control loop runs in **shadow mode**: it decides and publishes what it would do, without switching any load. Hourly net balance and services are not implemented yet. See the [changelog](CHANGELOG.md).
+> **Status: early development.** A new installation starts in **shadow mode**: the control loop decides and publishes what it would do, without touching any load, until you turn shadow mode off. Hourly net balance and services of its own are not implemented yet. See the [changelog](CHANGELOG.md).
 
 ## How it works
 
@@ -288,26 +290,33 @@ Every option, section, style and rule, the editor and a full YAML example are in
 
 ## Installation
 
-1. In HACS, add `https://github.com/horizonteroot/ha-solarsplit` as a custom repository of type *Integration*.
-2. Install **SolarSplit** and restart Home Assistant.
-3. Go to **Settings → Devices & services → Add integration → SolarSplit**.
+<!-- ha-marketplace:exclude-start -->
+[![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=horizonteroot&repository=ha-solarsplit&category=integration)
+
+Or by hand:
+
+1. Open **Settings → Marketplace** and search for **SolarSplit**.
+2. If it is not in the list, choose **Add from link** and paste `https://github.com/horizonteroot/ha-solarsplit`. Home Assistant asks you to connect a GitHub account to add a repository this way.
+3. Open **SolarSplit** and click **Install**. The first installation needs no restart.
+
+On Home Assistant 2025.6 to 2026.10 there is no Marketplace: install SolarSplit with [HACS](https://hacs.xyz), adding `https://github.com/horizonteroot/ha-solarsplit` as a custom repository of type *Integration*, and restart Home Assistant.
+
+Then set it up:
+<!-- ha-marketplace:exclude-end -->
+
+[![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=solarsplit)
+
+The button opens **Settings → Devices & services → Add integration → SolarSplit**. [Try it in shadow mode](#try-it-in-shadow-mode) goes through the form field by field.
+
+The Marketplace installs the latest release. Every new release appears in **Settings → Updates**, and an update needs a restart of Home Assistant (a repair offers it). The loop's memory survives restarts.
 
 ## Try it in shadow mode
 
-HACS installs the latest release, and every new release appears in HACS as an update. In shadow mode SolarSplit never calls a service on a load, so your current automations keep doing the real work while you compare.
+Install SolarSplit first: see [Installation](#installation). In shadow mode SolarSplit never calls a service on a load, so your current automations keep doing the real work while you compare.
 
 The UI follows Home Assistant's language; Spanish labels are given in brackets.
 
-### 1. Add the repository to HACS
-
-1. Open **HACS**, click **⋮** (top right) → **Custom repositories**.
-2. **Repository**: `https://github.com/horizonteroot/ha-solarsplit` · **Type**: **Integration** → **Add**. Close the dialog.
-3. Search HACS for **SolarSplit**, open it and click **Download**. Keep the version it offers (the latest release) and confirm.
-4. Restart Home Assistant: **Settings → System → ⏻ → Restart Home Assistant** (or the repair HACS raises).
-
-To update later, download the update HACS shows and restart again. The loop's memory survives restarts.
-
-### 2. Create the integration
+### 1. Create the integration
 
 1. **Settings → Devices & services → Add integration**, search for **SolarSplit**.
 2. Fill in:
@@ -320,7 +329,7 @@ To update later, download the update HACS shows and restart again. The loop's me
    - **Shadow mode**: **leave it ticked**.
 3. Submit. A **SolarSplit** service device appears with the master switch and the loop sensors.
 
-### 3. Add each load
+### 2. Add each load
 
 On **Settings → Devices & services → SolarSplit**, click **Add load** once per device. An entity can belong to one load only, so a group of devices switched together needs one entity (a group or a template switch) or one load each.
 
@@ -394,7 +403,7 @@ In the charger, leave Eco mode as it is: its minimum current, its smoothing and 
 
 Every load gets its own device with **Manage**, **State**, **Reason** and **Priority**. To change a load later, use its **⋮ → Reconfigure** on the integration page; the integration reloads without losing its memory. Priority can also be changed from its entity, at once.
 
-### 4. Watch it for a week or two
+### 3. Watch it for a week or two
 
 - **Last decision**: its history shows every `turn_on` / `turn_off` SolarSplit would have done, with `load` and `reason` attributes. Compare it with what your automations did.
 - **State** and **Reason** of each load: `starting` means SolarSplit has just started and is waiting for its entities (a minute at the most); `waiting` means it wants a change and the reason says what holds it (`on_delay`, `min_on_time`, `settling`…); `off` with `no_budget`, `waiting_higher` or `grid_limit` means it would start with more surplus; `blocked` means it would not start even with surplus, and the reason says why (`switched_off`, `not_eligible`, `target_reached`…); `global_shutdown` means it would be switched off because the global condition is off.
@@ -403,7 +412,7 @@ Every load gets its own device with **Manage**, **State**, **Reason** and **Prio
 
 Tune delays, margins and priorities until the decisions match what you expect. Global settings are under the integration's **Configure** button.
 
-### 5. Hand over a load (later)
+### 4. Hand over a load (later)
 
 Turn **Manage** off on every other load, disable the automations of the load you hand over, and untick **Shadow mode** in **Configure**. The master switch, or a load's **Manage** switch, gives control back to your automations at any time.
 

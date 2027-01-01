@@ -1,9 +1,20 @@
 """Shared fixtures."""
 
+import importlib
+import sys
+
 import pytest
 from homeassistant.core import HomeAssistant
 
-pytest_plugins = "pytest_homeassistant_custom_component"
+try:
+    import pytest_homeassistant  # noqa: F401
+except ImportError:
+    # Home Assistant before 2026.11 has no `pytest-homeassistant`: the tests run there with
+    # `pytest-homeassistant-custom-component`, which gives the same helpers under its own name.
+    _OLD = "pytest_homeassistant_custom_component"
+    sys.modules["pytest_homeassistant"] = importlib.import_module(_OLD)
+    for _module in ("common", "typing"):
+        sys.modules[f"pytest_homeassistant.{_module}"] = importlib.import_module(f"{_OLD}.{_module}")
 
 EXPORT = "sensor.export"
 IMPORT = "sensor.import"
@@ -11,7 +22,7 @@ IMPORT = "sensor.import"
 
 @pytest.fixture(autouse=True)
 def auto_enable_custom_integrations(enable_custom_integrations):
-    """Load custom_components/ in every test."""
+    """Load custom_components/ in every test (the older test package needs to be told)."""
     yield
 
 

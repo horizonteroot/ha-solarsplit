@@ -3,6 +3,9 @@ name: Validate
 on:
   push:
   pull_request:
+  # Once a week, to hear about a new Home Assistant release or beta without a push.
+  schedule:
+    - cron: "17 5 * * 1"
   workflow_dispatch:
 
 jobs:
@@ -13,21 +16,56 @@ jobs:
       - uses: home-assistant/actions/hassfest@master
 
   hacs:
+    name: Marketplace
     runs-on: ubuntu-latest
     steps:
       - uses: hacs/action@main
         with:
           category: integration
 
-  tests:
+  ruff:
+    name: Ruff
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
-      - run: pip install -r requirements_test.txt
+          python-version: "3.14"
+      - run: pip install ruff
       - run: ruff check .
+
+  tests:
+    name: Tests (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    # A beta that breaks the tests is a warning, not a reason to hold a release back.
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Home Assistant hacs.json allows: 2025.6.0. It does not start with pycares 5.
+          - name: minimum
+            python: "3.13"
+            packages: pytest-homeassistant-custom-component==0.13.251 "pycares<5"
+            experimental: false
+          # The latest release: what requirements_test.txt installs.
+          - name: current
+            python: "3.14"
+            packages: -r requirements_test.txt
+            experimental: false
+          # The beta of the next release, or the latest release when it is newer.
+          - name: beta
+            python: "3.14"
+            packages: '"pytest-homeassistant>=2027.1.0b0"'
+            experimental: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install ${{ matrix.packages }}
+      - name: Home Assistant version
+        run: pip show homeassistant | grep -i '^version'
       - run: pytest tests -q
 
   frontend:
