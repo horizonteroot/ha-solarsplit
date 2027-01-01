@@ -11,6 +11,7 @@ from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
+import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
@@ -302,12 +303,14 @@ async def _linked(
     return peer, entry, calls
 
 
+@pytest.mark.usefixtures("tankwise_domain")
 async def test_hello_announces_the_heater_requests(hass: HomeAssistant) -> None:
     peer, _, _ = await _linked(hass)
     capabilities = peer.sent("hello")[0]["payload"]["capabilities"]
     assert {"grid_allowance", "solar_opt_out", "request_result"} <= set(capabilities)
 
 
+@pytest.mark.usefixtures("tankwise_domain")
 async def test_a_grant_is_accepted_and_the_pump_stays_on(hass: HomeAssistant) -> None:
     peer, entry, _ = await _linked(hass)
     switched = async_mock_service(hass, "switch", "turn_off")
@@ -331,6 +334,7 @@ async def test_a_grant_is_accepted_and_the_pump_stays_on(hass: HomeAssistant) ->
     assert hass.states.get(_sensor(hass, entry)).attributes["grid_allowance"] is None
 
 
+@pytest.mark.usefixtures("tankwise_domain")
 async def test_a_grant_raises_the_limit_and_the_end_puts_it_back(hass: HomeAssistant) -> None:
     peer, entry, calls = await _linked(hass, power=650, loads=[_charger(), _heater(2, **BIG)], limit=650)
     _charger_draws(hass, 750)
@@ -356,6 +360,7 @@ async def test_a_grant_raises_the_limit_and_the_end_puts_it_back(hass: HomeAssis
     assert _limits(calls)[-1] == (LIMIT, 650)
 
 
+@pytest.mark.usefixtures("tankwise_domain")
 async def test_a_grant_expires(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
     peer, entry, _ = await _linked(hass)
     _grant(peer, minutes=2)
@@ -373,6 +378,7 @@ async def test_a_grant_expires(hass: HomeAssistant, freezer: FrozenDateTimeFacto
     assert _answer(peer) == ("rejected", "expired")
 
 
+@pytest.mark.usefixtures("tankwise_domain")
 async def test_a_grant_ends_with_the_session(hass: HomeAssistant) -> None:
     peer, entry, _ = await _linked(hass)
     _grant(peer)
@@ -383,6 +389,7 @@ async def test_a_grant_ends_with_the_session(hass: HomeAssistant) -> None:
     assert entry.runtime_data.allowance is None and _view(entry, POOL)[0].reason == "no_budget"
 
 
+@pytest.mark.usefixtures("tankwise_domain")
 async def test_a_new_hello_drops_the_grant_until_it_is_sent_again(hass: HomeAssistant) -> None:
     peer, entry, _ = await _linked(hass)
     _grant(peer)
@@ -395,6 +402,7 @@ async def test_a_new_hello_drops_the_grant_until_it_is_sent_again(hass: HomeAssi
     assert entry.runtime_data.allowance.watts == 1000
 
 
+@pytest.mark.usefixtures("tankwise_domain")
 async def test_cooperative_off_on_one_side_ends_the_grant(hass: HomeAssistant) -> None:
     peer, entry, _ = await _linked(hass)
     _grant(peer)
@@ -408,6 +416,7 @@ async def test_cooperative_off_on_one_side_ends_the_grant(hass: HomeAssistant) -
     assert entry.runtime_data.allowance is None and len(_answers(peer)) == 1
 
 
+@pytest.mark.usefixtures("tankwise_domain")
 async def test_the_house_power_limit_trims_or_rejects(hass: HomeAssistant) -> None:
     # 4600 W contracted less a margin of 300: the import may reach 4300 W.
     peer, entry, _ = await _linked(hass, **{CONF_CONTRACTED_POWER: 4600, CONF_GRID_MARGIN: 300})
@@ -434,6 +443,7 @@ async def test_the_house_power_limit_trims_or_rejects(hass: HomeAssistant) -> No
     assert _answer(peer) == ("rejected", "grid_limit") and entry.runtime_data.allowance is None
 
 
+@pytest.mark.usefixtures("tankwise_domain")
 async def test_one_in_force_ends_when_the_limit_leaves_no_room(hass: HomeAssistant) -> None:
     peer, entry, _ = await _linked(hass, power=0, **{CONF_CONTRACTED_POWER: 4600, CONF_GRID_MARGIN: 300})
     await _cycle(hass, entry, imp=0)
@@ -444,6 +454,7 @@ async def test_one_in_force_ends_when_the_limit_leaves_no_room(hass: HomeAssista
     assert _answer(peer) == ("ended", "grid_limit") and entry.runtime_data.allowance is None
 
 
+@pytest.mark.usefixtures("tankwise_domain")
 async def test_requests_are_rejected_while_solarsplit_does_not_act(hass: HomeAssistant) -> None:
     peer, entry, _ = await _linked(hass)
     coordinator = entry.runtime_data
@@ -472,6 +483,7 @@ async def test_requests_are_rejected_while_solarsplit_does_not_act(hass: HomeAss
     assert _answer(peer) == ("ended", "unmanaged") and _answer(peer, "solar_opt_out") == ("ended", "unmanaged")
 
 
+@pytest.mark.usefixtures("tankwise_domain")
 async def test_requests_are_rejected_in_shadow_mode(hass: HomeAssistant) -> None:
     peer = FakeTankWise(hass, capabilities=HEATER_DATA)
     await _setup_heater(hass, shadow=True, **{CONF_COOPERATIVE_MODE: True})
@@ -481,6 +493,7 @@ async def test_requests_are_rejected_in_shadow_mode(hass: HomeAssistant) -> None
     assert _answer(peer) == ("rejected", "shadow") and _answer(peer, "solar_opt_out") == ("rejected", "shadow")
 
 
+@pytest.mark.usefixtures("tankwise_domain")
 async def test_invalid_requests_and_other_participants(hass: HomeAssistant) -> None:
     peer, entry, _ = await _linked(hass)
     for payload in (
@@ -511,6 +524,7 @@ async def test_invalid_requests_and_other_participants(hass: HomeAssistant) -> N
     ]
 
 
+@pytest.mark.usefixtures("tankwise_domain")
 async def test_opt_out_closes_the_limit_and_the_pump_takes_the_sun(hass: HomeAssistant) -> None:
     peer, entry, calls = await _linked(hass, power=0, pool="off")
     switched = async_mock_service(hass, "switch", "turn_on")
@@ -537,6 +551,7 @@ async def test_opt_out_closes_the_limit_and_the_pump_takes_the_sun(hass: HomeAss
     assert _limits(calls)[-1] == (LIMIT, 1600) and _view(entry, HEATER)[0].reason == "full_power"
 
 
+@pytest.mark.usefixtures("tankwise_domain")
 async def test_opt_out_rules_with_the_global_condition_off(hass: HomeAssistant) -> None:
     hass.states.async_set(HOUSE, "off")
     peer, entry, calls = await _linked(hass, power=0, pool="off", **{CONF_GLOBAL_CONDITION: HOUSE})
@@ -549,6 +564,7 @@ async def test_opt_out_rules_with_the_global_condition_off(hass: HomeAssistant) 
     assert _view(entry, HEATER)[0].reason == "opt_out" and _limits(calls) == [(LIMIT, 0)]
 
 
+@pytest.mark.usefixtures("tankwise_domain")
 async def test_opt_out_ends_with_the_session_and_expires(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
     peer, entry, calls = await _linked(hass, power=0, pool="off")
     peer.data("solar_opt_out", {"active": True, "reason": "away", "until": _until(2)})
@@ -574,6 +590,7 @@ async def test_opt_out_ends_with_the_session_and_expires(hass: HomeAssistant, fr
     assert entry.runtime_data.opt_out is None and _limits(calls)[-1] == (LIMIT, 1600)
 
 
+@pytest.mark.usefixtures("tankwise_domain")
 async def test_opt_out_gives_way_to_what_the_heater_takes_from_the_grid(hass: HomeAssistant) -> None:
     peer, entry, calls = await _linked(hass, power=0, pool="off")
     peer.data("solar_opt_out", {"active": True, "reason": "away", "until": None})
@@ -598,6 +615,7 @@ async def test_opt_out_gives_way_to_what_the_heater_takes_from_the_grid(hass: Ho
     assert _limits(calls)[-1] == (LIMIT, 1600) and _view(entry, HEATER)[0].reason == "full_power"
 
 
+@pytest.mark.usefixtures("tankwise_domain")
 async def test_an_older_participant_changes_nothing(hass: HomeAssistant) -> None:
     """A TankWise that announces neither message never sends them: everything as before."""
     peer = FakeTankWise(hass, capabilities=ALL_DATA)

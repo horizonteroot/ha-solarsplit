@@ -377,8 +377,8 @@ this repository (the canonical copy) and in every participant's. SolarSplit is t
   the entity of every relay load) share an entity with the participant's, or belong to the same
   device. The device is looked for among the loads of the participant's profile.
 - **Hello** in answer to a participant's hello, and on its own setup when a loaded entry exists of
-  a domain it knows (`tankwise`, and every domain it has had a session with: they are saved in the
-  memory). The highest version both understand is used; none in common: independent and a repair
+  a domain it knows (`tankwise_heater`, `tankwise`, which TankWise used before its 0.34.0, and every
+  domain it has had a session with: they are saved in the memory). The highest version both understand is used; none in common: independent and a repair
   issue, for that session only.
 - **Heartbeat** every 60 s to every session, with the option and whether a maintenance window is
   open. Without a participant's heartbeat for 5 min its session is `degraded`; a heartbeat after

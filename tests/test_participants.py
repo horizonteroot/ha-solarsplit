@@ -9,6 +9,7 @@ participants only talk through the `energy_coordination` events.
 from datetime import timedelta
 from typing import Any
 
+import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
@@ -231,6 +232,7 @@ async def test_a_device_it_does_not_manage_stays_independent(hass: HomeAssistant
     assert spa.sent("request_result") == []
 
 
+@pytest.mark.usefixtures("tankwise_domain")
 async def test_sessions_do_not_affect_each_other(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
     """TankWise cooperative; the other participant proposed, then cooperative, then degraded and back."""
     tank = FakeTankWise(hass)
@@ -239,18 +241,18 @@ async def test_sessions_do_not_affect_each_other(hass: HomeAssistant, freezer: F
     spa.hello()
     await hass.async_block_till_done()
     sessions = entry.runtime_data.coordination.sessions
-    assert {s.domain: s.state for s in sessions.values()} == {"tankwise": "cooperative", SPA: "proposed"}
+    assert {s.domain: s.state for s in sessions.values()} == {tank.domain: "cooperative", SPA: "proposed"}
     # The sensor shows the session that most needs attention; each one is listed.
     state = hass.states.get(_entity(hass, f"{entry.entry_id}_coordination"))
     assert state.state == "proposed" and state.attributes["peer"]["domain"] == SPA
     assert {p["peer"]["domain"]: p["state"] for p in state.attributes["participants"]} == {
-        "tankwise": "cooperative", SPA: "proposed",
+        tank.domain: "cooperative", SPA: "proposed",
     }
 
     spa.cooperative = True
     spa.heartbeat()
     await hass.async_block_till_done()
-    assert {s.domain: s.state for s in sessions.values()} == {"tankwise": "cooperative", SPA: "cooperative"}
+    assert {s.domain: s.state for s in sessions.values()} == {tank.domain: "cooperative", SPA: "cooperative"}
 
     # Only TankWise keeps its heartbeat: the other session degrades alone.
     for _ in range(6):
@@ -258,13 +260,14 @@ async def test_sessions_do_not_affect_each_other(hass: HomeAssistant, freezer: F
         tank.heartbeat()
         async_fire_time_changed(hass)
         await hass.async_block_till_done()
-    assert {s.domain: s.state for s in sessions.values()} == {"tankwise": "cooperative", SPA: "degraded"}
+    assert {s.domain: s.state for s in sessions.values()} == {tank.domain: "cooperative", SPA: "degraded"}
     # Its heartbeat comes back: SolarSplit asks for a new hello, and its reply restores the session.
     spa.heartbeat()
     await hass.async_block_till_done()
-    assert {s.domain: s.state for s in sessions.values()} == {"tankwise": "cooperative", SPA: "cooperative"}
+    assert {s.domain: s.state for s in sessions.values()} == {tank.domain: "cooperative", SPA: "cooperative"}
 
 
+@pytest.mark.usefixtures("tankwise_domain")
 async def test_no_common_version_raises_an_issue_for_that_participant_only(hass: HomeAssistant) -> None:
     FakeTankWise(hass)
     entry, _ = await _setup_heater(hass, power=0, **{CONF_COOPERATIVE_MODE: True})
@@ -275,7 +278,7 @@ async def test_no_common_version_raises_an_issue_for_that_participant_only(hass:
     })
     await hass.async_block_till_done()
     sessions = entry.runtime_data.coordination.sessions
-    assert {s.domain: s.state for s in sessions.values()} == {"tankwise": "cooperative", SPA: "independent"}
+    assert {s.domain: s.state for s in sessions.values()} == {FakeTankWise.domain: "cooperative", SPA: "independent"}
     issues = [issue_id for (domain, issue_id) in ir.async_get(hass).issues if domain == DOMAIN]
     assert issues == [f"coordination_incompatible_{entry.entry_id}_{SPA_ID}"]
 
@@ -754,11 +757,12 @@ async def _with_tank(hass: HomeAssistant, **settings: Any):
     tank = FakeTankWise(hass, capabilities=("urgency", "capacity_now"))
     entry, spa, calls = await _linked(hass, **settings)
     assert {s.domain: s.state for s in entry.runtime_data.coordination.sessions.values()} == {
-        "tankwise": "cooperative", SPA: "cooperative",
+        tank.domain: "cooperative", SPA: "cooperative",
     }
     return entry, spa, tank, calls
 
 
+@pytest.mark.usefixtures("tankwise_domain")
 async def test_hot_water_at_risk_breaks_the_hold(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
     entry, spa, tank, calls = await _with_tank(hass)
     await _advance(hass, freezer, entry, 60, export=2000, spa=spa)
@@ -780,6 +784,7 @@ async def test_hot_water_at_risk_breaks_the_hold(hass: HomeAssistant, freezer: F
     assert spa.results()[-2:] == [("rejected", "water_heater_priority")] * 2
 
 
+@pytest.mark.usefixtures("tankwise_domain")
 async def test_a_frost_run_goes_ahead_even_with_hot_water_at_risk(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory
 ) -> None:
@@ -795,6 +800,7 @@ async def test_a_frost_run_goes_ahead_even_with_hot_water_at_risk(
     assert calls == [("turn_on", POOL)] and _state(hass, entry, "load_reason", POOL) == "run_request"
 
 
+@pytest.mark.usefixtures("tankwise_domain")
 async def test_hot_water_at_risk_goes_first_whatever_the_priorities(hass: HomeAssistant) -> None:
     """The pump has priority 1 and its own urgency; the heater in critical is still walked first."""
     entry, spa, tank, _ = await _with_tank(hass)
@@ -811,6 +817,7 @@ async def test_hot_water_at_risk_goes_first_whatever_the_priorities(hass: HomeAs
     assert decision.desired[PUMP] is False  # what the heater leaves is not enough for the pump
 
 
+@pytest.mark.usefixtures("tankwise_domain")
 async def test_cooperative_order_decides_a_tie(hass: HomeAssistant) -> None:
     """Same priority: the pump first by default, the heater first when chosen."""
     for order, first in ((None, PUMP), (ORDER_REGULABLE_FIRST, _sid("switch.water_heater"))):

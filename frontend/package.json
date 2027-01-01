@@ -1,6 +1,6 @@
 {
   "name": "solarsplit-card",
-  "version": "0.16.4",
+  "version": "0.16.5",
   "description": "Lovelace card of the SolarSplit integration for Home Assistant",
   "private": true,
   "license": "MIT",

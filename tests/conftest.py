@@ -48,3 +48,12 @@ def no_startup_window(request: pytest.FixtureRequest, monkeypatch: pytest.Monkey
     """
     if "startup_window" not in request.keywords:
         monkeypatch.setattr("custom_components.solarsplit.coordinator.STARTUP_WAIT", 0)
+
+
+@pytest.fixture(params=["tankwise", "tankwise_heater"])
+def tankwise_domain(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Run a test with each of TankWise's domains: `tankwise` up to its 0.33, `tankwise_heater` from 0.34.0."""
+    from .test_coordination import FakeTankWise
+
+    monkeypatch.setattr(FakeTankWise, "domain", request.param)
+    return request.param

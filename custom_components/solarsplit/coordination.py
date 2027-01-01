@@ -138,8 +138,9 @@ ISSUE_AVAILABLE = "cooperative_available"
 ISSUE_INCOMPATIBLE = "coordination_incompatible"
 
 # Participants SolarSplit greets on its own from the first day; the others make the
-# first contact and are remembered from then on.
-SEED_DOMAINS: frozenset[str] = frozenset({"tankwise"})
+# first contact and are remembered from then on. TankWise has two domains: `tankwise`
+# up to its 0.33, `tankwise_heater` from its 0.34.0. Both are the same participant.
+SEED_DOMAINS: frozenset[str] = frozenset({"tankwise", "tankwise_heater"})
 
 # Entries of the other domain that can talk (a hello is sent at the end of setup).
 _PRESENT = (ConfigEntryState.LOADED, ConfigEntryState.SETUP_IN_PROGRESS)
@@ -706,4 +707,6 @@ class Coordination:
         return bool(self._maintenance())
 
 
-_TITLES = {"tankwise": "TankWise", "poolwise": "PoolWise", "solarsplit": "SolarSplit"}
+_TITLES = {
+    "tankwise": "TankWise", "tankwise_heater": "TankWise", "poolwise": "PoolWise", "solarsplit": "SolarSplit",
+}

@@ -38,6 +38,9 @@ from .test_coordinator import (
 )
 from .test_coordinator import _state as _load_state
 
+# Every test here runs with TankWise's old domain and with its new one (conftest.py).
+pytestmark = pytest.mark.usefixtures("tankwise_domain")
+
 PEER_ID = "01KPEERTANKWISE00000000000"
 MANUAL = "switch.diverter_manual_mode"
 
@@ -45,18 +48,22 @@ MANUAL = "switch.diverter_manual_mode"
 class FakeTankWise:
     """TankWise's side of the protocol, driven by the test."""
 
+    domain = "tankwise"  # the `tankwise_domain` fixture runs a test with each of TankWise's domains
+
     def __init__(
         self, hass: HomeAssistant, *, cooperative: bool = True, versions: tuple[int, ...] = (1,),
         entities: tuple[str, ...] = (MANUAL, MODE), entry_id: str = PEER_ID, capabilities: tuple[str, ...] = (),
+        domain: str | None = None,
     ) -> None:
         self.hass = hass
+        self.domain = domain or type(self).domain
         self.capabilities = capabilities
         self.entry_id = entry_id
         self.cooperative = cooperative
         self.versions = versions
         self.entities = entities
         self.received: list[dict[str, Any]] = []
-        self.entry = MockConfigEntry(domain="tankwise", entry_id=entry_id, state=ConfigEntryState.LOADED)
+        self.entry = MockConfigEntry(domain=self.domain, entry_id=entry_id, state=ConfigEntryState.LOADED)
         self.entry.add_to_hass(hass)
         self._seq = 0
         hass.bus.async_listen(EVENT_COORDINATION, self._on_event)
@@ -71,7 +78,7 @@ class FakeTankWise:
 
     def _fire(self, kind: str, payload: dict[str, Any], to: str | None = None) -> None:
         self.hass.bus.async_fire(EVENT_COORDINATION, {
-            "protocol": max(self.versions), "type": kind, "sender": "tankwise", "entry_id": self.entry_id,
+            "protocol": max(self.versions), "type": kind, "sender": self.domain, "entry_id": self.entry_id,
             "to": to, "sent_at": "2026-12-03T10:00:00+00:00", "payload": payload,
         })
 
@@ -177,7 +184,7 @@ async def test_both_enabled_hello_and_cooperative(hass: HomeAssistant, freezer: 
     assert attributes["agreed_version"] == 1
     assert attributes["last_heartbeat"] is not None
     assert attributes["last_message"]["type"] == "heartbeat"
-    assert attributes["peer"] == {"domain": "tankwise", "entry_id": PEER_ID}
+    assert attributes["peer"] == {"domain": peer.domain, "entry_id": PEER_ID}
     assert attributes["peer_cooperative"] is True
 
 

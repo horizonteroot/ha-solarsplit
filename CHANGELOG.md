@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.16.5 (2027-01-01)
+
+Nothing changes in how SolarSplit shares the surplus. This release gets SolarSplit ready for TankWise 0.34.0, which changes its domain.
+
+### Changed
+
+- **SolarSplit knows TankWise by its two domains.** TankWise 0.34.0 changes its domain from `tankwise` to `tankwise_heater`, because another integration of the catalog already uses `tankwise`; its name and its entities (`*.tankwise_*`) stay the same. SolarSplit tells TankWise by its domain, so with the new one it would have taken it for an unknown participant: no greeting when SolarSplit starts, the domain shown instead of the name in the repair issues, and the defaults of the water heater lost (the `regulable` profile of a hello without `profile`, and hot water as what an urgency without `kind` puts at risk). Now both domains are the same participant, so SolarSplit works the same with a TankWise before 0.34.0 and with a later one.
+- **Moving from one domain to the other needs nothing in SolarSplit.** When the old TankWise entry is removed its session ends, with its repair issue if it had one, and when the new entry is set up the session opens again by itself, cooperative if it was: no restart and no option to touch.
+- **The coordination protocol names the new domain.** `docs/coordination-protocol.md` says TankWise is `tankwise_heater`, that its versions before 0.34.0 use `tankwise` and that SolarSplit accepts both. No message changes and the protocol version is still 1.
+
+### When updating
+
+**Install this version before TankWise 0.34.0.** An older SolarSplit does not know the new domain. Nothing to configure: the options, the entities and the memory are kept, and the urgency entity of the water heater (`binary_sensor.tankwise_plan_at_risk`) keeps its name.
+
 ## 0.16.4 (2027-01-01)
 
 Documentation only: nothing changes in how SolarSplit behaves.
